@@ -1,0 +1,67 @@
+name: Build & Attach Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the APK to"
+        required: true
+        default: "v1.0"
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK asset
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          APK_NAME="BrainGuard-${TAG}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload APK to GitHub Release and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release create "$TAG" "$APK_NAME" \
+              --title "BrainGuard ${TAG}" \
+              --latest \
+              --notes "First public release of **BrainGuard** — a 100% offline native Android app (zero \`INTERNET\` permission, zero ads, zero subscriptions) to track Reels & Shorts, protect your streak, and block distracting apps.
+
+          ### Download
+          Grab **\`${APK_NAME}\`** below (Android 8.0+ / API 26–35) and tap to install.
+
+          ### First-Time Setup on Android 13+
+          If Android greys out BrainGuard inside Accessibility settings (*Restricted setting*), open **Settings → Apps → BrainGuard → ⋮ → Allow restricted settings**, then return and enable Accessibility, Display over other apps, and Unrestricted battery."
+          fi
