@@ -80,6 +80,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -95,6 +101,34 @@ import androidx.compose.ui.unit.sp
 import com.brainguard.app.R
 import com.brainguard.app.data.BrainMood
 import com.brainguard.app.ui.theme.BrainColors
+
+/**
+ * Reliable hardware haptic click via VibratorManager / Vibrator (works consistently across OEMs
+ * where Compose's TEXT_HANDLE_MOVE constant is muted or ignored).
+ */
+fun performCrispHaptic(context: Context, strong: Boolean = false) {
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        if (!vibrator.hasVibrator()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val effect = if (strong) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
+            vibrator.vibrate(VibrationEffect.createPredefined(effect))
+        } else {
+            vibrator.vibrate(
+                VibrationEffect.createOneShot(
+                    if (strong) 28L else 14L,
+                    if (strong) 220 else 150
+                )
+            )
+        }
+    }
+}
 
 fun mascotDrawableForMood(mood: BrainMood): Int = when (mood) {
     BrainMood.HEALTHY -> R.drawable.brain_healthy
@@ -170,9 +204,10 @@ fun Cream3DButton(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     enabled: Boolean = true,
-    height: Dp = 58.dp
+    height: Dp = 58.dp,
+    strongHaptic: Boolean = false
 ) {
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val topOffset by animateDpAsState(
@@ -185,7 +220,7 @@ fun Cream3DButton(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "corner"
     )
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
     val scheme = MaterialTheme.colorScheme
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
     val faceBrush = if (isDefaultWarm) {
@@ -207,7 +242,7 @@ fun Cream3DButton(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performCrispHaptic(context, strong = strongHaptic)
                     onClick()
                 }
             )
@@ -277,7 +312,7 @@ fun ExpressiveSegmentedSurface(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val spatial = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
 
     val outerBase = 24.dp
@@ -294,11 +329,13 @@ fun ExpressiveSegmentedSurface(
     }
     val topR by animateDpAsState(targetTop, spatial, label = "segTop")
     val bottomR by animateDpAsState(targetBottom, spatial, label = "segBottom")
+    val safeTopR = topR.coerceAtLeast(0.dp)
+    val safeBottomR = bottomR.coerceAtLeast(0.dp)
     val shape = RoundedCornerShape(
-        topStart = topR,
-        topEnd = topR,
-        bottomStart = bottomR,
-        bottomEnd = bottomR
+        topStart = safeTopR,
+        topEnd = safeTopR,
+        bottomStart = safeBottomR,
+        bottomEnd = safeBottomR
     )
 
     Box(
@@ -314,7 +351,7 @@ fun ExpressiveSegmentedSurface(
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onClick()
                         }
                     )
@@ -339,7 +376,7 @@ fun <T> ConnectedToggleGroup(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
@@ -358,7 +395,7 @@ fun <T> ConnectedToggleGroup(
                 checked = isChecked,
                 onCheckedChange = {
                     if (!isChecked) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performCrispHaptic(context)
                         onSelect(item)
                     }
                 },
@@ -400,7 +437,7 @@ fun <T> ExpandingPillGroup(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val spatialFloat = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val spatialDp = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
@@ -429,17 +466,17 @@ fun <T> ExpandingPillGroup(
             val corner by animateDpAsState(
                 targetValue = when {
                     pressed -> 12.dp
-                    isSelected -> 999.dp
+                    isSelected -> 24.dp
                     else -> 16.dp
                 },
                 animationSpec = spatialDp,
                 label = "pillCorner"
             )
-            val shape = RoundedCornerShape(corner)
+            val shape = RoundedCornerShape(corner.coerceAtLeast(0.dp))
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .weight(weight)
+                    .weight(weight.coerceAtLeast(0.01f))
                     .height(48.dp)
                     .clip(shape)
                     .background(if (isSelected) scheme.primary else scheme.surfaceContainerHigh)
@@ -448,7 +485,7 @@ fun <T> ExpandingPillGroup(
                         indication = null,
                         role = Role.RadioButton,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context, strong = false)
                             onSelect(item)
                         }
                     )
@@ -580,7 +617,7 @@ fun BrainMascot(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val infinite = rememberInfiniteTransition(label = "mascot")
     val bobY by infinite.animateFloat(
         initialValue = -4f,
@@ -617,7 +654,7 @@ fun BrainMascot(
                                 interactionSource = interactionSource,
                                 indication = null,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performCrispHaptic(context)
                                     onClick()
                                 }
                             )
@@ -651,7 +688,7 @@ fun BrainMascot(
             ) { res ->
                 Image(
                     painter = painterResource(res),
-                    contentDescription = "Brain mascot",
+                    contentDescription = "Monk mascot",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size)
@@ -734,15 +771,15 @@ fun StreakPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
-        targetValue = if (pressed) 14.dp else 999.dp,
+        targetValue = if (pressed) 14.dp else 21.dp,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "streakCorner"
     )
-    val shape = RoundedCornerShape(corner)
+    val shape = RoundedCornerShape(corner.coerceAtLeast(0.dp))
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -754,7 +791,7 @@ fun StreakPill(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performCrispHaptic(context)
                     onClick()
                 }
             )
@@ -781,7 +818,7 @@ fun DarkCard(
     content: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
@@ -795,7 +832,7 @@ fun DarkCard(
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onClick()
                         }
                     )
@@ -886,7 +923,7 @@ fun BrainBottomNavBar(
     onSelect: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
@@ -947,9 +984,7 @@ fun BrainBottomNavBar(
                                 indication = null,
                                 role = Role.Tab,
                                 onClick = {
-                                    if (!selected) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
+                                    performCrispHaptic(context, strong = false)
                                     onSelect(tab)
                                 }
                             )
@@ -984,7 +1019,7 @@ fun PermissionHealthBanner(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -996,7 +1031,7 @@ fun PermissionHealthBanner(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performCrispHaptic(context)
                     onFix()
                 }
             )

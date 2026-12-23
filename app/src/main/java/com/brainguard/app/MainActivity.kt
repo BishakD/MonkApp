@@ -3,6 +3,7 @@ package com.brainguard.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -116,9 +117,32 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
 
     var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+    var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
     var pickerBucket by remember { mutableStateOf(AppBucket.STRICT_MODE) }
     var editingRule by remember { mutableStateOf<BlockRuleEntity?>(null) }
     var showRuleEditor by remember { mutableStateOf(false) }
+
+    val navigateToSub: (SubScreen) -> Unit = { target ->
+        if (target != subScreen) {
+            subScreenBackStack = subScreenBackStack + subScreen
+            subScreen = target
+        }
+    }
+    val navigateBack: () -> Unit = {
+        when {
+            showRuleEditor -> {
+                showRuleEditor = false
+                editingRule = null
+            }
+            subScreen != SubScreen.NONE -> {
+                subScreen = subScreenBackStack.lastOrNull() ?: SubScreen.NONE
+                subScreenBackStack = subScreenBackStack.dropLast(1)
+            }
+            selectedTab != MainTab.TODAY -> {
+                selectedTab = MainTab.TODAY
+            }
+        }
+    }
 
     var accessibilityOk by remember { mutableStateOf(PermissionUtils.isAccessibilityEnabled(context)) }
     var overlayOk by remember { mutableStateOf(PermissionUtils.canDrawOverlays(context)) }
@@ -198,6 +222,10 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
             else -> null
         }
 
+        BackHandler(enabled = showRuleEditor || subScreen != SubScreen.NONE || selectedTab != MainTab.TODAY) {
+            navigateBack()
+        }
+
         val spatialInt = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
         val effectsFloat = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
@@ -226,7 +254,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                 SubScreen.STREAK -> StreakScreen(
                     snapshot = streakSnapshot,
                     dailyLimit = settings.dailyLimit,
-                    onBack = { subScreen = SubScreen.NONE }
+                    onBack = navigateBack
                 )
 
                 SubScreen.SETTINGS -> SettingsScreen(
@@ -235,7 +263,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                     accessibilityOk = accessibilityOk,
                     overlayOk = overlayOk,
                     batteryOk = batteryOk,
-                    onOpenDailyLimit = { subScreen = SubScreen.DAILY_LIMIT },
+                    onOpenDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) },
                     onCycleCounterSize = { size -> scope.launch { app.prefs.setCounterSize(size) } },
                     onCycleBlockStyle = { style ->
                         if (!settings.isStrictLockActive()) {
@@ -269,7 +297,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                             }
                         }
                     },
-                    onBack = { subScreen = SubScreen.NONE }
+                    onBack = navigateBack
                 )
 
                 SubScreen.DAILY_LIMIT -> DailyLimitSheet(
@@ -286,9 +314,9 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                 ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
                             runCatching { BrainGuardWidget.refreshAll(context) }
                         }
-                        subScreen = SubScreen.NONE
+                        navigateBack()
                     },
-                    onDismiss = { subScreen = SubScreen.NONE }
+                    onDismiss = navigateBack
                 )
 
                 SubScreen.APP_PICKER -> {
@@ -324,9 +352,9 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                     )
                                 }
                             }
-                            subScreen = SubScreen.NONE
+                            navigateBack()
                         },
-                        onBack = { subScreen = SubScreen.NONE }
+                        onBack = navigateBack
                     )
                 }
 
@@ -361,10 +389,10 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                 onTurnOnCounter = {
                                     scope.launch { app.prefs.showPillAgain() }
                                 },
-                                onOpenStreak = { subScreen = SubScreen.STREAK },
-                                onOpenSettings = { subScreen = SubScreen.SETTINGS },
+                                onOpenStreak = { navigateToSub(SubScreen.STREAK) },
+                                onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
                                 onLockReels = { selectedTab = MainTab.BLOCKS },
-                                onAdjustDailyLimit = { subScreen = SubScreen.DAILY_LIMIT }
+                                onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
                             )
 
                             MainTab.PROGRESS -> ProgressScreen(
@@ -373,7 +401,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                 allDays = allDays,
                                 weeklyPlatformCounts = weeklyPlatformCounts,
                                 streakSnapshot = streakSnapshot,
-                                onOpenStreak = { subScreen = SubScreen.STREAK }
+                                onOpenStreak = { navigateToSub(SubScreen.STREAK) }
                             )
 
                             MainTab.BLOCKS -> BlocksScreen(
@@ -410,12 +438,12 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                 },
                                 onOpenAppPicker = { bucket ->
                                     pickerBucket = bucket
-                                    subScreen = SubScreen.APP_PICKER
+                                    navigateToSub(SubScreen.APP_PICKER)
                                 },
                                 onStartStrictLock = { mins, blockReels ->
                                     val until = System.currentTimeMillis() + mins * 60_000L
                                     scope.launch { app.prefs.startStrictLock(until, blockReels) }
-                                    GuardForegroundService.start(context, "Strict Mode locked for ${mins}m")
+                                    GuardForegroundService.start(context, "Monk Mode locked for ${mins}m")
                                 }
                             )
                         }

@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +49,7 @@ import com.brainguard.app.ui.components.FlameGlyph
 import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.rememberHeroBlobShape
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import java.time.LocalDate
 import java.time.YearMonth
@@ -61,7 +63,7 @@ fun StreakScreen(
     onBack: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
     val cookieShape = rememberHeroBlobShape(softBurst = false)
     val backInteraction = remember { MutableInteractionSource() }
@@ -111,7 +113,7 @@ fun StreakScreen(
                         indication = null,
                         role = Role.Button,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onBack()
                         }
                     )

@@ -33,17 +33,44 @@ enum class DetectionConfidence {
  */
 object ReelDetector {
     private const val MAX_NODES = 520
+    private const val INSTAGRAM_MAX_NODES = 760
     private const val PAGE_SUBTREE_MAX_NODES = 180
     private const val SETTLED_COVERAGE_THRESHOLD = 0.85f
 
-    // Strict full-screen Reels viewer IDs on Instagram (never present as Home-feed chrome!)
+    // Strict full-screen Reels viewer IDs on Instagram (never present as Home-feed chrome or Stories!)
     private val INSTAGRAM_VIEWER_IDS = listOf(
         "clips_viewer_view_pager",
         "clips_viewer_pager",
-        "reel_viewer_root",
         "clips_viewer_video_layout",
         "clips_viewer_media_info",
         "clips_viewer"
+    )
+
+    // Instagram Stories viewer IDs ("reel_*" is Stories internally in Instagram Android, whereas Reels is "clips_*")
+    private val INSTAGRAM_STORY_VIEWER_IDS = listOf(
+        "reel_viewer",
+        "reel_item_",
+        "reel_progress",
+        "reel_header",
+        "reel_footer",
+        "reel_toolbar",
+        "reel_reply",
+        "reel_message",
+        "story_viewer",
+        "stories_viewer",
+        "story_progress",
+        "stories_progress",
+        "segmented_progress_bar",
+        "story_header",
+        "story_footer",
+        "story_reply",
+        "story_message",
+        "message_composer",
+        "direct_reply_composer",
+        "reply_bar",
+        "highlight_viewer",
+        "story_highlight",
+        "viewer_progress_bar"
     )
 
     // Secondary IDs that CAN appear on inline suggested reels in the Home feed unless full-screen
@@ -130,8 +157,11 @@ object ReelDetector {
         screenWidthPx: Int = 0
     ): ReelSnapshot {
         val cls = className.orEmpty().lowercase()
+        if (platform == TrackedPlatform.INSTAGRAM && isInstagramStoryClass(cls)) {
+            return ReelSnapshot(inViewer = false)
+        }
         val classHintMatch = when (platform) {
-            TrackedPlatform.INSTAGRAM -> cls.contains("clipsviewer") || cls.contains("reelviewer")
+            TrackedPlatform.INSTAGRAM -> cls.contains("clipsviewer")
             TrackedPlatform.YOUTUBE -> cls.contains("reelwatch") || cls.contains("shortsactivity")
             TrackedPlatform.FACEBOOK -> cls.contains("reelsviewer") || cls.contains("fbshorts")
             TrackedPlatform.SNAPCHAT -> cls.contains("spotlight")
@@ -167,6 +197,7 @@ object ReelDetector {
         }
 
         var foundStrictViewerId = false
+        var foundStoryViewerId = false
         var foundFullScreenInlineReel = false
         var foundHomeFeedMarker = false
         var selectedReelsTab = false
@@ -186,10 +217,11 @@ object ReelDetector {
         val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
 
         // Single bounded BFS walk skipping hidden/offscreen tab fragments so Reels nodes aren't starved
+        val maxNodes = if (platform == TrackedPlatform.INSTAGRAM) INSTAGRAM_MAX_NODES else MAX_NODES
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < MAX_NODES) {
+        while (queue.isNotEmpty() && visited < maxNodes) {
             val node = queue.removeFirst()
             visited++
 
@@ -201,14 +233,45 @@ object ReelDetector {
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val nodeClass = node.className?.toString()?.lowercase().orEmpty()
 
-            if (platform == TrackedPlatform.INSTAGRAM && viewId.isNotEmpty()) {
-                if (!foundHomeFeedMarker && INSTAGRAM_HOME_FEED_IDS.any { viewId.contains(it) }) {
-                    foundHomeFeedMarker = true
+            if (platform == TrackedPlatform.INSTAGRAM) {
+                if (viewId.isNotEmpty() && isInstagramStoryViewId(viewId)) {
+                    foundStoryViewerId = true
+                    return ReelSnapshot(inViewer = false)
                 }
-                if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
+                val nodeTextLower = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val nodeDescLower = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val nodeHintLower = node.hintText?.toString()?.trim()?.lowercase().orEmpty()
+                val isEditText = nodeClass.contains("edittext")
+                val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
+                if (isEditText || nodeTextLower.isNotEmpty() || nodeDescLower.isNotEmpty() || nodeHintLower.isNotEmpty() || isProgressLike) {
                     node.getBoundsInScreen(rect)
-                    if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
-                        foundFullScreenInlineReel = true
+                    if (isInstagramStoryUiCue(
+                            textLower = nodeTextLower,
+                            descLower = nodeDescLower,
+                            hintLower = nodeHintLower,
+                            isEditText = isEditText,
+                            isProgressLike = isProgressLike,
+                            topPx = rect.top,
+                            bottomPx = rect.bottom,
+                            widthPx = rect.width(),
+                            heightPx = rect.height(),
+                            screenHeightPx = screenHeightPx,
+                            screenWidthPx = screenWidthPx
+                        )
+                    ) {
+                        foundStoryViewerId = true
+                        return ReelSnapshot(inViewer = false)
+                    }
+                }
+                if (viewId.isNotEmpty()) {
+                    if (!foundHomeFeedMarker && INSTAGRAM_HOME_FEED_IDS.any { viewId.contains(it) }) {
+                        foundHomeFeedMarker = true
+                    }
+                    if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
+                        node.getBoundsInScreen(rect)
+                        if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
+                            foundFullScreenInlineReel = true
+                        }
                     }
                 }
             }
@@ -218,7 +281,6 @@ object ReelDetector {
                 if (rect.height() >= (screenHeightPx * 0.55f).toInt().coerceAtLeast(350) ||
                     viewId.contains("clips_viewer_view_pager") ||
                     viewId.contains("clips_viewer_pager") ||
-                    viewId.contains("reel_viewer_root") ||
                     viewId.contains("reel_player_page_container")
                 ) {
                     foundStrictViewerId = true
@@ -333,6 +395,8 @@ object ReelDetector {
             }
             TrackedPlatform.INSTAGRAM -> {
                 when {
+                    // Instagram Stories uses "reel_viewer_*" internally — never count or show pill on Stories!
+                    foundStoryViewerId -> false
                     // Explicit full-screen Reels viewer (works when opened from Reels tab, DM, Home, or Explore!)
                     foundStrictViewerId -> true
                     // Unambiguously selected Reels bottom tab (never Home/Search/Profile!)
@@ -589,6 +653,96 @@ object ReelDetector {
         screenHeightPx: Int = 2200,
         screenWidthPx: Int = 0
     ): Boolean = inspect(platform, root, className, screenHeightPx, screenWidthPx).inViewer
+
+    internal fun isInstagramStoryClass(classNameLower: String): Boolean =
+        classNameLower.contains("reelviewer") ||
+            classNameLower.contains("reelviewactivity") ||
+            classNameLower.contains("reelviewfragment") ||
+            classNameLower.contains("storyviewer") ||
+            classNameLower.contains("storiesviewer") ||
+            classNameLower.contains("showreel") ||
+            classNameLower.contains("storiesactivity") ||
+            classNameLower.contains("storyactivity") ||
+            classNameLower.contains("highlightviewer")
+
+    /**
+     * Semantic + geometry fallback so Instagram Stories are excluded even when Instagram
+     * obfuscates or omits resource IDs (Litho/Compose/reshared Reels inside Stories).
+     */
+    internal fun isInstagramStoryUiCue(
+        textLower: String,
+        descLower: String,
+        hintLower: String,
+        isEditText: Boolean,
+        isProgressLike: Boolean,
+        topPx: Int,
+        bottomPx: Int,
+        widthPx: Int,
+        heightPx: Int,
+        screenHeightPx: Int,
+        screenWidthPx: Int
+    ): Boolean {
+        if (screenHeightPx <= 0) return false
+        val anyGlobalCue = listOf(textLower, descLower).any { s ->
+            s.contains("pause story") ||
+                s.contains("next story") ||
+                s.contains("previous story") ||
+                s.contains("mute story") ||
+                s.contains("unmute story") ||
+                s.contains("stop watching story")
+        }
+        if (anyGlobalCue) return true
+
+        // Stories ALWAYS have a thin horizontal progress bar across the top; Reels puts it at the bottom.
+        if (isProgressLike && screenWidthPx > 0 &&
+            topPx >= 0 && bottomPx <= (screenHeightPx * 0.16f).toInt() &&
+            widthPx >= (screenWidthPx * 0.55f).toInt() &&
+            heightPx in 1..(screenHeightPx * 0.05f).toInt()
+        ) {
+            return true
+        }
+
+        // Bottom reply bar ("Send message", "Reply to ...") is exclusive to Stories/DMs, never Reels.
+        if (topPx >= (screenHeightPx * 0.70f).toInt()) {
+            val replyCandidates = listOf(textLower, descLower, hintLower)
+            if (isEditText && replyCandidates.any { it.contains("send message") || it.contains("reply") }) {
+                return true
+            }
+            if (replyCandidates.any {
+                    it == "send message" ||
+                        it.startsWith("send message ") ||
+                        it.startsWith("reply to ") ||
+                        it == "add to your story" ||
+                        it == "share to story"
+                }
+            ) {
+                return true
+            }
+        }
+
+        // Top Story header markers
+        if (topPx <= (screenHeightPx * 0.18f).toInt()) {
+            val headerCandidates = listOf(textLower, descLower)
+            if (headerCandidates.any {
+                    it == "your story" ||
+                        it == "close friends" ||
+                        it.startsWith("story of ") ||
+                        it == "sponsored story" ||
+                        it == "add to highlight"
+                }
+            ) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    internal fun isInstagramStoryViewId(viewIdLower: String): Boolean =
+        INSTAGRAM_STORY_VIEWER_IDS.any { viewIdLower.contains(it) }
+
+    internal fun isInstagramReelsViewerId(viewIdLower: String): Boolean =
+        !isInstagramStoryViewId(viewIdLower) && INSTAGRAM_VIEWER_IDS.any { viewIdLower.contains(it) }
 
     /**
      * Strips volatile counters ("53K", "1,035", "1/3", "2h ago") and UI chrome words

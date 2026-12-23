@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +53,7 @@ import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
 import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,7 +65,7 @@ fun RuleEditorSheet(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     var label by remember { mutableStateOf(existingRule?.label ?: "Custom reel cap") }
     var type by remember { mutableStateOf(existingRule?.type ?: RuleType.REEL_CAP) }
     var scope by remember { mutableStateOf(existingRule?.scope ?: RuleScope.REELS_ONLY) }
@@ -110,7 +112,7 @@ fun RuleEditorSheet(
                             .clickable(
                                 interactionSource = deleteInteraction,
                                 indication = null
-                            ) { onDelete(existingRule) }
+                            ) { performCrispHaptic(context, strong = true); onDelete(existingRule) }
                     ) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
@@ -219,7 +221,7 @@ fun RuleEditorSheet(
                                     interactionSource = dayInteraction,
                                     indication = null
                                 ) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performCrispHaptic(context)
                                     daysMask = if (active && daysMask != bit) daysMask and bit.inv()
                                     else daysMask or bit
                                 }
@@ -266,6 +268,7 @@ private fun StepperRowContent(
     onPlus: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val minusInteraction = remember { MutableInteractionSource() }
     val plusInteraction = remember { MutableInteractionSource() }
     Row(
@@ -282,7 +285,7 @@ private fun StepperRowContent(
                 .expressivePressScale(minusInteraction, 0.88f)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = minusInteraction, indication = null, onClick = onMinus)
+                .clickable(interactionSource = minusInteraction, indication = null, onClick = { performCrispHaptic(context); onMinus() })
         ) { Icon(Icons.Rounded.Remove, "Decrease", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
         Spacer(Modifier.width(12.dp))
         Text(
@@ -300,7 +303,7 @@ private fun StepperRowContent(
                 .expressivePressScale(plusInteraction, 0.88f)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = plusInteraction, indication = null, onClick = onPlus)
+                .clickable(interactionSource = plusInteraction, indication = null, onClick = { performCrispHaptic(context); onPlus() })
         ) { Icon(Icons.Rounded.Add, "Increase", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
     }
 }

@@ -62,6 +62,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var pendingInspectPlatform: TrackedPlatform? = null
     @Volatile private var pendingInspectPkg: String? = null
     @Volatile private var pendingInspectClassName: String? = null
+    @Volatile private var lastScreenClassName: String? = null
     @Volatile private var pendingScrollIndex: Int? = null
     @Volatile private var activeTrackedPlatform: TrackedPlatform? = null
     @Volatile private var activeTrackedPackage: String? = null
@@ -189,6 +190,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             limitReminderShownForLimit = -1
             pendingScrollIndex = null
             inReelViewerNow = false
+            lastScreenClassName = null
             reelTracker.resetAll()
         }
 
@@ -275,6 +277,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 activeTrackedPackage = null
                 inReelViewerNow = false
                 pendingScrollIndex = null
+                lastScreenClassName = null
             }
             return
         }
@@ -288,6 +291,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             activeTrackedPlatform = platform
             inReelViewerNow = false
             pendingScrollIndex = null
+            lastScreenClassName = null
         }
         activeTrackedPackage = pkg
 
@@ -308,10 +312,28 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             }
         }
 
+        // Remember Fragment/Activity className from window changes so child taps inside Stories
+        // (e.g. android.view.View clicks) never wipe out ReelViewerFragment / StoryViewerActivity.
+        val evtClass = event.className?.toString()
+        val isScreenClass = evtClass != null && isScreenLevelClass(evtClass)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isScreenClass) {
+            lastScreenClassName = evtClass
+            if (platform == TrackedPlatform.INSTAGRAM && ReelDetector.isInstagramStoryClass(evtClass.lowercase())) {
+                cancelPendingInspect()
+                cancelDwellTimer()
+                overlayController.hidePill()
+                reelTracker.onViewerClosed()
+                inReelViewerNow = false
+                pendingScrollIndex = null
+                return
+            }
+        }
+        val effectiveClass = if (isScreenClass) evtClass else lastScreenClassName
+
         // Queue ultra-responsive background tree inspection (0 ms delay on window/vertical scroll!)
         pendingInspectPlatform = platform
         pendingInspectPkg = pkg
-        pendingInspectClassName = event.className?.toString()
+        pendingInspectClassName = effectiveClass
         val delayMs = when {
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
             isVerticalScroll -> 0L
@@ -319,6 +341,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             else -> 35L
         }
         scheduleBackgroundInspect(delayMs)
+    }
+
+    private fun isScreenLevelClass(cls: String): Boolean {
+        val lower = cls.lowercase()
+        if (lower.startsWith("android.widget.") || lower.startsWith("android.view.")) return false
+        return lower.contains("activity") ||
+            lower.contains("fragment") ||
+            lower.contains("modal") ||
+            lower.startsWith("com.instagram.")
     }
 
     private fun isLikelySettingsOrInstaller(pkg: String): Boolean {

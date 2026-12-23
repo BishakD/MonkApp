@@ -61,6 +61,7 @@ import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import com.brainguard.app.util.InstalledAppsHelper
 
@@ -75,7 +76,6 @@ fun AppPickerSheet(
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
     val backInteraction = remember { MutableInteractionSource() }
 
     var allApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
@@ -121,7 +121,7 @@ fun AppPickerSheet(
                         indication = null,
                         role = Role.Button,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onBack()
                         }
                     )
@@ -157,7 +157,7 @@ fun AppPickerSheet(
                 Icon(Icons.Rounded.Lock, null, tint = BrainColors.WarningOrange, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Strict Mode is active — locked apps can't be unchecked until the timer ends. You can still add more.",
+                    text = "Monk Mode is active — locked apps can't be unchecked until the timer ends. You can still add more.",
                     color = scheme.primary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
@@ -244,7 +244,7 @@ fun AppPickerSheet(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (isLocked) "Locked until Strict Mode ends" else app.packageName,
+                                text = if (isLocked) "Locked until Monk Mode ends" else app.packageName,
                                 color = if (isLocked) BrainColors.WarningOrange else scheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 fontSize = 11.sp
                             )

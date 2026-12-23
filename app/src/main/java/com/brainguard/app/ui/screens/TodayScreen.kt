@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +62,7 @@ import com.brainguard.app.ui.components.PermissionHealthBanner
 import com.brainguard.app.ui.components.StreakPill
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.mascotDrawableForMood
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import kotlinx.coroutines.delay
 
@@ -83,7 +85,7 @@ fun TodayScreen(
     onAdjustDailyLimit: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
     var starryActive by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -182,7 +184,7 @@ fun TodayScreen(
                             indication = null,
                             role = Role.Button,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                performCrispHaptic(context)
                                 onOpenSettings()
                             }
                         )
@@ -235,7 +237,7 @@ fun TodayScreen(
                                 interactionSource = bannerInteraction,
                                 indication = null,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performCrispHaptic(context)
                                     onTurnOnCounter()
                                 }
                             )
@@ -315,7 +317,7 @@ fun TodayScreen(
                         interactionSource = limitInteraction,
                         indication = null,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onAdjustDailyLimit()
                         }
                     )
@@ -358,7 +360,7 @@ fun TodayScreen(
             Cream3DButton(
                 text = if (strictActive) {
                     if (strictLockUntilMillis > nowMillis) {
-                        "Strict · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
+                        "Monk · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
                     } else {
                         "Reels locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
                     }

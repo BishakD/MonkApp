@@ -50,7 +50,7 @@
             android:id="@+id/widget_mascot"
             android:layout_width="58dp"
             android:layout_height="58dp"
-            android:contentDescription="Brain mascot"
+            android:contentDescription="Monk mascot"
             android:scaleType="fitCenter"
             android:src="@drawable/brain_healthy" />
 

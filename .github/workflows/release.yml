@@ -40,7 +40,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          APK_NAME="BrainGuard-${TAG}.apk"
+          APK_NAME="MonkApp_${TAG}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
           ls -lh "$APK_NAME"
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
@@ -52,16 +52,16 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --clobber
-            gh release edit "$TAG" --draft=false --latest
+            gh release edit "$TAG" --title "Monk App ${TAG}" --draft=false --latest
           else
             gh release create "$TAG" "$APK_NAME" \
-              --title "BrainGuard ${TAG}" \
+              --title "Monk App ${TAG}" \
               --latest \
-              --notes "First public release of **BrainGuard** — a 100% offline native Android app (zero \`INTERNET\` permission, zero ads, zero subscriptions) to track Reels & Shorts, protect your streak, and block distracting apps.
+              --notes "Release **Monk App ${TAG}** — a 100% offline native Android app (zero \`INTERNET\` permission, zero ads, zero subscriptions) to track Reels & Shorts (excluding Instagram Stories), protect your streak, and block distracting apps with timed Monk Mode.
 
           ### Download
           Grab **\`${APK_NAME}\`** below (Android 8.0+ / API 26–35) and tap to install.
 
           ### First-Time Setup on Android 13+
-          If Android greys out BrainGuard inside Accessibility settings (*Restricted setting*), open **Settings → Apps → BrainGuard → ⋮ → Allow restricted settings**, then return and enable Accessibility, Display over other apps, and Unrestricted battery."
+          If Android greys out Monk App inside Accessibility settings (*Restricted setting*), open **Settings → Apps → Monk App → ⋮ → Allow restricted settings**, then return and enable Accessibility, Display over other apps, and Unrestricted battery."
           fi

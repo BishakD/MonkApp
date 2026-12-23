@@ -1449,7 +1449,7 @@ class OverlayController(
             }
 
             val timerLabel = TextView(context).apply {
-                text = if (decision.isStrictActive) "STRICT MODE TIMER" else "UNLOCKS IN"
+                text = if (decision.isStrictActive) "MONK MODE TIMER" else "UNLOCKS IN"
                 setTextColor(Color.parseColor("#9E988E"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1527,7 +1527,7 @@ class OverlayController(
                 startCooldownTick()
             } else if (decision.isStrictActive) {
                 val strictNote = TextView(context).apply {
-                    text = "Strict Mode is locked — no ending early."
+                    text = "Monk Mode is locked — no ending early."
                     setTextColor(Color.parseColor("#8A8378"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     gravity = Gravity.CENTER

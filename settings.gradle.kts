@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BrainGuard"
+rootProject.name = "MonkApp"
 include(":app")

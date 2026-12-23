@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.mascotDrawableForMood
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -80,7 +82,7 @@ fun ProgressScreen(
     onOpenStreak: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
 
     val today = LocalDate.now()
@@ -238,7 +240,7 @@ fun ProgressScreen(
                         interactionSource = streakRingInteraction,
                         indication = null,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onOpenStreak()
                         }
                     )
@@ -359,7 +361,7 @@ fun ProgressScreen(
                                 interactionSource = prevInteraction,
                                 indication = null
                             ) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                performCrispHaptic(context)
                                 weekOffset -= 1
                             }
                     ) {
@@ -383,7 +385,7 @@ fun ProgressScreen(
                                 indication = null,
                                 enabled = weekOffset < 0
                             ) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                performCrispHaptic(context)
                                 weekOffset += 1
                             }
                     ) {

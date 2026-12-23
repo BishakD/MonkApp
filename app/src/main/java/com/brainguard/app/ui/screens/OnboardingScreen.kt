@@ -90,7 +90,7 @@ fun OnboardingScreen(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Welcome to BrainGuard",
+                text = "Welcome to Monk App",
                 color = scheme.onSurface,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,

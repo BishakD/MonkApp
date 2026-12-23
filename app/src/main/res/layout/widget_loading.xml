@@ -8,7 +8,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:text="BrainGuard"
+        android:text="Monk App"
         android:textColor="@color/espresso_ink"
         android:textStyle="bold" />
 </FrameLayout>

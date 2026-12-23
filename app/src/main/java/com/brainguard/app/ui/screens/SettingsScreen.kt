@@ -67,6 +67,7 @@ import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
 import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import com.brainguard.app.util.PermissionUtils
 import com.brainguard.app.widget.BrainGuardWidgetReceiver
@@ -90,7 +91,6 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
     val backInteraction = remember { MutableInteractionSource() }
     var showResetConfirm by remember { mutableStateOf(false) }
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -121,7 +121,7 @@ fun SettingsScreen(
                         indication = null,
                         role = Role.Button,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onBack()
                         }
                     )
@@ -150,7 +150,7 @@ fun SettingsScreen(
                 Icon(Icons.Rounded.Lock, null, tint = BrainColors.WarningOrange, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Strict Mode is active — options that could bypass your lock are frozen until the timer ends.",
+                    text = "Monk Mode is active — options that could bypass your lock are frozen until the timer ends.",
                     color = scheme.primary,
                     fontSize = 12.sp
                 )
@@ -382,7 +382,7 @@ fun SettingsScreen(
                 SettingsRowContent(
                     icon = if (strictModeActive) Icons.Rounded.Lock else Icons.Rounded.Timer,
                     title = "Snooze wait pause",
-                    value = if (strictModeActive) "Disabled in Strict" else if (settings.cooldownSeconds == 0) "Off" else "${settings.cooldownSeconds}s",
+                    value = if (strictModeActive) "Disabled in Monk" else if (settings.cooldownSeconds == 0) "Off" else "${settings.cooldownSeconds}s",
                     valueColor = if (strictModeActive) BrainColors.WarningOrange else scheme.onSurfaceVariant,
                     enabled = !strictModeActive
                 )
@@ -516,7 +516,7 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.Center
         ) {
             Text(
-                text = "BrainGuard v${BuildConfig.VERSION_NAME} · 100% offline · No INTERNET permission",
+                text = "Monk App v${BuildConfig.VERSION_NAME} · 100% offline · No INTERNET permission",
                 color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                 fontSize = 11.sp
             )

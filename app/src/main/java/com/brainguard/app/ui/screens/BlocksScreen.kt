@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +76,7 @@ import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
 import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -99,7 +101,7 @@ fun BlocksScreen(
     onStartStrictLock: (durationMinutes: Int, blockReels: Boolean) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
@@ -250,7 +252,7 @@ fun BlocksScreen(
                         interactionSource = addRuleInteraction,
                         indication = null,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performCrispHaptic(context)
                             onAddRule()
                         }
                     )
@@ -312,7 +314,7 @@ fun BlocksScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { showSleepEditorSheet = true }
+                            .clickable { performCrispHaptic(context); showSleepEditorSheet = true }
                             .padding(vertical = 2.dp)
                     ) {
                         Text(
@@ -372,7 +374,7 @@ fun BlocksScreen(
                                 interactionSource = sleepAppsInteraction,
                                 indication = null,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performCrispHaptic(context)
                                     onOpenAppPicker(AppBucket.SLEEP_WINDOW)
                                 }
                             )
@@ -425,7 +427,7 @@ fun BlocksScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Strict Mode",
+                                text = "Monk Mode",
                                 color = scheme.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -433,11 +435,11 @@ fun BlocksScreen(
                             Spacer(Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Info,
-                                contentDescription = "Strict Mode info",
+                                contentDescription = "Monk Mode info",
                                 tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier
                                     .size(18.dp)
-                                    .clickable { showStrictInfoSheet = true }
+                                    .clickable { performCrispHaptic(context); showStrictInfoSheet = true }
                             )
                         }
                         Text(
@@ -485,7 +487,7 @@ fun BlocksScreen(
                                 interactionSource = strictAppsInteraction,
                                 indication = null,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performCrispHaptic(context)
                                     onOpenAppPicker(AppBucket.STRICT_MODE)
                                 }
                             )
@@ -499,7 +501,7 @@ fun BlocksScreen(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (strictActive) "Add apps (${strictApps.size})" else "Strict apps (${strictApps.size})",
+                            text = if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
                             color = if (strictActive) BrainColors.WarningOrange else scheme.onPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -562,10 +564,11 @@ fun BlocksScreen(
             text = if (strictActive) {
                 "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
             } else {
-                "Start Strict Mode"
+                "Start Monk Mode"
             },
             leadingIcon = Icons.Rounded.Lock,
             enabled = !strictActive,
+            strongHaptic = true,
             onClick = { showStrictDurationSheet = true }
         )
 
@@ -599,12 +602,12 @@ fun BlocksScreen(
                             .align(Alignment.CenterStart)
                             .clip(CircleShape)
                             .background(scheme.surfaceContainerHigh)
-                            .clickable { showStrictInfoSheet = false }
+                            .clickable { performCrispHaptic(context); showStrictInfoSheet = false }
                     ) {
                         Icon(Icons.Rounded.Close, "Close", tint = scheme.onSurface, modifier = Modifier.size(18.dp))
                     }
                     Text(
-                        text = "Strict Mode",
+                        text = "Monk Mode",
                         color = scheme.onSurface,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -627,7 +630,7 @@ fun BlocksScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, reset stats, turn off tracking, or uninstall BrainGuard from Settings.",
+                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, reset stats, turn off tracking, or uninstall Monk App from Settings.",
                     color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -671,7 +674,7 @@ fun BlocksScreen(
                     .padding(bottom = 28.dp)
             ) {
                 Text(
-                    text = "Start Strict Mode",
+                    text = "Start Monk Mode",
                     color = scheme.onSurface,
                     fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -741,6 +744,7 @@ fun BlocksScreen(
                     text = "Lock for $selectedLabel",
                     leadingIcon = Icons.Rounded.Lock,
                     enabled = canStart,
+                    strongHaptic = true,
                     onClick = {
                         showStrictDurationSheet = false
                         onStartStrictLock(selectedMinutes, includeReels)
@@ -855,9 +859,13 @@ fun ExpressiveSwitch(
     checkedThumbColor: Color = MaterialTheme.colorScheme.onPrimary
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     Switch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = { next ->
+            performCrispHaptic(context, strong = next)
+            onCheckedChange(next)
+        },
         enabled = enabled,
         thumbContent = {
             if (checked) {
@@ -894,6 +902,7 @@ private fun SleepTimeStepper(
     onPlus: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val minusInteraction = remember { MutableInteractionSource() }
     val plusInteraction = remember { MutableInteractionSource() }
     Row(
@@ -910,7 +919,7 @@ private fun SleepTimeStepper(
                 .expressivePressScale(minusInteraction, 0.88f)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = minusInteraction, indication = null, onClick = onMinus)
+                .clickable(interactionSource = minusInteraction, indication = null, onClick = { performCrispHaptic(context); onMinus() })
         ) { Icon(Icons.Rounded.Remove, "Decrease", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
         Spacer(Modifier.width(12.dp))
         Text(
@@ -928,7 +937,7 @@ private fun SleepTimeStepper(
                 .expressivePressScale(plusInteraction, 0.88f)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = plusInteraction, indication = null, onClick = onPlus)
+                .clickable(interactionSource = plusInteraction, indication = null, onClick = { performCrispHaptic(context); onPlus() })
         ) { Icon(Icons.Rounded.Add, "Increase", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
     }
 }
@@ -988,7 +997,7 @@ private fun RuleCardRow(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (lockedByStrict) "${rule.label} · Locked by Strict Mode"
+                    text = if (lockedByStrict) "${rule.label} · Locked by Monk Mode"
                     else if (rule.type == RuleType.REEL_CAP) "${rule.label} · Reminder overlay"
                     else if (rule.scope == RuleScope.FULL_APPS) "${rule.label} · Reels + Apps"
                     else "${rule.label} · Reels",

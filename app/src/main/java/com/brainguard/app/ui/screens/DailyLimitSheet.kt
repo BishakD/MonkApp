@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.expressivePressScale
+import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import kotlin.math.abs
 
@@ -60,7 +62,7 @@ fun DailyLimitSheet(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     val dismissInteraction = remember { MutableInteractionSource() }
 
     val values = remember(currentLimit, strictModeActive) {
@@ -125,7 +127,7 @@ fun DailyLimitSheet(
                 Icon(Icons.Rounded.Lock, null, tint = BrainColors.WarningOrange, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Strict Mode on — you can lower your limit, not raise it above $currentLimit.",
+                    text = "Monk Mode on — you can lower your limit, not raise it above $currentLimit.",
                     color = scheme.primary,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center
@@ -215,7 +217,7 @@ fun DailyLimitSheet(
                     interactionSource = dismissInteraction,
                     indication = null,
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performCrispHaptic(context)
                         onDismiss()
                     }
                 )

@@ -11,7 +11,7 @@ class BootReceiver : BroadcastReceiver() {
             intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             if (PermissionUtils.isAccessibilityEnabled(context)) {
-                GuardForegroundService.start(context, "BrainGuard protection restored")
+                GuardForegroundService.start(context, "Monk App protection restored")
             }
         }
     }
