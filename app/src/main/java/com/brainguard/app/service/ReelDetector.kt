@@ -1,0 +1,625 @@
+package com.brainguard.app.service
+
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import com.brainguard.app.data.TrackedPlatform
+import java.security.MessageDigest
+
+/**
+ * Snapshot of the currently visible short-form reel/short page.
+ * Fingerprint is a SHA-256 hash computed in memory only — raw captions/usernames are never stored.
+ */
+data class ReelSnapshot(
+    val inViewer: Boolean,
+    val fingerprintHash: String? = null,
+    val pagerIndex: Int? = null,
+    val tokens: Set<String> = emptySet(),
+    val confidence: DetectionConfidence = DetectionConfidence.NONE,
+    val isSettled: Boolean = true,
+    val pagerCoverage: Float = 1f,
+    val pagerIndexFromPager: Boolean = false
+)
+
+enum class DetectionConfidence {
+    NONE,
+    MEDIUM,
+    HIGH
+}
+
+/**
+ * Platform-specific detector for short-form vertical video players.
+ * Uses deeper bounded traversal, full-screen pager heuristics, and in-memory fingerprinting
+ * to eliminate missed reels, Home-feed false positives, and double-counting.
+ */
+object ReelDetector {
+    private const val MAX_NODES = 520
+    private const val PAGE_SUBTREE_MAX_NODES = 180
+    private const val SETTLED_COVERAGE_THRESHOLD = 0.85f
+
+    // Strict full-screen Reels viewer IDs on Instagram (never present as Home-feed chrome!)
+    private val INSTAGRAM_VIEWER_IDS = listOf(
+        "clips_viewer_view_pager",
+        "clips_viewer_pager",
+        "reel_viewer_root",
+        "clips_viewer_video_layout",
+        "clips_viewer_media_info",
+        "clips_viewer"
+    )
+
+    // Secondary IDs that CAN appear on inline suggested reels in the Home feed unless full-screen
+    private val INSTAGRAM_INLINE_REEL_IDS = listOf(
+        "clips_video_container",
+        "clips_author_username",
+        "clips_ufi",
+        "clips_caption",
+        "clips_media_info"
+    )
+
+    // Strictly Home-feed / non-Reels-tab markers (used to eliminate background Home counting)
+    private val INSTAGRAM_HOME_FEED_IDS = listOf(
+        "row_feed_photo_profile_name",
+        "row_feed_profile_header",
+        "feed_action_bar",
+        "refreshable_feed",
+        "stories_tray",
+        "reel_tray_container"
+    )
+
+    private val INSTAGRAM_FINGERPRINT_IDS = listOf(
+        "clips_author_username",
+        "clips_caption",
+        "clips_media_info",
+        "clips_music",
+        "clips_audio"
+    )
+
+    private val YOUTUBE_SHORT_IDS = listOf(
+        "reel_player_page_container",
+        "reel_recycler",
+        "reel_watch_fragment_root",
+        "reel_progress_bar",
+        "reel_pivot_button",
+        "reel_player_underlay",
+        "shorts_player"
+    )
+
+    private val YOUTUBE_FINGERPRINT_IDS = listOf(
+        "reel_main_title",
+        "reel_channel_bar",
+        "reel_player_header",
+        "reel_dyn_share",
+        "reel_sound_metadata"
+    )
+
+    private val FACEBOOK_REEL_IDS = listOf(
+        "reels_viewer",
+        "fb_shorts",
+        "short_form_video",
+        "reels_player"
+    )
+
+    private val SNAPCHAT_SPOTLIGHT_IDS = listOf(
+        "spotlight",
+        "opera_view",
+        "spotlight_action_bar"
+    )
+
+    private val TIKTOK_FEED_IDS = listOf(
+        "viewpager",
+        "feed_view_pager",
+        "video_view"
+    )
+
+    private val STOP_WORDS = setOf(
+        "like", "likes", "comment", "comments", "share", "shares", "follow", "following",
+        "reels", "reel", "shorts", "short", "more", "see", "audio", "original", "mute",
+        "unmute", "pause", "play", "save", "saved", "remix", "send", "home", "search",
+        "profile", "create", "camera", "menu", "options", "back", "close", "subscribe",
+        "subscribed", "dislike", "reply", "view", "views", "sponsored", "suggested"
+    )
+
+    /**
+     * Inspects the active window hierarchy once and returns both whether a full-screen short-form
+     * viewer is open AND a privacy-safe hashed fingerprint identifying the visible reel.
+     */
+    fun inspect(
+        platform: TrackedPlatform,
+        root: AccessibilityNodeInfo?,
+        className: String?,
+        screenHeightPx: Int,
+        screenWidthPx: Int = 0
+    ): ReelSnapshot {
+        val cls = className.orEmpty().lowercase()
+        val classHintMatch = when (platform) {
+            TrackedPlatform.INSTAGRAM -> cls.contains("clipsviewer") || cls.contains("reelviewer")
+            TrackedPlatform.YOUTUBE -> cls.contains("reelwatch") || cls.contains("shortsactivity")
+            TrackedPlatform.FACEBOOK -> cls.contains("reelsviewer") || cls.contains("fbshorts")
+            TrackedPlatform.SNAPCHAT -> cls.contains("spotlight")
+            TrackedPlatform.TIKTOK -> cls.contains("detailactivity")
+        }
+
+        if (root == null) {
+            return if (classHintMatch) {
+                ReelSnapshot(inViewer = true, confidence = DetectionConfidence.MEDIUM)
+            } else {
+                ReelSnapshot(inViewer = false)
+            }
+        }
+
+        val strictViewerIds = when (platform) {
+            TrackedPlatform.INSTAGRAM -> INSTAGRAM_VIEWER_IDS
+            TrackedPlatform.YOUTUBE -> YOUTUBE_SHORT_IDS
+            TrackedPlatform.FACEBOOK -> FACEBOOK_REEL_IDS
+            TrackedPlatform.SNAPCHAT -> SNAPCHAT_SPOTLIGHT_IDS
+            TrackedPlatform.TIKTOK -> TIKTOK_FEED_IDS
+        }
+
+        val fingerprintIds = when (platform) {
+            TrackedPlatform.INSTAGRAM -> INSTAGRAM_FINGERPRINT_IDS
+            TrackedPlatform.YOUTUBE -> YOUTUBE_FINGERPRINT_IDS
+            else -> emptyList()
+        }
+
+        val tabLabel = when (platform) {
+            TrackedPlatform.INSTAGRAM, TrackedPlatform.FACEBOOK -> "reels"
+            TrackedPlatform.SNAPCHAT -> "spotlight"
+            else -> null
+        }
+
+        var foundStrictViewerId = false
+        var foundFullScreenInlineReel = false
+        var foundHomeFeedMarker = false
+        var selectedReelsTab = false
+        var selectedNonReelTab = false
+        var foundFullScreenPager = false
+        var pagerIndex: Int? = null
+        var bestPagerNode: AccessibilityNodeInfo? = null
+        val bestPagerRect = Rect()
+        var bestPagerPriority = 0
+
+        val priorityParts = LinkedHashSet<String>()
+        val fallbackParts = LinkedHashSet<String>()
+        val authorPositions = mutableListOf<Pair<Int, String>>()
+        val rect = Rect()
+        val minPagerHeight = (screenHeightPx * 0.65f).toInt().coerceAtLeast(420)
+        val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
+        val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
+
+        // Single bounded BFS walk skipping hidden/offscreen tab fragments so Reels nodes aren't starved
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_NODES) {
+            val node = queue.removeFirst()
+            visited++
+
+            val isRoot = node === root
+            if (!isRoot && !node.isVisibleToUser) {
+                continue
+            }
+
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val nodeClass = node.className?.toString()?.lowercase().orEmpty()
+
+            if (platform == TrackedPlatform.INSTAGRAM && viewId.isNotEmpty()) {
+                if (!foundHomeFeedMarker && INSTAGRAM_HOME_FEED_IDS.any { viewId.contains(it) }) {
+                    foundHomeFeedMarker = true
+                }
+                if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
+                    node.getBoundsInScreen(rect)
+                    if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
+                        foundFullScreenInlineReel = true
+                    }
+                }
+            }
+
+            if (!foundStrictViewerId && viewId.isNotEmpty() && strictViewerIds.any { viewId.contains(it) }) {
+                node.getBoundsInScreen(rect)
+                if (rect.height() >= (screenHeightPx * 0.55f).toInt().coerceAtLeast(350) ||
+                    viewId.contains("clips_viewer_view_pager") ||
+                    viewId.contains("clips_viewer_pager") ||
+                    viewId.contains("reel_viewer_root") ||
+                    viewId.contains("reel_player_page_container")
+                ) {
+                    foundStrictViewerId = true
+                }
+            }
+
+            if (node.isSelected) {
+                val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+                val txt = node.text?.toString()?.lowercase().orEmpty()
+                if (tabLabel != null && (desc == tabLabel || desc.startsWith("$tabLabel ") || txt == tabLabel || viewId.contains("clips_tab"))) {
+                    selectedReelsTab = true
+                } else if (
+                    desc == "home" || txt == "home" ||
+                    desc == "search and explore" || desc == "search" || txt == "search" ||
+                    desc == "explore" || txt == "explore" ||
+                    desc == "profile" || txt == "profile" ||
+                    desc == "inbox" || txt == "inbox" ||
+                    desc == "shop" || txt == "shop" ||
+                    desc == "friends" || txt == "friends" ||
+                    desc == "create" || txt == "create" ||
+                    desc == "messages" || txt == "messages" ||
+                    viewId.contains("feed_tab") ||
+                    viewId.contains("search_tab") ||
+                    viewId.contains("profile_tab") ||
+                    viewId.contains("direct_tab")
+                ) {
+                    selectedNonReelTab = true
+                }
+            }
+
+            // Detect full-screen vertical pager (ViewPager / RecyclerView >= 65% height & >= 75% width)
+            val isExplicitPagerId = viewId.contains("clips_viewer_view_pager") ||
+                viewId.contains("clips_viewer_pager") ||
+                viewId.contains("reel_recycler") ||
+                viewId.contains("feed_view_pager")
+            if (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")) {
+                node.getBoundsInScreen(rect)
+                if (rect.height() >= minPagerHeight && rect.width() >= minPagerWidth && rect.width() > 0) {
+                    foundFullScreenPager = true
+                    val priority = when {
+                        isExplicitPagerId -> 3
+                        nodeClass.contains("viewpager") -> 2
+                        else -> 1
+                    }
+                    if (priority > bestPagerPriority) {
+                        bestPagerPriority = priority
+                        bestPagerNode = node
+                        bestPagerRect.set(rect)
+                    }
+                    if (pagerIndex == null) {
+                        node.collectionItemInfo?.let { item ->
+                            if (item.rowIndex >= 0) {
+                                pagerIndex = item.rowIndex
+                            }
+                        }
+                    }
+                }
+            } else if (pagerIndex == null && !foundHomeFeedMarker) {
+                node.collectionItemInfo?.let { item ->
+                    if (item.rowIndex >= 0) {
+                        node.getBoundsInScreen(rect)
+                        if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
+                            pagerIndex = item.rowIndex
+                        }
+                    }
+                }
+            }
+
+            // Extract identifying tokens ONLY from visible non-nav content
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() || desc.isNotEmpty()) {
+                val isAuthorId = viewId.contains("clips_author_username") ||
+                    viewId.contains("reel_main_title") ||
+                    viewId.contains("reel_channel_bar")
+                val isPriorityNode = fingerprintIds.isNotEmpty() &&
+                    viewId.isNotEmpty() &&
+                    fingerprintIds.any { viewId.contains(it) }
+
+                if (isAuthorId && text.length in 2..80) {
+                    node.getBoundsInScreen(rect)
+                    if (rect.bottom > 0 && rect.top < screenHeightPx) {
+                        authorPositions.add(rect.centerY() to text.lowercase())
+                    }
+                }
+
+                if (isPriorityNode) {
+                    node.getBoundsInScreen(rect)
+                    if (rect.bottom > 0 && rect.top < screenHeightPx) {
+                        if (text.length in 2..160) priorityParts.add(text)
+                        if (desc.length in 2..160) priorityParts.add(desc)
+                    }
+                } else {
+                    node.getBoundsInScreen(rect)
+                    if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
+                        if (text.length in 3..120) fallbackParts.add(text)
+                        if (desc.length in 4..120) fallbackParts.add(desc)
+                    }
+                }
+            }
+
+            val count = node.childCount.coerceAtMost(24)
+            for (i in 0 until count) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+
+        val inViewer = when (platform) {
+            TrackedPlatform.YOUTUBE -> {
+                // Strict check so YouTube Home feed autoplay NEVER counts as a Short
+                foundStrictViewerId || (classHintMatch && foundFullScreenPager)
+            }
+            TrackedPlatform.INSTAGRAM -> {
+                when {
+                    // Explicit full-screen Reels viewer (works when opened from Reels tab, DM, Home, or Explore!)
+                    foundStrictViewerId -> true
+                    // Unambiguously selected Reels bottom tab (never Home/Search/Profile!)
+                    selectedReelsTab && !selectedNonReelTab -> true
+                    // If user is explicitly on Home / Search / Profile / DM without a viewer root, NEVER count!
+                    selectedNonReelTab || foundHomeFeedMarker -> false
+                    // Otherwise require full-screen inline clips pager OR viewer Activity
+                    foundFullScreenInlineReel && foundFullScreenPager -> true
+                    classHintMatch -> true
+                    else -> false
+                }
+            }
+            TrackedPlatform.FACEBOOK, TrackedPlatform.SNAPCHAT -> {
+                when {
+                    foundStrictViewerId -> true
+                    selectedNonReelTab -> false
+                    selectedReelsTab && foundFullScreenPager -> true
+                    classHintMatch && foundFullScreenPager -> true
+                    else -> false
+                }
+            }
+            TrackedPlatform.TIKTOK -> {
+                when {
+                    selectedNonReelTab -> false
+                    foundStrictViewerId && foundFullScreenPager -> true
+                    classHintMatch && foundFullScreenPager -> true
+                    foundFullScreenPager -> true
+                    else -> false
+                }
+            }
+        }
+
+        if (!inViewer) {
+            return ReelSnapshot(inViewer = false)
+        }
+
+        val confidence = when {
+            foundStrictViewerId -> DetectionConfidence.HIGH
+            selectedReelsTab || foundFullScreenInlineReel || classHintMatch -> DetectionConfidence.MEDIUM
+            else -> DetectionConfidence.MEDIUM
+        }
+
+        // Check dominant direct child inside the full-screen vertical pager (unwrapping ViewPager2 -> RecyclerView!)
+        var resolvedIndex = pagerIndex
+        var fromPager = false
+        var resolvedPriority = priorityParts
+        var resolvedFallback = fallbackParts
+        var coverage = 1f
+
+        val dominant = bestPagerNode?.let { pager ->
+            findDominantPage(pager, bestPagerRect, screenHeightPx)
+        }
+        if (dominant != null) {
+            coverage = dominant.coverage
+            if (coverage < SETTLED_COVERAGE_THRESHOLD) {
+                // Mid-swipe / half-swipe / peeking next reel — refuse to emit mixed tokens or count!
+                return ReelSnapshot(
+                    inViewer = true,
+                    fingerprintHash = null,
+                    pagerIndex = null,
+                    tokens = emptySet(),
+                    confidence = confidence,
+                    isSettled = false,
+                    pagerCoverage = coverage,
+                    pagerIndexFromPager = false
+                )
+            }
+            // Fully exposed dominant reel page! Isolate index & tokens strictly to this page.
+            dominant.node.collectionItemInfo?.let { item ->
+                if (item.rowIndex >= 0) {
+                    resolvedIndex = item.rowIndex
+                    fromPager = true
+                }
+            }
+            val pagePriority = LinkedHashSet<String>()
+            val pageFallback = LinkedHashSet<String>()
+            collectPageTokens(
+                pageRoot = dominant.node,
+                fingerprintIds = fingerprintIds,
+                screenHeightPx = screenHeightPx,
+                bottomChromeCutoff = bottomChromeCutoff,
+                priorityOut = pagePriority,
+                fallbackOut = pageFallback
+            )
+            if (pagePriority.isNotEmpty() || pageFallback.isNotEmpty()) {
+                resolvedPriority = pagePriority
+                resolvedFallback = pageFallback
+            }
+        } else if (hasSplitAuthors(authorPositions, screenHeightPx)) {
+            // Flattened tree fallback: two distinct creators/titles visible simultaneously -> mid-swipe!
+            return ReelSnapshot(
+                inViewer = true,
+                fingerprintHash = null,
+                pagerIndex = null,
+                tokens = emptySet(),
+                confidence = confidence,
+                isSettled = false,
+                pagerCoverage = 0.5f,
+                pagerIndexFromPager = false
+            )
+        }
+
+        val rawSource = if (resolvedPriority.isNotEmpty()) resolvedPriority else resolvedFallback
+        val tokens = extractStableTokens(rawSource)
+
+        val hashInput = buildString {
+            if (tokens.isNotEmpty()) {
+                append(tokens.sorted().joinToString("|"))
+            }
+            if (resolvedIndex != null) {
+                append("#idx=").append(resolvedIndex)
+            }
+        }
+        val hash = if (hashInput.isNotBlank()) sha256Short(hashInput) else null
+
+        return ReelSnapshot(
+            inViewer = true,
+            fingerprintHash = hash,
+            pagerIndex = resolvedIndex,
+            tokens = tokens,
+            confidence = confidence,
+            isSettled = true,
+            pagerCoverage = coverage,
+            pagerIndexFromPager = fromPager
+        )
+    }
+
+    private data class DominantPage(
+        val node: AccessibilityNodeInfo,
+        val coverage: Float
+    )
+
+    private fun findDominantPage(
+        pager: AccessibilityNodeInfo,
+        pagerRect: Rect,
+        screenHeightPx: Int
+    ): DominantPage? {
+        var container = pager
+        val containerRect = Rect(pagerRect)
+
+        // Unwrap up to 2 nested full-screen pager wrappers (e.g. ViewPager2 -> internal RecyclerView -> pages)
+        repeat(2) {
+            val topBound = containerRect.top.coerceAtLeast(0)
+            val bottomBound = containerRect.bottom.coerceAtMost(screenHeightPx)
+            val contH = (bottomBound - topBound).coerceAtLeast(1)
+            val minChildW = (containerRect.width() * 0.65f).toInt()
+
+            var bestChild: AccessibilityNodeInfo? = null
+            var bestCov = 0f
+            var visibleFullWidthCount = 0
+            val childRect = Rect()
+
+            val n = container.childCount.coerceAtMost(12)
+            for (i in 0 until n) {
+                val child = container.getChild(i) ?: continue
+                if (!child.isVisibleToUser) continue
+                child.getBoundsInScreen(childRect)
+                if (childRect.width() < minChildW) continue
+                val visTop = childRect.top.coerceIn(topBound, bottomBound)
+                val visBottom = childRect.bottom.coerceIn(topBound, bottomBound)
+                val visH = (visBottom - visTop).coerceAtLeast(0)
+                if (visH <= 0) continue
+                visibleFullWidthCount++
+                val cov = visH.toFloat() / contH.toFloat()
+                if (cov > bestCov) {
+                    bestCov = cov
+                    bestChild = child
+                }
+            }
+
+            if (bestChild == null) return null
+
+            val cls = bestChild.className?.toString()?.lowercase().orEmpty()
+            val isInnerPager = visibleFullWidthCount == 1 &&
+                bestCov >= 0.90f &&
+                (cls.contains("recyclerview") || cls.contains("viewpager"))
+            if (isInnerPager) {
+                container = bestChild
+                bestChild.getBoundsInScreen(containerRect)
+            } else {
+                return DominantPage(bestChild, bestCov)
+            }
+        }
+        return null
+    }
+
+    private fun collectPageTokens(
+        pageRoot: AccessibilityNodeInfo,
+        fingerprintIds: List<String>,
+        screenHeightPx: Int,
+        bottomChromeCutoff: Int,
+        priorityOut: LinkedHashSet<String>,
+        fallbackOut: LinkedHashSet<String>
+    ) {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(pageRoot)
+        var visited = 0
+        val rect = Rect()
+        while (queue.isNotEmpty() && visited < PAGE_SUBTREE_MAX_NODES) {
+            val node = queue.removeFirst()
+            visited++
+            if (node !== pageRoot && !node.isVisibleToUser) continue
+
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() || desc.isNotEmpty()) {
+                val isPriority = fingerprintIds.isNotEmpty() &&
+                    viewId.isNotEmpty() &&
+                    fingerprintIds.any { viewId.contains(it) }
+                node.getBoundsInScreen(rect)
+                if (isPriority) {
+                    if (rect.bottom > 0 && rect.top < screenHeightPx) {
+                        if (text.length in 2..160) priorityOut.add(text)
+                        if (desc.length in 2..160) priorityOut.add(desc)
+                    }
+                } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
+                    if (text.length in 3..120) fallbackOut.add(text)
+                    if (desc.length in 4..120) fallbackOut.add(desc)
+                }
+            }
+            val n = node.childCount.coerceAtMost(20)
+            for (i in 0 until n) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+    }
+
+    private fun hasSplitAuthors(
+        authorPositions: List<Pair<Int, String>>,
+        screenHeightPx: Int
+    ): Boolean {
+        if (authorPositions.size < 2) return false
+        val minSeparation = (screenHeightPx * 0.22f).toInt().coerceAtLeast(250)
+        for (i in 0 until authorPositions.size) {
+            for (j in i + 1 until authorPositions.size) {
+                val (y1, t1) = authorPositions[i]
+                val (y2, t2) = authorPositions[j]
+                if (t1 != t2 && kotlin.math.abs(y1 - y2) >= minSeparation) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Backwards-compatible quick helper for blocking checks.
+     */
+    fun isInShortFormPlayer(
+        platform: TrackedPlatform,
+        root: AccessibilityNodeInfo?,
+        className: String?,
+        screenHeightPx: Int = 2200,
+        screenWidthPx: Int = 0
+    ): Boolean = inspect(platform, root, className, screenHeightPx, screenWidthPx).inViewer
+
+    /**
+     * Strips volatile counters ("53K", "1,035", "1/3", "2h ago") and UI chrome words
+     * so ticking like/comment counters or caption expansion don't look like a new reel.
+     */
+    internal fun extractStableTokens(parts: Collection<String>): Set<String> {
+        val result = LinkedHashSet<String>()
+        val tokenRegex = Regex("[a-zA-Z0-9_@]{3,}")
+        val volatileNumberRegex = Regex("^\\d+[kmb]?$")
+        for (part in parts) {
+            // Skip carousel indicators like "1/3" or pure timestamps like "0:12"
+            if (part.matches(Regex("^\\d+\\s*/\\s*\\d+$")) || part.matches(Regex("^\\d+:\\d+$"))) {
+                continue
+            }
+            for (match in tokenRegex.findAll(part.lowercase())) {
+                val word = match.value
+                if (word in STOP_WORDS) continue
+                if (volatileNumberRegex.matches(word)) continue
+                result.add(word)
+                if (result.size >= 36) return result
+            }
+        }
+        return result
+    }
+
+    private fun sha256Short(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val hex = StringBuilder(16)
+        for (i in 0 until 8) {
+            hex.append(String.format("%02x", digest[i]))
+        }
+        return hex.toString()
+    }
+}

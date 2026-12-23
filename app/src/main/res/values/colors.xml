@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_bg">#0A0907</color>
+    <color name="surface_dark">#14130F</color>
+    <color name="cream_primary">#FFE9B4</color>
+    <color name="icon_bg">#FEE9B4</color>
+    <color name="espresso_ink">#2B1600</color>
+</resources>

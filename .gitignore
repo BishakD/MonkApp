@@ -1,0 +1,26 @@
+# Gradle & build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local APKs & signing keys
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+
+# Local scratch / internal docs (not part of public repo)
+docs/
+*.pdf
+
+# OS files
+.DS_Store
+Thumbs.db

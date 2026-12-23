@@ -1,0 +1,184 @@
+package com.brainguard.app
+
+import com.brainguard.app.service.DetectionConfidence
+import com.brainguard.app.service.ReelDetector
+import com.brainguard.app.service.ReelSnapshot
+import com.brainguard.app.service.ReelViewTracker
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReelViewTrackerTest {
+
+    private fun snap(
+        vararg tokens: String,
+        hash: String? = null,
+        index: Int? = null,
+        inViewer: Boolean = true,
+        isSettled: Boolean = true,
+        coverage: Float = 1f,
+        fromPager: Boolean = index != null
+    ) = ReelSnapshot(
+        inViewer = inViewer,
+        fingerprintHash = hash,
+        pagerIndex = index,
+        tokens = tokens.toSet(),
+        confidence = if (inViewer) DetectionConfidence.HIGH else DetectionConfidence.NONE,
+        isSettled = isSettled,
+        pagerCoverage = coverage,
+        pagerIndexFromPager = fromPager
+    )
+
+    private fun midSwipe(coverage: Float = 0.52f) = ReelSnapshot(
+        inViewer = true,
+        fingerprintHash = null,
+        pagerIndex = null,
+        tokens = emptySet(),
+        confidence = DetectionConfidence.HIGH,
+        isSettled = false,
+        pagerCoverage = coverage
+    )
+
+    @Test
+    fun reelCountsOnceOnlyAfterFullExposureDwell() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val reel1 = snap("@aternos", "art", "creeper", "minecraft", index = 0)
+
+        assertEquals(0, tracker.onSnapshot("instagram", reel1, 0, nowMillis = 1000L))
+        assertNull(tracker.onDwellTick(1080L)) // only 80ms elapsed
+        assertEquals("instagram", tracker.onDwellTick(1120L)) // 120ms fully exposed -> +1!
+        assertNull(tracker.onDwellTick(2000L)) // never double counts!
+    }
+
+    @Test
+    fun halfSwipeAndBounceBackNeverCounts() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val reel1 = snap("@creator1", "first", "video", index = 0)
+
+        assertEquals(0, tracker.onSnapshot("instagram", reel1, 0, nowMillis = 0L))
+        assertEquals("instagram", tracker.onDwellTick(120L))
+
+        // User drags 45% up (two reels split screen) -> midSwipe ignored!
+        assertEquals(0, tracker.onSnapshot("instagram", midSwipe(0.55f), null, nowMillis = 500L))
+        assertNull(tracker.onDwellTick(900L))
+        assertEquals(0, tracker.onSnapshot("instagram", midSwipe(0.62f), null, nowMillis = 950L))
+
+        // User releases and bounces right back to reel1 -> ZERO added!
+        assertEquals(0, tracker.onSnapshot("instagram", reel1, 0, nowMillis = 1100L))
+        assertNull(tracker.onDwellTick(1500L))
+    }
+
+    @Test
+    fun briefAccidentalFlickerBeforeBounceBackNeverCounts() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val reel1 = snap("@creator1", "first", "video", index = 0)
+        val reel2 = snap("@creator2", "second", "video", index = 1)
+
+        assertEquals(0, tracker.onSnapshot("instagram", reel1, 0, nowMillis = 0L))
+        assertEquals("instagram", tracker.onDwellTick(120L))
+
+        // reel2 briefly flickers for 30ms then user bounces straight back to reel1
+        assertEquals(0, tracker.onSnapshot("instagram", reel2, 1, nowMillis = 500L))
+        assertEquals(0, tracker.onSnapshot("instagram", reel1, 0, nowMillis = 530L))
+        assertNull(tracker.onDwellTick(900L))
+    }
+
+    @Test
+    fun fastThreeReelSwipeCatchesEveryExposedReel() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L, historySize = 60)
+        val reel1 = snap("@creator1", "one", "cat", index = 1)
+        val reel2 = snap("@creator2", "two", "dog", index = 2)
+        val reel3 = snap("@creator3", "three", "car", index = 3)
+        val reel4 = snap("@creator4", "four", "cook", index = 4)
+
+        var total = 0
+        // Settle on reel1
+        total += tracker.onSnapshot("instagram", reel1, 1, nowMillis = 0L)
+        if (tracker.onDwellTick(120L) != null) total++
+        assertEquals(1, total)
+
+        // Fast swipe: reel2 exposed 80ms -> midSwipe -> reel3 exposed 90ms -> midSwipe -> reel4 stays!
+        total += tracker.onSnapshot("instagram", midSwipe(0.50f), null, nowMillis = 300L)
+        total += tracker.onSnapshot("instagram", reel2, 2, nowMillis = 380L)
+        total += tracker.onSnapshot("instagram", midSwipe(0.48f), null, nowMillis = 460L)
+        // reel3 settles 130ms after reel2 started (reel2 was exposed >= 60ms) -> flushes reel2!
+        total += tracker.onSnapshot("instagram", reel3, 3, nowMillis = 510L)
+        assertEquals(2, total)
+
+        total += tracker.onSnapshot("instagram", midSwipe(0.51f), null, nowMillis = 600L)
+        // reel4 settles 130ms after reel3 started -> flushes reel3!
+        total += tracker.onSnapshot("instagram", reel4, 4, nowMillis = 640L)
+        assertEquals(3, total)
+
+        // User stops watching reel4 -> commits after 120ms!
+        if (tracker.onDwellTick(760L) != null) total++
+        assertEquals(4, total)
+
+        // Rewatching reel1 afterwards adds 0!
+        total += tracker.onSnapshot("instagram", reel1, 1, nowMillis = 1500L)
+        if (tracker.onDwellTick(2000L) != null) total++
+        assertEquals(4, total)
+    }
+
+    @Test
+    fun captionExpansionAndVolatileCountersDoNotDoubleCount() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val base = snap("@toletol", "santa", "cat", "scarf", index = 2)
+        val expanded = snap("@toletol", "santa", "cat", "scarf", "hollyland", "winter", index = 2)
+
+        assertEquals(0, tracker.onSnapshot("instagram", base, 2, nowMillis = 0L))
+        assertEquals("instagram", tracker.onDwellTick(140L))
+        assertEquals(0, tracker.onSnapshot("instagram", expanded, 2, nowMillis = 1500L))
+        assertNull(tracker.onDwellTick(3000L))
+    }
+
+    @Test
+    fun scrollingBackToRewatchDoesNotRecount() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L, historySize = 60)
+        val reelA = snap("@doobiepaint", "walter", "white", "husband", index = 5)
+        val reelB = snap("@watchmeme", "children", "trade", "watch", index = 6)
+
+        assertEquals(0, tracker.onSnapshot("instagram", reelA, 5, 0L))
+        assertEquals("instagram", tracker.onDwellTick(120L))
+
+        assertEquals(0, tracker.onSnapshot("instagram", reelB, 6, 1000L))
+        assertEquals("instagram", tracker.onDwellTick(1120L))
+
+        assertEquals(0, tracker.onSnapshot("instagram", reelA, 5, 2500L))
+        assertNull(tracker.onDwellTick(3000L))
+    }
+
+    @Test
+    fun blankLoadingFrameIsIgnored() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val blank = ReelSnapshot(inViewer = true, fingerprintHash = null, pagerIndex = null, tokens = emptySet())
+        assertEquals(0, tracker.onSnapshot("instagram", blank, null, 0L))
+        assertNull(tracker.onDwellTick(2000L))
+    }
+
+    @Test
+    fun commentScrollWithSameCaptionDoesNotRecount() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L)
+        val reel = snap("@creatorA", "minecraft", "creeper", "tutorial", index = 0)
+        assertEquals(0, tracker.onSnapshot("instagram", reel, 0, nowMillis = 0L))
+        assertEquals("instagram", tracker.onDwellTick(120L))
+
+        val sameCaptionDiffIdx = snap("@creatorA", "minecraft", "creeper", "tutorial", index = 4)
+        assertEquals(0, tracker.onSnapshot("instagram", sameCaptionDiffIdx, 4, nowMillis = 500L))
+        assertNull(tracker.onDwellTick(900L))
+    }
+
+    @Test
+    fun stableTokenExtractorStripsVolatileCountsAndCarousels() {
+        val tokens = ReelDetector.extractStableTokens(
+            listOf("53K", "1,035", "1/3", "0:12", "Like", "Comments", "@terrariaonly", "Leave my house")
+        )
+        assertFalse("like" in tokens)
+        assertFalse("53k" in tokens)
+        assertTrue("@terrariaonly" in tokens)
+        assertTrue("leave" in tokens)
+        assertTrue("house" in tokens)
+    }
+}

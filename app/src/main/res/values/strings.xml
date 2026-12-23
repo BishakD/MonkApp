@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BrainGuard</string>
+    <string name="widget_name">BrainGuard Counter</string>
+    <string name="widget_description">Live daily reel count with your brain mascot</string>
+    <string name="accessibility_service_label">BrainGuard Reel &amp; App Blocker</string>
+    <string name="accessibility_service_description">Counts Reels/Shorts inside selected apps and blocks distracting short-form feeds or full apps you choose — 100% offline on your device.</string>
+    <string name="notif_channel_name">Active Protection</string>
+    <string name="notif_channel_desc">Shows when reel tracking or a focus block is active</string>
+</resources>

@@ -1,0 +1,461 @@
+package com.brainguard.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.brainguard.app.data.AppBucket
+import com.brainguard.app.data.BlockRuleEntity
+import com.brainguard.app.data.BlockedAppEntity
+import com.brainguard.app.data.GuardSettings
+import com.brainguard.app.data.RuleType
+import com.brainguard.app.data.StreakCalculator
+import com.brainguard.app.service.GuardForegroundService
+import com.brainguard.app.ui.components.BrainBottomNavBar
+import com.brainguard.app.ui.components.MainTab
+import com.brainguard.app.ui.screens.AppPickerSheet
+import com.brainguard.app.ui.screens.BlocksScreen
+import com.brainguard.app.ui.screens.DailyLimitSheet
+import com.brainguard.app.ui.screens.OnboardingScreen
+import com.brainguard.app.ui.screens.ProgressScreen
+import com.brainguard.app.ui.screens.RuleEditorSheet
+import com.brainguard.app.ui.screens.SettingsScreen
+import com.brainguard.app.ui.screens.StreakScreen
+import com.brainguard.app.ui.screens.TodayScreen
+import com.brainguard.app.ui.theme.BrainGuardTheme
+import com.brainguard.app.util.PermissionUtils
+import com.brainguard.app.widget.BrainGuardWidget
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val dark = Color(0xFF0A0907).toArgb()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(dark),
+            navigationBarStyle = SystemBarStyle.dark(dark)
+        )
+        setContent {
+            BrainGuardRoot(app = application as BrainGuardApp)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        BrainGuardApp.isMainActivityResumed = true
+        com.brainguard.app.service.BrainGuardAccessibilityService.dismissOverlays()
+    }
+
+    override fun onPause() {
+        BrainGuardApp.isMainActivityResumed = false
+        super.onPause()
+    }
+}
+
+private enum class SubScreen {
+    NONE,
+    STREAK,
+    SETTINGS,
+    DAILY_LIMIT,
+    APP_PICKER
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BrainGuardRoot(app: BrainGuardApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val today = LocalDate.now()
+
+    val settings by app.prefs.settingsFlow.collectAsState(initial = GuardSettings())
+    val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
+    val weeklyPlatformCounts by app.dao
+        .observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
+        .collectAsState(initial = emptyList())
+    val rules by app.dao.observeRules().collectAsState(initial = emptyList())
+    val allBucketedApps by app.dao.observeBlockedApps().collectAsState(initial = emptyList())
+
+    val strictApps = remember(allBucketedApps) {
+        allBucketedApps.filter { it.bucket == AppBucket.STRICT_MODE }
+    }
+    val sleepApps = remember(allBucketedApps) {
+        allBucketedApps.filter { it.bucket == AppBucket.SLEEP_WINDOW }
+    }
+
+    var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
+    var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+    var pickerBucket by remember { mutableStateOf(AppBucket.STRICT_MODE) }
+    var editingRule by remember { mutableStateOf<BlockRuleEntity?>(null) }
+    var showRuleEditor by remember { mutableStateOf(false) }
+
+    var accessibilityOk by remember { mutableStateOf(PermissionUtils.isAccessibilityEnabled(context)) }
+    var overlayOk by remember { mutableStateOf(PermissionUtils.canDrawOverlays(context)) }
+    var batteryOk by remember { mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityOk = PermissionUtils.isAccessibilityEnabled(context)
+                overlayOk = PermissionUtils.canDrawOverlays(context)
+                batteryOk = PermissionUtils.isIgnoringBatteryOptimizations(context)
+                if (accessibilityOk) GuardForegroundService.start(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val todayStat = allDays.firstOrNull { it.epochDay == today.toEpochDay() }
+    val todayReels = todayStat?.totalReels ?: 0
+    val strictModeActive = settings.isStrictLockActive()
+
+    val streakSnapshot = remember(
+        allDays,
+        settings.dailyLimit,
+        settings.setupEpochDay,
+        settings.freezesLeft,
+        settings.lastFreezeRefillWeekEpochDay,
+        settings.bestStreak
+    ) {
+        StreakCalculator.calculate(
+            allDays = allDays,
+            currentDailyLimit = settings.dailyLimit,
+            setupEpochDay = settings.setupEpochDay,
+            freezesLeft = settings.freezesLeft,
+            lastRefillWeekEpochDay = settings.lastFreezeRefillWeekEpochDay,
+            storedBestStreak = settings.bestStreak,
+            today = today
+        )
+    }
+
+    LaunchedEffect(streakSnapshot.bestStreak, streakSnapshot.freezesLeft, streakSnapshot.currentStreak, todayReels, settings.dailyLimit) {
+        val (refilled, weekDay) = StreakCalculator.effectiveFreezesLeft(
+            settings.freezesLeft, settings.lastFreezeRefillWeekEpochDay, today
+        )
+        if (weekDay != settings.lastFreezeRefillWeekEpochDay || streakSnapshot.freezesLeft != settings.freezesLeft) {
+            app.prefs.updateFreezeState(minOf(refilled, streakSnapshot.freezesLeft), weekDay)
+        }
+        if (streakSnapshot.bestStreak > settings.bestStreak) {
+            app.prefs.updateBestStreak(streakSnapshot.bestStreak)
+        }
+        runCatching { BrainGuardWidget.refreshAll(context) }
+    }
+
+    BrainGuardTheme(
+        useDynamicColor = settings.useDynamicColor,
+        calmerMotion = settings.calmerMotion
+    ) {
+        if (!settings.onboardingCompleted) {
+            OnboardingScreen(
+                accessibilityOk = accessibilityOk,
+                overlayOk = overlayOk,
+                batteryOk = batteryOk,
+                onDone = {
+                    scope.launch { app.prefs.markOnboardingCompleted() }
+                    if (accessibilityOk) GuardForegroundService.start(context)
+                }
+            )
+            return@BrainGuardTheme
+        }
+
+        val missingBanner = when {
+            !accessibilityOk -> "Enable Accessibility to count & block Reels/apps"
+            !overlayOk -> "Allow overlay permission for live pill & lock shield"
+            !batteryOk -> "Allow unrestricted battery so tracking stays alive"
+            else -> null
+        }
+
+        val spatialInt = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+        val effectsFloat = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+
+        AnimatedContent(
+            targetState = subScreen,
+            transitionSpec = {
+                val openingSheet = targetState == SubScreen.DAILY_LIMIT || targetState == SubScreen.APP_PICKER
+                val closingSheet = initialState == SubScreen.DAILY_LIMIT || initialState == SubScreen.APP_PICKER
+                when {
+                    targetState != SubScreen.NONE && openingSheet ->
+                        (slideInVertically(spatialInt) { it / 6 } + fadeIn(effectsFloat)) togetherWith fadeOut(effectsFloat)
+                    targetState == SubScreen.NONE && closingSheet ->
+                        fadeIn(effectsFloat) togetherWith (slideOutVertically(spatialInt) { it / 6 } + fadeOut(effectsFloat))
+                    targetState != SubScreen.NONE ->
+                        (slideInHorizontally(spatialInt) { it / 5 } + fadeIn(effectsFloat)) togetherWith
+                            (slideOutHorizontally(spatialInt) { -it / 10 } + fadeOut(effectsFloat))
+                    else ->
+                        (slideInHorizontally(spatialInt) { -it / 10 } + fadeIn(effectsFloat)) togetherWith
+                            (slideOutHorizontally(spatialInt) { it / 5 } + fadeOut(effectsFloat))
+                }
+            },
+            label = "subScreenTransition",
+            modifier = Modifier.fillMaxSize()
+        ) { currentSub ->
+            when (currentSub) {
+                SubScreen.STREAK -> StreakScreen(
+                    snapshot = streakSnapshot,
+                    dailyLimit = settings.dailyLimit,
+                    onBack = { subScreen = SubScreen.NONE }
+                )
+
+                SubScreen.SETTINGS -> SettingsScreen(
+                    settings = settings,
+                    strictModeActive = strictModeActive,
+                    accessibilityOk = accessibilityOk,
+                    overlayOk = overlayOk,
+                    batteryOk = batteryOk,
+                    onOpenDailyLimit = { subScreen = SubScreen.DAILY_LIMIT },
+                    onCycleCounterSize = { size -> scope.launch { app.prefs.setCounterSize(size) } },
+                    onCycleBlockStyle = { style ->
+                        if (!settings.isStrictLockActive()) {
+                            scope.launch { app.prefs.setBlockStyle(style) }
+                        }
+                    },
+                    onCycleCooldown = { sec ->
+                        if (!settings.isStrictLockActive()) {
+                            scope.launch { app.prefs.setCooldownSeconds(sec) }
+                        }
+                    },
+                    onTogglePlatform = { key, enabled ->
+                        // Defense-in-depth: cannot disable tracked platforms while Strict Mode blocks Reels
+                        if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
+                            scope.launch { app.prefs.togglePlatform(key, enabled) }
+                        }
+                    },
+                    onToggleDynamicColor = { enabled ->
+                        scope.launch { app.prefs.setUseDynamicColor(enabled) }
+                    },
+                    onToggleCalmerMotion = { enabled ->
+                        scope.launch { app.prefs.setCalmerMotion(enabled) }
+                    },
+                    onResetStats = {
+                        if (!settings.isStrictLockActive()) {
+                            scope.launch {
+                                app.dao.clearAllStats()
+                                app.dao.clearAllPlatformCounts()
+                                app.prefs.resetStatsMeta()
+                                runCatching { BrainGuardWidget.refreshAll(context) }
+                            }
+                        }
+                    },
+                    onBack = { subScreen = SubScreen.NONE }
+                )
+
+                SubScreen.DAILY_LIMIT -> DailyLimitSheet(
+                    currentLimit = settings.dailyLimit,
+                    strictModeActive = strictModeActive,
+                    onSave = { newLimit ->
+                        // Defense-in-depth: never raise limit while Strict Mode is active
+                        val safeLimit = if (settings.isStrictLockActive()) {
+                            minOf(newLimit, settings.dailyLimit)
+                        } else newLimit
+                        scope.launch {
+                            app.prefs.setDailyLimit(safeLimit)
+                            rules.firstOrNull { it.type == RuleType.REEL_CAP && it.label == "Daily reel limit" }
+                                ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
+                            runCatching { BrainGuardWidget.refreshAll(context) }
+                        }
+                        subScreen = SubScreen.NONE
+                    },
+                    onDismiss = { subScreen = SubScreen.NONE }
+                )
+
+                SubScreen.APP_PICKER -> {
+                    val currentForBucket = if (pickerBucket == AppBucket.STRICT_MODE) strictApps else sleepApps
+                    val currentSet = currentForBucket.map { it.packageName }.toSet()
+                    val lockedSet = if (pickerBucket == AppBucket.STRICT_MODE && strictModeActive) {
+                        currentSet
+                    } else {
+                        emptySet()
+                    }
+                    AppPickerSheet(
+                        bucket = pickerBucket,
+                        currentlySelectedPackages = currentSet,
+                        lockedPackages = lockedSet,
+                        onConfirm = { chosenApps ->
+                            scope.launch {
+                                val chosenSet = chosenApps.map { it.packageName }.toSet()
+                                // Defense-in-depth: never delete apps from STRICT_MODE while timer is active
+                                val stillStrict = pickerBucket == AppBucket.STRICT_MODE && settings.isStrictLockActive()
+                                val protectedPkgs = if (stillStrict) currentSet else emptySet()
+
+                                currentForBucket
+                                    .filter { it.packageName !in chosenSet && it.packageName !in protectedPkgs }
+                                    .forEach { app.dao.deleteAppFromBucket(pickerBucket, it.packageName) }
+
+                                chosenApps.forEach { info ->
+                                    app.dao.upsertBlockedApp(
+                                        BlockedAppEntity(
+                                            packageName = info.packageName,
+                                            bucket = pickerBucket,
+                                            appLabel = info.label
+                                        )
+                                    )
+                                }
+                            }
+                            subScreen = SubScreen.NONE
+                        },
+                        onBack = { subScreen = SubScreen.NONE }
+                    )
+                }
+
+                SubScreen.NONE -> Box(modifier = Modifier.fillMaxSize()) {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                            (slideInHorizontally(spatialInt) { w -> dir * (w / 10) } + fadeIn(effectsFloat)) togetherWith
+                                (slideOutHorizontally(spatialInt) { w -> -dir * (w / 10) } + fadeOut(effectsFloat))
+                        },
+                        label = "tabTransition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { tab ->
+                        when (tab) {
+                            MainTab.TODAY -> TodayScreen(
+                                todayReels = todayReels,
+                                dailyLimit = settings.dailyLimit,
+                                currentStreak = streakSnapshot.currentStreak,
+                                strictLockUntilMillis = settings.strictLockUntilMillis,
+                                reelsLockUntilMillis = settings.reelsLockUntilMillis,
+                                pillHidden = settings.isPillHidden(),
+                                pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
+                                missingPermissionText = missingBanner,
+                                onFixPermissions = {
+                                    when {
+                                        !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
+                                        !overlayOk -> PermissionUtils.openOverlaySettings(context)
+                                        else -> PermissionUtils.requestIgnoreBatteryOptimizations(context)
+                                    }
+                                },
+                                onTurnOnCounter = {
+                                    scope.launch { app.prefs.showPillAgain() }
+                                },
+                                onOpenStreak = { subScreen = SubScreen.STREAK },
+                                onOpenSettings = { subScreen = SubScreen.SETTINGS },
+                                onLockReels = { selectedTab = MainTab.BLOCKS },
+                                onAdjustDailyLimit = { subScreen = SubScreen.DAILY_LIMIT }
+                            )
+
+                            MainTab.PROGRESS -> ProgressScreen(
+                                todayReels = todayReels,
+                                dailyLimit = settings.dailyLimit,
+                                allDays = allDays,
+                                weeklyPlatformCounts = weeklyPlatformCounts,
+                                streakSnapshot = streakSnapshot,
+                                onOpenStreak = { subScreen = SubScreen.STREAK }
+                            )
+
+                            MainTab.BLOCKS -> BlocksScreen(
+                                settings = settings,
+                                rules = rules,
+                                strictApps = strictApps,
+                                sleepApps = sleepApps,
+                                todayReels = todayReels,
+                                onToggleRule = { rule, enabled ->
+                                    if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
+                                        scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
+                                    }
+                                },
+                                onEditRule = { rule ->
+                                    if (!(settings.isStrictLockActive() && rule.enabled)) {
+                                        editingRule = rule
+                                        showRuleEditor = true
+                                    }
+                                },
+                                onAddRule = {
+                                    editingRule = null
+                                    showRuleEditor = true
+                                },
+                                onToggleSleepWindow = { enabled ->
+                                    scope.launch { app.prefs.setSleepWindowEnabled(enabled) }
+                                },
+                                onUpdateSleepWindow = { startMin, endMin, blockReels ->
+                                    scope.launch { app.prefs.setSleepWindowTimes(startMin, endMin, blockReels) }
+                                },
+                                onToggleStrictBlockReels = { enabled ->
+                                    if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
+                                        scope.launch { app.prefs.setStrictLockBlockReels(enabled) }
+                                    }
+                                },
+                                onOpenAppPicker = { bucket ->
+                                    pickerBucket = bucket
+                                    subScreen = SubScreen.APP_PICKER
+                                },
+                                onStartStrictLock = { mins, blockReels ->
+                                    val until = System.currentTimeMillis() + mins * 60_000L
+                                    scope.launch { app.prefs.startStrictLock(until, blockReels) }
+                                    GuardForegroundService.start(context, "Strict Mode locked for ${mins}m")
+                                }
+                            )
+                        }
+                    }
+
+                    // Floating Material 3 Expressive pill navigation dock
+                    BrainBottomNavBar(
+                        selectedTab = selectedTab,
+                        onSelect = { selectedTab = it },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+
+        if (showRuleEditor) {
+            RuleEditorSheet(
+                existingRule = editingRule,
+                onSave = { rule ->
+                    scope.launch {
+                        val lockedNow = settings.isStrictLockActive() && editingRule?.enabled == true
+                        if (!lockedNow) {
+                            if (rule.id == 0L) app.dao.insertRule(rule) else app.dao.updateRule(rule)
+                        }
+                    }
+                    showRuleEditor = false
+                    editingRule = null
+                },
+                onDelete = if (editingRule != null && !(strictModeActive && editingRule?.enabled == true)) {
+                    { rule ->
+                        scope.launch { app.dao.deleteRule(rule) }
+                        showRuleEditor = false
+                        editingRule = null
+                    }
+                } else null,
+                onDismiss = {
+                    showRuleEditor = false
+                    editingRule = null
+                }
+            )
+        }
+    }
+}

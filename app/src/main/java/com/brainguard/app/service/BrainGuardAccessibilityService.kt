@@ -1,0 +1,687 @@
+package com.brainguard.app.service
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.brainguard.app.BrainGuardApp
+import com.brainguard.app.data.BlockRuleEntity
+import com.brainguard.app.data.BlockStyle
+import com.brainguard.app.data.BlockedAppEntity
+import com.brainguard.app.data.DailyStatEntity
+import com.brainguard.app.data.GuardSettings
+import com.brainguard.app.data.PlatformCountEntity
+import com.brainguard.app.data.TrackedPlatform
+import com.brainguard.app.widget.BrainGuardWidget
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+import java.time.LocalDate
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * High-performance AccessibilityService where ALL AccessibilityNodeInfo tree walks run on a
+ * dedicated single-thread background executor — keeping the main thread 100% free so floating
+ * pill dragging runs at full 120Hz with zero lag and rapid 2-3 reel swipes are caught accurately.
+ */
+class BrainGuardAccessibilityService : AccessibilityService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inspectExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BrainGuard-TreeInspect").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var overlayController: OverlayController
+
+    private val reelTracker = ReelViewTracker(
+        dwellMillis = 120L,
+        flushExposedMillis = 60L,
+        historySize = 60
+    )
+
+    @Volatile private var settings = GuardSettings()
+    @Volatile private var rules: List<BlockRuleEntity> = emptyList()
+    @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
+    @Volatile private var todayReels: Int = 0
+    @Volatile private var currentEpochDay: Long = LocalDate.now().toEpochDay()
+
+    private var lastEnforceActionMillis: Long = 0L
+    private var lastBlockedPackage: String = ""
+    private var lastClosedBlockedPkg: String = ""
+    private var lastClosedAtMillis: Long = 0L
+
+    // Off-main-thread coalesced inspection state (never starves, never builds a backlog!)
+    private val inspectInFlight = AtomicBoolean(false)
+    private val inspectDirty = AtomicBoolean(false)
+    @Volatile private var pendingInspectPlatform: TrackedPlatform? = null
+    @Volatile private var pendingInspectPkg: String? = null
+    @Volatile private var pendingInspectClassName: String? = null
+    @Volatile private var pendingScrollIndex: Int? = null
+    @Volatile private var activeTrackedPlatform: TrackedPlatform? = null
+    @Volatile private var activeTrackedPackage: String? = null
+    @Volatile private var inReelViewerNow: Boolean = false
+    @Volatile private var systemShadeOpen: Boolean = false
+
+    private var inspectRunnable: Runnable? = null
+    private var dwellRunnable: Runnable? = null
+    private var limitReminderShownForLimit: Int = -1
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instanceRef = WeakReference(this)
+        val app = application as BrainGuardApp
+
+        overlayController = OverlayController(
+            context = this,
+            useAccessibilityOverlayForPill = true,
+            onPillMoved = { x, y ->
+                serviceScope.launch { app.prefs.updateOverlayPosition(x, y) }
+            },
+            onPillHideRequested = { untilMillis ->
+                if (untilMillis != null) {
+                    serviceScope.launch { app.prefs.setPillHiddenUntil(untilMillis) }
+                }
+            },
+            onLockReelsOneHour = {
+                val now = System.currentTimeMillis()
+                val until = now + 60 * 60_000L
+                settings = settings.copy(reelsLockUntilMillis = until, snoozedUntilMillis = 0L)
+                serviceScope.launch { app.prefs.startReelsLock(until) }
+
+                val pkg = activeTrackedPackage ?: activeTrackedPlatform?.packageNames?.firstOrNull()
+                if (pkg != null) {
+                    val decision = BlockEvaluator.evaluate(
+                        packageName = pkg,
+                        inShortFormPlayer = true,
+                        settings = settings,
+                        rules = rules,
+                        blockedApps = blockedApps,
+                        todayReels = todayReels,
+                        nowMillis = now
+                    )
+                    if (decision.blocked) {
+                        cancelPendingInspect()
+                        cancelDwellTimer()
+                        overlayController.hidePill()
+                        inReelViewerNow = false
+                        pendingScrollIndex = null
+                        lastBlockedPackage = pkg
+                        overlayController.showBlockShield(decision, settings.cooldownSeconds)
+                    }
+                }
+            },
+            onLeaveRequested = { isFullApp ->
+                lastClosedBlockedPkg = lastBlockedPackage
+                lastClosedAtMillis = System.currentTimeMillis()
+                lastBlockedPackage = ""
+                if (isFullApp) {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+            },
+            onSnoozeGranted = {
+                serviceScope.launch {
+                    if (!settings.isStrictLockActive() && !settings.isReelsLockActive()) {
+                        app.prefs.setSnoozedUntil(System.currentTimeMillis() + 5 * 60_000L)
+                    }
+                }
+            }
+        )
+
+        serviceScope.launch {
+            app.prefs.settingsFlow.collectLatest { updated ->
+                settings = updated
+                if (updated.dailyLimit > todayReels && limitReminderShownForLimit != -1) {
+                    limitReminderShownForLimit = -1
+                }
+                if (updated.isPillHidden() && ::overlayController.isInitialized) {
+                    overlayController.hidePill()
+                }
+            }
+        }
+        serviceScope.launch {
+            app.dao.observeRules().collectLatest { rules = it }
+        }
+        serviceScope.launch {
+            app.dao.observeBlockedApps().collectLatest { blockedApps = it }
+        }
+        serviceScope.launch {
+            app.dao.observeDay(LocalDate.now().toEpochDay()).collectLatest { stat ->
+                currentEpochDay = LocalDate.now().toEpochDay()
+                todayReels = stat?.totalReels ?: 0
+            }
+        }
+    }
+
+    private fun dismissOverlaysNow() {
+        cancelPendingInspect()
+        cancelDwellTimer()
+        if (::overlayController.isInitialized) {
+            overlayController.hideChoiceDialog()
+            overlayController.hideLimitReminder()
+            overlayController.hidePill()
+            overlayController.hideBlockShield()
+        }
+        lastBlockedPackage = ""
+        activeTrackedPlatform = null
+        activeTrackedPackage = null
+        inReelViewerNow = false
+        pendingScrollIndex = null
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event ?: return
+        val pkg = event.packageName?.toString() ?: return
+        val nowMillis = System.currentTimeMillis()
+
+        // Midnight rollover
+        val todayEpoch = LocalDate.now().toEpochDay()
+        if (todayEpoch != currentEpochDay) {
+            currentEpochDay = todayEpoch
+            todayReels = 0
+            limitReminderShownForLimit = -1
+            pendingScrollIndex = null
+            inReelViewerNow = false
+            reelTracker.resetAll()
+        }
+
+        // Ignore our own overlay window events so shields/pills never self-dismiss in a loop
+        if (pkg == packageName) {
+            val isMainActivityEvent = BrainGuardApp.isMainActivityResumed ||
+                event.className?.toString()?.contains("MainActivity") == true
+            if (isMainActivityEvent) {
+                dismissOverlaysNow()
+            }
+            return
+        }
+
+        // Brief grace period after tapping "Close app"
+        if (pkg == lastClosedBlockedPkg && nowMillis - lastClosedAtMillis < 550L) {
+            return
+        }
+
+        // Hide overlays immediately if Notification Shade / Control Center opens (zero IPC!)
+        if (pkg == "com.android.systemui") {
+            val cls = event.className?.toString()?.lowercase().orEmpty()
+            val isShadeOrControlCenter = cls.contains("notification") ||
+                cls.contains("shade") ||
+                cls.contains("quicksettings") ||
+                cls.contains("controlcenter") ||
+                cls.contains("panel") ||
+                cls.contains("volumedialog")
+            if (isShadeOrControlCenter) {
+                systemShadeOpen = true
+                overlayController.hideLimitReminder()
+                overlayController.hidePill()
+                cancelDwellTimer()
+            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                submitShadeVerify()
+            }
+            return
+        }
+
+        // 1. Strict Mode / 1-hour Reels lock Settings & Uninstall Guard (offloaded off main thread!)
+        if ((settings.isStrictLockActive(nowMillis) || settings.isReelsLockActive(nowMillis)) &&
+            isLikelySettingsOrInstaller(pkg)
+        ) {
+            submitSettingsGuardCheck(pkg)
+            return
+        }
+
+        // 2. Frame-0 Full-App Blocking check (ZERO AccessibilityNodeInfo IPC — instant!)
+        val fullAppDecision = BlockEvaluator.evaluate(
+            packageName = pkg,
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = rules,
+            blockedApps = blockedApps,
+            todayReels = todayReels,
+            nowMillis = nowMillis
+        )
+        if (fullAppDecision.blocked) {
+            cancelPendingInspect()
+            cancelDwellTimer()
+            overlayController.hideLimitReminder()
+            overlayController.hidePill()
+            inReelViewerNow = false
+            pendingScrollIndex = null
+            applyBlockDecision(pkg, fullAppDecision, nowMillis)
+            return
+        }
+
+        // 3. Check if this package is a tracked short-form platform
+        val platform = TrackedPlatform.fromPackage(pkg)
+        val trackingPlatform = platform != null && platform.key in settings.enabledPlatforms
+
+        if (!trackingPlatform) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                if (pkg != lastBlockedPackage) {
+                    overlayController.hideBlockShield()
+                    lastBlockedPackage = ""
+                }
+                cancelPendingInspect()
+                cancelDwellTimer()
+                overlayController.hideLimitReminder()
+                overlayController.hidePill()
+                reelTracker.onViewerClosed()
+                activeTrackedPlatform = null
+                activeTrackedPackage = null
+                inReelViewerNow = false
+                pendingScrollIndex = null
+            }
+            return
+        }
+
+        // Clear stale shade flag once real tracked-app events stream back in
+        if (systemShadeOpen && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            systemShadeOpen = false
+        }
+
+        if (activeTrackedPlatform != platform) {
+            activeTrackedPlatform = platform
+            inReelViewerNow = false
+            pendingScrollIndex = null
+        }
+        activeTrackedPackage = pkg
+
+        // Ignore horizontal-only scrolls (e.g., 1/3 photo carousel swipes inside a reel)
+        var isVerticalScroll = false
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            val dx = kotlin.math.abs(event.scrollDeltaX)
+            val dy = kotlin.math.abs(event.scrollDeltaY)
+            if (dx > 0 && dy == 0) {
+                return
+            }
+            isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
+            // ONLY capture scroll index while confirmed inside a full-screen Reels viewer
+            if (inReelViewerNow && event.fromIndex >= 0 && event.toIndex >= 0 &&
+                event.scrollDeltaY != 0 && event.fromIndex != event.toIndex
+            ) {
+                pendingScrollIndex = event.toIndex
+            }
+        }
+
+        // Queue ultra-responsive background tree inspection (0 ms delay on window/vertical scroll!)
+        pendingInspectPlatform = platform
+        pendingInspectPkg = pkg
+        pendingInspectClassName = event.className?.toString()
+        val delayMs = when {
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
+            isVerticalScroll -> 0L
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED -> 55L
+            else -> 35L
+        }
+        scheduleBackgroundInspect(delayMs)
+    }
+
+    private fun isLikelySettingsOrInstaller(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("settings") ||
+            p.contains("packageinstaller") ||
+            p.contains("securitycenter") ||
+            p.contains("permissioncontroller") ||
+            p.contains("safecenter") ||
+            p.contains("appmanager") ||
+            p.contains("launcher") ||
+            p.contains("nexuslauncher") ||
+            p.contains("oneplus") ||
+            p.contains("coloros") ||
+            p.contains("miui") ||
+            p.contains("oplus")
+    }
+
+    private fun submitShadeVerify() {
+        inspectExecutor.execute {
+            val topPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+            if (topPkg == "com.android.systemui") {
+                mainHandler.post {
+                    systemShadeOpen = true
+                    overlayController.hideLimitReminder()
+                    overlayController.hidePill()
+                    cancelDwellTimer()
+                }
+            }
+        }
+    }
+
+    private fun submitSettingsGuardCheck(pkg: String) {
+        inspectExecutor.execute {
+            val root = try { rootInActiveWindow } catch (_: Exception) { null }
+            val text = collectLimitedText(root)
+            if (BlockEvaluator.isProtectedSettingsScreen(pkg, text)) {
+                mainHandler.post {
+                    val now = System.currentTimeMillis()
+                    if (now - lastEnforceActionMillis > 500L) {
+                        lastEnforceActionMillis = now
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyBlockDecision(pkg: String, decision: com.brainguard.app.data.BlockDecision, nowMillis: Long) {
+        val useExitOnly = !decision.isStrictActive && settings.blockStyle == BlockStyle.EXIT_ONLY
+        if (!useExitOnly) {
+            lastBlockedPackage = pkg
+            overlayController.showBlockShield(decision, settings.cooldownSeconds)
+        } else if (nowMillis - lastEnforceActionMillis > 700L) {
+            lastEnforceActionMillis = nowMillis
+            if (decision.isFullApp) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            } else {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+        }
+    }
+
+    private fun scheduleBackgroundInspect(delayMs: Long) {
+        if (delayMs == 0L) {
+            inspectRunnable?.let { mainHandler.removeCallbacks(it) }
+            inspectRunnable = null
+            dispatchBackgroundInspect()
+            return
+        }
+        // True throttle: never starve an already-queued inspect
+        if (inspectRunnable != null) return
+        val r = Runnable {
+            inspectRunnable = null
+            dispatchBackgroundInspect()
+        }
+        inspectRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun dispatchBackgroundInspect() {
+        if (!inspectInFlight.compareAndSet(false, true)) {
+            // Worker is busy right now — coalesce into a single follow-up pass as soon as it finishes!
+            inspectDirty.set(true)
+            return
+        }
+        inspectExecutor.execute {
+            try {
+                do {
+                    inspectDirty.set(false)
+                    runTreeInspectOffMain()
+                } while (inspectDirty.get())
+            } finally {
+                inspectInFlight.set(false)
+            }
+        }
+    }
+
+    private fun runTreeInspectOffMain() {
+        val platform = pendingInspectPlatform ?: return
+        val pkg = pendingInspectPkg ?: return
+        val clsName = pendingInspectClassName
+        if (BrainGuardApp.isMainActivityResumed) {
+            mainHandler.post {
+                overlayController.hidePill()
+                overlayController.hideLimitReminder()
+                inReelViewerNow = false
+                pendingScrollIndex = null
+            }
+            return
+        }
+
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        val activeWinPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
+
+        if (activeWinPkg == "com.android.systemui") {
+            mainHandler.post {
+                systemShadeOpen = true
+                overlayController.hideLimitReminder()
+                overlayController.hidePill()
+                inReelViewerNow = false
+            }
+            return
+        }
+        if (activeWinPkg == packageName) {
+            return
+        }
+        if (activeWinPkg != null && activeWinPkg !in platform.packageNames) {
+            mainHandler.post {
+                overlayController.hidePill()
+                overlayController.hideLimitReminder()
+                reelTracker.onViewerClosed()
+                inReelViewerNow = false
+                pendingScrollIndex = null
+            }
+            return
+        }
+
+        val dm = resources.displayMetrics
+        val snapshot = ReelDetector.inspect(
+            platform = platform,
+            root = root,
+            className = clsName,
+            screenHeightPx = dm.heightPixels,
+            screenWidthPx = dm.widthPixels
+        )
+        val scrollIdxSnap = pendingScrollIndex
+        val now = System.currentTimeMillis()
+
+        mainHandler.post {
+            onInspectResult(platform, pkg, snapshot, scrollIdxSnap, now)
+        }
+    }
+
+    private fun onInspectResult(
+        platform: TrackedPlatform,
+        pkg: String,
+        snapshot: ReelSnapshot,
+        scrollIdxSnap: Int?,
+        now: Long
+    ) {
+        if (BrainGuardApp.isMainActivityResumed) {
+            overlayController.hidePill()
+            overlayController.hideLimitReminder()
+            inReelViewerNow = false
+            pendingScrollIndex = null
+            return
+        }
+        if (systemShadeOpen) {
+            systemShadeOpen = false
+        }
+
+        // Check Reels-only blocking (Strict Mode, 1-hour quick Reels lock, Sleep Window, Schedules)
+        val decision = BlockEvaluator.evaluate(
+            packageName = pkg,
+            inShortFormPlayer = snapshot.inViewer,
+            settings = settings,
+            rules = rules,
+            blockedApps = blockedApps,
+            todayReels = todayReels,
+            nowMillis = now
+        )
+        if (decision.blocked) {
+            cancelPendingInspect()
+            cancelDwellTimer()
+            overlayController.hideLimitReminder()
+            overlayController.hidePill()
+            inReelViewerNow = false
+            pendingScrollIndex = null
+            applyBlockDecision(pkg, decision, now)
+            return
+        }
+
+        if (lastBlockedPackage == pkg) {
+            overlayController.hideBlockShield()
+            lastBlockedPackage = ""
+        }
+
+        if (!snapshot.inViewer) {
+            cancelDwellTimer()
+            overlayController.hidePill()
+            reelTracker.onViewerClosed()
+            inReelViewerNow = false
+            pendingScrollIndex = null
+            return
+        }
+
+        inReelViewerNow = true
+
+        // Always evaluate & count reels even when the pill is hidden!
+        val increment = reelTracker.onSnapshot(
+            platformKey = platform.key,
+            snapshot = snapshot,
+            scrollPagerIndex = scrollIdxSnap,
+            nowMillis = now
+        )
+        if (increment > 0) {
+            recordNewReels(platform, increment)
+        } else if (!settings.isPillHidden(now)) {
+            overlayController.showOrUpdatePill(
+                count = todayReels,
+                dailyLimit = settings.dailyLimit,
+                size = settings.counterSize,
+                savedX = settings.overlayX,
+                savedY = settings.overlayY
+            )
+        } else {
+            overlayController.hidePill()
+        }
+
+        if (snapshot.isSettled) {
+            scheduleDwellCommit()
+        } else {
+            // Mid-swipe: do NOT fire dwell timer until the new reel settles full-screen!
+            cancelDwellTimer()
+        }
+    }
+
+    private fun cancelPendingInspect() {
+        inspectRunnable?.let { mainHandler.removeCallbacks(it) }
+        inspectRunnable = null
+        inspectDirty.set(false)
+    }
+
+    private fun scheduleDwellCommit() {
+        dwellRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            dwellRunnable = null
+            if (systemShadeOpen) return@Runnable
+            val committedPlatformKey = reelTracker.onDwellTick(System.currentTimeMillis())
+            if (committedPlatformKey != null) {
+                TrackedPlatform.fromKey(committedPlatformKey)?.let { p ->
+                    recordNewReels(p, 1)
+                }
+            }
+        }
+        dwellRunnable = r
+        mainHandler.postDelayed(r, 140L)
+    }
+
+    private fun cancelDwellTimer() {
+        dwellRunnable?.let { mainHandler.removeCallbacks(it) }
+        dwellRunnable = null
+    }
+
+    private fun recordNewReels(platform: TrackedPlatform, delta: Int) {
+        if (delta <= 0) return
+        val prevTotal = todayReels
+        val newTotal = prevTotal + delta
+        todayReels = newTotal
+
+        val now = System.currentTimeMillis()
+        val limit = settings.dailyLimit.coerceAtLeast(1)
+        val justCrossedLimit = prevTotal < limit && newTotal >= limit
+
+        if (justCrossedLimit && limitReminderShownForLimit != limit && !systemShadeOpen) {
+            limitReminderShownForLimit = limit
+            overlayController.showDailyLimitReminder(
+                count = newTotal,
+                dailyLimit = limit,
+                size = settings.counterSize,
+                savedX = settings.overlayX,
+                savedY = settings.overlayY,
+                showPillAfter = !settings.isPillHidden(now)
+            )
+        } else if (!settings.isPillHidden(now) && !systemShadeOpen) {
+            overlayController.showOrUpdatePill(
+                count = newTotal,
+                dailyLimit = limit,
+                size = settings.counterSize,
+                savedX = settings.overlayX,
+                savedY = settings.overlayY
+            )
+        }
+
+        val app = application as BrainGuardApp
+        val epoch = currentEpochDay
+        val limitSnap = settings.dailyLimit
+        serviceScope.launch {
+            app.dao.upsertDay(
+                DailyStatEntity(
+                    epochDay = epoch,
+                    totalReels = newTotal,
+                    dailyLimitSnapshot = limitSnap
+                )
+            )
+            val prevPlat = app.dao.getPlatformCount(epoch, platform.key)?.count ?: 0
+            app.dao.upsertPlatformCount(
+                PlatformCountEntity(
+                    epochDay = epoch,
+                    platformKey = platform.key,
+                    count = prevPlat + delta
+                )
+            )
+            runCatching { BrainGuardWidget.refreshAll(applicationContext) }
+        }
+    }
+
+    private fun collectLimitedText(root: AccessibilityNodeInfo?): String {
+        if (root == null) return ""
+        val sb = StringBuilder()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 55 && sb.length < 1800) {
+            val node = queue.removeFirst()
+            visited++
+            node.text?.let { sb.append(' ').append(it) }
+            node.contentDescription?.let { sb.append(' ').append(it) }
+            val childCount = node.childCount.coerceAtMost(12)
+            for (i in 0 until childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return sb.toString()
+    }
+
+    override fun onInterrupt() {
+        dismissOverlaysNow()
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        dismissOverlaysNow()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (instanceRef?.get() === this) instanceRef = null
+        cancelPendingInspect()
+        cancelDwellTimer()
+        inspectExecutor.shutdownNow()
+        if (::overlayController.isInitialized) overlayController.release()
+        serviceScope.cancel()
+    }
+
+    companion object {
+        @Volatile
+        private var instanceRef: WeakReference<BrainGuardAccessibilityService>? = null
+
+        fun dismissOverlays() {
+            instanceRef?.get()?.dismissOverlaysNow()
+        }
+    }
+}
