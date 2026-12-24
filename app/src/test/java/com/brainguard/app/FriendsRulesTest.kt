@@ -137,4 +137,54 @@ class FriendsRulesTest {
         )
         assertNull(row.syncedAt)
     }
+
+    @Test
+    fun uninstallDetection_flagsStaleProfilesAndRanksThemLast() {
+        val nowMillis = java.time.Instant.parse("2026-12-24T12:00:00Z").toEpochMilli()
+        val activeTs = "2026-12-24T10:00:00+00:00"     // 2h ago
+        val staleTs = "2026-12-23T08:00:00+00:00"      // 28h ago
+
+        assertEquals(false, FriendsRules.isLikelyUninstalled(activeTs, nowMillis))
+        assertEquals(true, FriendsRules.isLikelyUninstalled(staleTs, nowMillis))
+        assertEquals(false, FriendsRules.isLikelyUninstalled("", nowMillis))
+        assertEquals("1d ago", FriendsRules.formatLastSeen(staleTs, nowMillis))
+
+        val me = FriendProfile(id = "me", username = "bishak", updatedAt = activeTs)
+        val ghost = FriendCardData(
+            profile = FriendProfile(id = "g1", username = "ghost", displayName = "Ghost", updatedAt = staleTs),
+            todayCount = 0,
+            weekHistory = emptyList(),
+            outcomeVsMe = BattleOutcome.TRAILING
+        )
+        val activeFriend = FriendCardData(
+            profile = FriendProfile(id = "a1", username = "satya", displayName = "Satya", updatedAt = activeTs),
+            todayCount = 2,
+            weekHistory = emptyList(),
+            outcomeVsMe = BattleOutcome.TRAILING
+        )
+        val todayBoard = FriendsRules.buildLeaderboardForDate(
+            targetDate = "2026-12-24",
+            todayDate = "2026-12-24",
+            myProfile = me,
+            myReelsForDate = 10,
+            myDailyLimit = 20,
+            acceptedFriends = listOf(ghost, activeFriend),
+            nowEpochMillis = nowMillis
+        )
+        // Active friends ranked first by lowest count; uninstalled friend pushed below with isInactive = true
+        assertEquals(listOf("Satya", "You", "Ghost"), todayBoard.map { it.displayName })
+        assertEquals(listOf(false, false, true), todayBoard.map { it.isInactive })
+
+        // Historical dates should NOT flag as Uninstalled
+        val ydayBoard = FriendsRules.buildLeaderboardForDate(
+            targetDate = "2026-12-23",
+            todayDate = "2026-12-24",
+            myProfile = me,
+            myReelsForDate = 10,
+            myDailyLimit = 20,
+            acceptedFriends = listOf(ghost),
+            nowEpochMillis = nowMillis
+        )
+        assertEquals(false, ydayBoard.first { it.displayName == "Ghost" }.isInactive)
+    }
 }

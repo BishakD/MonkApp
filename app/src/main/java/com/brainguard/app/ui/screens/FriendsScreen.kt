@@ -855,24 +855,30 @@ private fun LeaderboardRow(
             .padding(horizontal = 18.dp)
     ) {
         Text(
-            text = "$rank",
-            color = if (entry.isYou) BrainColors.CreamTop else BrainColors.TextMuted,
+            text = if (entry.isInactive) "–" else "$rank",
+            color = when {
+                entry.isInactive -> BrainColors.TextMuted.copy(alpha = 0.45f)
+                entry.isYou -> BrainColors.CreamTop
+                else -> BrainColors.TextMuted
+            },
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.width(24.dp)
         )
 
-        FriendMonkAvatar(
-            avatarIndex = avatarIndex,
-            size = 42.dp,
-            highlightRing = entry.isYou
-        )
+        Box(modifier = Modifier.alpha(if (entry.isInactive) 0.45f else 1f)) {
+            FriendMonkAvatar(
+                avatarIndex = avatarIndex,
+                size = 42.dp,
+                highlightRing = entry.isYou
+            )
+        }
 
         Spacer(Modifier.width(14.dp))
 
         Text(
             text = entry.displayName,
-            color = BrainColors.TextPrimary,
+            color = if (entry.isInactive) BrainColors.TextMuted.copy(alpha = 0.7f) else BrainColors.TextPrimary,
             fontSize = 16.sp,
             fontWeight = if (entry.isYou) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
@@ -880,12 +886,21 @@ private fun LeaderboardRow(
             modifier = Modifier.weight(1f)
         )
 
-        Text(
-            text = "${entry.count}",
-            color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+        if (entry.isInactive) {
+            Text(
+                text = "Uninstalled",
+                color = BrainColors.TextMuted.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        } else {
+            Text(
+                text = "${entry.count}",
+                color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
     }
 }
 
@@ -1816,6 +1831,8 @@ private fun FriendDetailSheet(
     }
 
     val todayEntry = friendByDate[today.toString()]
+    val friendInactive = FriendsRules.isLikelyUninstalled(friend.profile.updatedAt)
+    val lastSeenLabel = FriendsRules.formatLastSeen(friend.profile.updatedAt)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1829,18 +1846,27 @@ private fun FriendDetailSheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FriendMonkAvatar(avatarIndex = avatarIndex, size = 56.dp)
+                Box(modifier = Modifier.alpha(if (friendInactive) 0.5f else 1f)) {
+                    FriendMonkAvatar(avatarIndex = avatarIndex, size = 56.dp)
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         friend.profile.displayName.ifBlank { friend.profile.username },
-                        color = BrainColors.TextPrimary,
+                        color = if (friendInactive) BrainColors.TextMuted else BrainColors.TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        "@${friend.profile.username} · Streak ${friend.profile.currentStreak}d · Limit ${friend.profile.dailyLimit}",
-                        color = BrainColors.TextSecondary,
+                        if (friendInactive) {
+                            buildString {
+                                append("Uninstalled")
+                                if (lastSeenLabel != null) append(" · Last active $lastSeenLabel")
+                            }
+                        } else {
+                            "@${friend.profile.username} · Streak ${friend.profile.currentStreak}d · Limit ${friend.profile.dailyLimit}"
+                        },
+                        color = if (friendInactive) BrainColors.TextMuted.copy(alpha = 0.75f) else BrainColors.TextSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -1901,7 +1927,12 @@ private fun FriendDetailSheet(
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("■ You ($myTodayReels / $myDailyLimit today)", color = BrainColors.CreamTop, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Text("■ @${friend.profile.username} (${friend.todayCount})", color = BrainColors.StreakOrange, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (friendInactive) "■ @${friend.profile.username} (Uninstalled)" else "■ @${friend.profile.username} (${friend.todayCount})",
+                    color = if (friendInactive) BrainColors.TextMuted else BrainColors.StreakOrange,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             if (todayEntry?.igReels != null || todayEntry?.ytReels != null) {

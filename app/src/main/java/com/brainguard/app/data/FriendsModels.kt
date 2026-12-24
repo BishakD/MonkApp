@@ -176,8 +176,10 @@ object FriendsRules {
         myProfile: FriendProfile,
         myReelsForDate: Int,
         myDailyLimit: Int,
-        acceptedFriends: List<FriendCardData>
+        acceptedFriends: List<FriendCardData>,
+        nowEpochMillis: Long = System.currentTimeMillis()
     ): List<LeaderboardEntry> {
+        val viewingToday = targetDate == todayDate
         val entries = mutableListOf<LeaderboardEntry>()
         entries.add(
             LeaderboardEntry(
@@ -189,12 +191,14 @@ object FriendsRules {
                 dailyLimit = myDailyLimit.coerceAtLeast(1),
                 mood = BrainMood.forCount(myReelsForDate.coerceAtLeast(0), myDailyLimit.coerceAtLeast(1)),
                 streak = myProfile.currentStreak,
-                friendCard = null
+                friendCard = null,
+                isInactive = false
             )
         )
         acceptedFriends.forEach { card ->
+            val inactive = viewingToday && isLikelyUninstalled(card.profile.updatedAt, nowEpochMillis)
             val count = when {
-                targetDate == todayDate -> card.todayCount
+                viewingToday -> card.todayCount
                 else -> card.weekHistory.firstOrNull { it.statDate == targetDate }?.totalReels ?: 0
             }.coerceAtLeast(0)
             val limit = (card.weekHistory.firstOrNull { it.statDate == targetDate }?.dailyLimit
@@ -209,15 +213,57 @@ object FriendsRules {
                     dailyLimit = limit,
                     mood = BrainMood.forCount(count, limit),
                     streak = card.profile.currentStreak,
-                    friendCard = card
+                    friendCard = card,
+                    isInactive = inactive
                 )
             )
         }
         return entries.sortedWith(
-            compareBy<LeaderboardEntry> { it.count }
+            compareBy<LeaderboardEntry> { if (it.isInactive) 1 else 0 }
+                .thenBy { it.count }
                 .thenBy { if (it.isYou) 0 else 1 }
                 .thenBy { it.displayName.lowercase() }
         )
+    }
+
+    /**
+     * Android does not send apps an uninstall event. We detect likely uninstalls
+     * via the server-maintained `profiles.updated_at` heartbeat (auto-refreshed every
+     * sync & app open). Zero false positives overnight; flips back live immediately on reopen.
+     */
+    const val UNINSTALL_INACTIVE_HOURS = 24L
+
+    fun isLikelyUninstalled(
+        updatedAtIso: String,
+        nowEpochMillis: Long = System.currentTimeMillis(),
+        thresholdHours: Long = UNINSTALL_INACTIVE_HOURS
+    ): Boolean {
+        val lastSeenMillis = parseIsoMillis(updatedAtIso) ?: return false
+        val elapsedMillis = (nowEpochMillis - lastSeenMillis).coerceAtLeast(0L)
+        return elapsedMillis >= thresholdHours * 3_600_000L
+    }
+
+    fun formatLastSeen(
+        updatedAtIso: String,
+        nowEpochMillis: Long = System.currentTimeMillis()
+    ): String? {
+        val lastSeenMillis = parseIsoMillis(updatedAtIso) ?: return null
+        val diffSec = ((nowEpochMillis - lastSeenMillis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 3600L -> "${(diffSec / 60L).coerceAtLeast(1L)}m ago"
+            diffSec < 86400L -> "${diffSec / 3600L}h ago"
+            else -> "${diffSec / 86400L}d ago"
+        }
+    }
+
+    private fun parseIsoMillis(iso: String): Long? {
+        val trimmed = iso.trim()
+        if (trimmed.isEmpty()) return null
+        return runCatching {
+            java.time.OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
+        }.getOrElse {
+            runCatching { java.time.Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+        }
     }
 
     fun formatDayLabel(daysAgo: Int, formattedShortDate: String): String = when (daysAgo) {
@@ -277,5 +323,6 @@ data class LeaderboardEntry(
     val dailyLimit: Int,
     val mood: BrainMood,
     val streak: Int,
-    val friendCard: FriendCardData?
+    val friendCard: FriendCardData?,
+    val isInactive: Boolean = false
 )
