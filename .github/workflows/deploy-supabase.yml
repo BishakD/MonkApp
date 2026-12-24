@@ -25,4 +25,4 @@ jobs:
         run: |
           FUNCTIONS="auth-check-username auth-register auth-login auth-reset-password auth-delete friend-invite friend-action friend-rotate-code"
           supabase --version
-          supabase functions deploy $FUNCTIONS --project-ref "$PROJECT_REF" --yes || supabase functions deploy $FUNCTIONS --project-ref "$PROJECT_REF"
+          supabase functions deploy $FUNCTIONS --remote="$PROJECT_REF" --yes
