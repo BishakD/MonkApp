@@ -5,7 +5,8 @@ description: Project invariants, UI/haptics conventions, detection isolation, an
 # Monk App — Workspace Rules
 
 ## Identity & Packaging
-- Display name is **Monk App** (`@string/app_name`), mode name is **Monk Mode** (not "Strict Mode"), and distributed APK filename is **`MonkApp_v1.0.apk`**.
+- Display name is **Monk App** (`@string/app_name`), mode name is **Monk Mode** (not "Strict Mode").
+- **Increment the distributed APK version filename by `0.1` on every new change/release** — current is **`MonkApp_v1.1.apk`**, next change is **`MonkApp_v1.2.apk`**, then `MonkApp_v1.3.apk`, etc. (rename the Drive file and update release tag/asset name accordingly so phones never install a stale cached copy).
 - Keep `applicationId = "com.brainguard.app"` and package namespace `com.brainguard.app` unless the user explicitly asks for a breaking reinstall migration.
 - When renaming/updating branding assets, preserve existing drawable resource names (`brain_healthy`, `brain_strict`, `brain_referee`, etc.) unless refactoring references deliberately.
 

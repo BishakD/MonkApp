@@ -38,11 +38,11 @@ Confirm unit tests pass and APK exists at `app/build/outputs/apk/debug/app-debug
 Direct `gh release upload` fails with `HTTP 401: Bad credentials` on `uploads.github.com` via the plugin proxy.
 Instead:
 1. Commit and push changes to `main` (`git push origin main`).
-2. Move/push the release tag (e.g., `git tag -fa v1.0 -m "Monk App v1.0" && git push origin v1.0 --force`).
-3. Let `.github/workflows/release.yml` build and upload `MonkApp_v1.0.apk` using `${{ github.token }}`.
-4. Verify with `gh run list --limit 3` and `gh release view v1.0 --json assets,tagName,url`.
+2. Move/create and push the next incremental release tag (`v1.1` → `v1.2` → `v1.3`, etc. — e.g., `git tag -fa v1.1 -m "Monk App v1.1" && git push origin v1.1 --force`).
+3. Let `.github/workflows/release.yml` build and upload `MonkApp_v<X.Y>.apk` using `${{ github.token }}`.
+4. Verify with `gh run list --limit 3` and `gh release view v<X.Y> --json assets,tagName,url`.
 
 ## 3. Updating Google Drive APK
-- Rename/copy built APK to `MonkApp_v1.0.apk` in `scratch/` before updating.
-- Use `gdrive mutate update` against the existing Drive file ID (preserving the shared link).
+- Rename/copy built APK to `MonkApp_v<X.Y>.apk` in `scratch/` before updating.
+- Use `gdrive mutate update` against the existing Drive file ID (preserving the shared link), and `gdrive mutate rename` it to match the new version (`MonkApp_v<X.Y>.apk`) so Drive/Android caches always pick up the fresh APK.
 - If Google Drive returns transient `403 RATE_LIMIT_EXCEEDED`, wait ~20 seconds and retry once before failing.
