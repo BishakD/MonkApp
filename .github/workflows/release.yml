@@ -32,12 +32,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode persistent signing keystore
-        if: ${{ secrets.SIGNING_KEYSTORE_B64 != '' }}
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
-          echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/monkapp-signing.jks"
-          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/monkapp-signing.jks" >> "$GITHUB_ENV"
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/monkapp-signing.jks"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/monkapp-signing.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Build APK
         env:
