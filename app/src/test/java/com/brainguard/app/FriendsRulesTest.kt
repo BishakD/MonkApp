@@ -118,4 +118,23 @@ class FriendsRulesTest {
         assertEquals("Yesterday", FriendsRules.formatDayLabel(1, "Wed, Dec 23"))
         assertEquals("Tue, Dec 22", FriendsRules.formatDayLabel(2, "Tue, Dec 22"))
     }
+
+    @Test
+    fun assignDistinctAvatarIndices_avoidsCollisionsUpToPaletteSize() {
+        val ids = (1..7).map { "friend_$it" }
+        val assigned = FriendsRules.assignDistinctAvatarIndices("me_id", ids, paletteSize = 8)
+        assertEquals(8, assigned.size)
+        assertEquals(8, assigned.values.toSet().size)
+    }
+
+    @Test
+    fun friendDailyStat_syncedAtDefaultsToNullNeverEmptyString() {
+        val row = com.brainguard.app.data.FriendDailyStat(
+            userId = "u1",
+            statDate = "2026-12-24",
+            totalReels = 3,
+            dailyLimit = 10
+        )
+        assertNull(row.syncedAt)
+    }
 }

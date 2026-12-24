@@ -42,7 +42,7 @@ data class FriendDailyStat(
     @SerializedName("fb_reels") val fbReels: Int? = null,
     @SerializedName("snap_reels") val snapReels: Int? = null,
     @SerializedName("tiktok_reels") val tiktokReels: Int? = null,
-    @SerializedName("synced_at") val syncedAt: String = ""
+    @SerializedName("synced_at") val syncedAt: String? = null
 )
 
 enum class BattleOutcome {
@@ -224,6 +224,47 @@ object FriendsRules {
         0 -> "Today"
         1 -> "Yesterday"
         else -> formattedShortDate
+    }
+
+    /** Deterministic non-negative palette index from a stable user ID or username. */
+    fun avatarIndexFor(key: String, paletteSize: Int = 8): Int {
+        if (paletteSize <= 1) return 0
+        var hash = 17
+        for (ch in key.lowercase()) {
+            hash = (hash * 31) + ch.code
+        }
+        return ((hash % paletteSize) + paletteSize) % paletteSize
+    }
+
+    /**
+     * Assigns distinct avatar palette indices so every person in the list looks unique
+     * (guaranteed zero collisions for up to [paletteSize] users).
+     * Anchors the current user first in a stable slot.
+     */
+    fun assignDistinctAvatarIndices(
+        myId: String,
+        friendIds: List<String>,
+        paletteSize: Int = 8
+    ): Map<String, Int> {
+        val result = linkedMapOf<String, Int>()
+        val used = mutableSetOf<Int>()
+        val myIdx = avatarIndexFor(myId, paletteSize)
+        result[myId] = myIdx
+        used.add(myIdx)
+
+        friendIds.distinct().sorted().forEach { fid ->
+            var idx = avatarIndexFor(fid, paletteSize)
+            if (used.size < paletteSize) {
+                var attempts = 0
+                while (idx in used && attempts < paletteSize) {
+                    idx = (idx + 1) % paletteSize
+                    attempts++
+                }
+            }
+            result[fid] = idx
+            used.add(idx)
+        }
+        return result
     }
 }
 

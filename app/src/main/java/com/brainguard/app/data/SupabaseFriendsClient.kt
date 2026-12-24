@@ -237,10 +237,26 @@ class SupabaseFriendsClient(
         }
 
         if (rows.isNotEmpty()) {
-            val payload = gson.toJson(rows)
+            val nowIso = java.time.Instant.now().toString()
+            val payloadArray = JsonArray()
+            rows.forEach { row ->
+                val obj = JsonObject().apply {
+                    addProperty("user_id", row.userId)
+                    addProperty("stat_date", row.statDate)
+                    addProperty("total_reels", row.totalReels.coerceAtLeast(0))
+                    addProperty("daily_limit", row.dailyLimit.coerceIn(1, 5000))
+                    row.igReels?.let { addProperty("ig_reels", it.coerceAtLeast(0)) }
+                    row.ytReels?.let { addProperty("yt_reels", it.coerceAtLeast(0)) }
+                    row.fbReels?.let { addProperty("fb_reels", it.coerceAtLeast(0)) }
+                    row.snapReels?.let { addProperty("snap_reels", it.coerceAtLeast(0)) }
+                    row.tiktokReels?.let { addProperty("tiktok_reels", it.coerceAtLeast(0)) }
+                    addProperty("synced_at", nowIso)
+                }
+                payloadArray.add(obj)
+            }
             val upsertReq = Request.Builder()
                 .url("$baseUrl/rest/v1/daily_stats_sync?on_conflict=user_id,stat_date")
-                .post(payload.toRequestBody(jsonMedia))
+                .post(payloadArray.toString().toRequestBody(jsonMedia))
                 .header("apikey", anonKey)
                 .header("Authorization", "Bearer ${session.accessToken}")
                 .header("Prefer", "resolution=merge-duplicates,return=minimal")

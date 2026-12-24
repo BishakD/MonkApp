@@ -206,9 +206,13 @@ class FriendsSyncManager(
                 rows = rows
             )
         ) {
-            is ApiResult.Success -> true
+            is ApiResult.Success -> {
+                _lastError.value = null
+                true
+            }
             is ApiResult.Error -> {
-                _lastError.value = res.message
+                // Silent background retry — never flash confusing sync warnings in the main UI
+                android.util.Log.w("FriendsSync", "Background push skipped: ${res.message}")
                 false
             }
         }
@@ -228,10 +232,7 @@ class FriendsSyncManager(
                 true
             }
             is ApiResult.Error -> {
-                // Keep UI calm during brief background offline dips
-                if (onFriendsScreen) {
-                    _lastError.value = res.message
-                }
+                android.util.Log.w("FriendsSync", "Background pull skipped: ${res.message}")
                 false
             }
         }

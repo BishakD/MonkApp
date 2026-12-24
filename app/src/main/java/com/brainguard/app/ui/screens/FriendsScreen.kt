@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,7 +81,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -89,6 +92,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.BrainGuardApp
@@ -108,7 +112,6 @@ import com.brainguard.app.ui.components.DarkCard
 import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
-import com.brainguard.app.ui.components.mascotDrawableForMood
 import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import kotlinx.coroutines.launch
@@ -137,7 +140,6 @@ fun FriendsScreen(
 
     val session by app.authStore.sessionFlow.collectAsState()
     val cachedDashboard by app.authStore.cachedDashboardFlow.collectAsState()
-    val syncError by app.friendsSyncManager.lastError.collectAsState()
 
     val isConfigured = app.friendsClient.isConfigured
     var bannerMessage by remember { mutableStateOf<String?>(null) }
@@ -155,15 +157,6 @@ fun FriendsScreen(
     fun showStatus(msg: String, isError: Boolean = false) {
         bannerMessage = msg
         bannerIsError = isError
-    }
-
-    LaunchedEffect(syncError) {
-        if (syncError != null && bannerMessage == null) {
-            bannerMessage = syncError
-            bannerIsError = true
-        } else if (syncError == null && bannerIsError) {
-            bannerMessage = null
-        }
     }
 
     Box(
@@ -587,8 +580,13 @@ fun FriendsScreen(
 
     // Friend 7-day comparison sheet
     selectedFriend?.let { friend ->
+        val myId = (cachedDashboard?.myProfile ?: session?.profile)?.id.orEmpty()
+        val friendIds = cachedDashboard?.acceptedFriends.orEmpty().map { it.profile.id }
+        val avatarIdx = FriendsRules.assignDistinctAvatarIndices(myId, friendIds)[friend.profile.id]
+            ?: FriendsRules.avatarIndexFor(friend.profile.id)
         FriendDetailSheet(
             friend = friend,
+            avatarIndex = avatarIdx,
             myTodayReels = todayReels,
             myDailyLimit = dailyLimit,
             allDays = allDays,
@@ -670,6 +668,13 @@ private fun LeaderboardFriendsContent(
         )
     }
 
+    val avatarMap = remember(myProfile.id, acceptedFriends, incoming) {
+        FriendsRules.assignDistinctAvatarIndices(
+            myId = myProfile.id,
+            friendIds = acceptedFriends.map { it.profile.id } + incoming.map { it.profile.id }
+        )
+    }
+
     // Show 3 invite slots when empty, down to 1 persistent invite row so user can always add more friends
     val inviteSlotCount = (3 - acceptedFriends.size).coerceAtLeast(1)
 
@@ -680,6 +685,7 @@ private fun LeaderboardFriendsContent(
                 incoming.forEach { req ->
                     IncomingRequestStrip(
                         req = req,
+                        avatarIndex = avatarMap[req.profile.id] ?: FriendsRules.avatarIndexFor(req.profile.id),
                         onAccept = { onAcceptRequest(req) },
                         onDecline = { onDeclineRequest(req) }
                     )
@@ -769,7 +775,7 @@ private fun LeaderboardFriendsContent(
                     LeaderboardRow(
                         rank = idx + 1,
                         entry = entry,
-                        isLeader = idx == 0 && entry.count == 0,
+                        avatarIndex = avatarMap[entry.id] ?: FriendsRules.avatarIndexFor(entry.id),
                         onClick = {
                             performCrispHaptic(context)
                             if (entry.isYou) {
@@ -819,7 +825,7 @@ private fun LeaderboardFriendsContent(
 private fun LeaderboardRow(
     rank: Int,
     entry: LeaderboardEntry,
-    isLeader: Boolean,
+    avatarIndex: Int,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -832,13 +838,6 @@ private fun LeaderboardRow(
         )
     } else {
         Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-    }
-
-    val avatarDrawable = if (isLeader) R.drawable.brain_starry else mascotDrawableForMood(entry.mood)
-    val avatarBg = when {
-        entry.isYou -> BrainColors.CreamTop.copy(alpha = 0.16f)
-        rank == 1 -> BrainColors.HealthyGreen.copy(alpha = 0.15f)
-        else -> BrainColors.SurfaceHigh
     }
 
     Row(
@@ -863,24 +862,11 @@ private fun LeaderboardRow(
             modifier = Modifier.width(24.dp)
         )
 
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(avatarBg)
-                .border(
-                    width = if (entry.isYou) 1.dp else 0.dp,
-                    color = if (entry.isYou) BrainColors.CreamTop.copy(alpha = 0.35f) else Color.Transparent,
-                    shape = CircleShape
-                )
-        ) {
-            BrainMascot(
-                drawableRes = avatarDrawable,
-                size = 34.dp,
-                showShadow = false
-            )
-        }
+        FriendMonkAvatar(
+            avatarIndex = avatarIndex,
+            size = 42.dp,
+            highlightRing = entry.isYou
+        )
 
         Spacer(Modifier.width(14.dp))
 
@@ -924,7 +910,7 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(40.dp)
+                .size(42.dp)
                 .clip(CircleShape)
                 .background(BrainColors.SurfaceElevated)
                 .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
@@ -959,6 +945,7 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
 @Composable
 private fun IncomingRequestStrip(
     req: PendingRequestData,
+    avatarIndex: Int,
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
@@ -971,7 +958,7 @@ private fun IncomingRequestStrip(
                 .border(1.dp, BrainColors.CreamTop.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            BrainMascot(drawableRes = R.drawable.brain_healthy, size = 34.dp, showShadow = false)
+            FriendMonkAvatar(avatarIndex = avatarIndex, size = 38.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1210,7 +1197,11 @@ private fun AccountPrivacySheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                BrainMascot(drawableRes = R.drawable.brain_referee, size = 48.dp, showShadow = false)
+                FriendMonkAvatar(
+                    avatarIndex = FriendsRules.avatarIndexFor(profile.id),
+                    size = 48.dp,
+                    highlightRing = true
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1800,6 +1791,7 @@ private fun ResetPasswordSheet(
 @Composable
 private fun FriendDetailSheet(
     friend: FriendCardData,
+    avatarIndex: Int,
     myTodayReels: Int,
     myDailyLimit: Int,
     allDays: List<DailyStatEntity>,
@@ -1837,7 +1829,7 @@ private fun FriendDetailSheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                BrainMascot(drawableRes = mascotDrawableForMood(friend.profile.brainMood()), size = 56.dp, showShadow = false)
+                FriendMonkAvatar(avatarIndex = avatarIndex, size = 56.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1973,6 +1965,60 @@ private fun FriendDetailSheet(
             }
             Spacer(Modifier.height(18.dp))
         }
+    }
+}
+
+private data class AvatarPalette(
+    val drawableRes: Int,
+    val background: Color,
+    val ring: Color
+)
+
+private val MONK_AVATAR_PALETTES = listOf(
+    AvatarPalette(R.drawable.avatar_monk_0, Color(0xFF5C3A1C), Color(0xFFFFD696)), // Saffron
+    AvatarPalette(R.drawable.avatar_monk_1, Color(0xFF22482E), Color(0xFF84D892)), // Sage
+    AvatarPalette(R.drawable.avatar_monk_2, Color(0xFF1C3856), Color(0xFF80C2FF)), // Ocean
+    AvatarPalette(R.drawable.avatar_monk_3, Color(0xFF54202C), Color(0xFFFC869A)), // Crimson
+    AvatarPalette(R.drawable.avatar_monk_4, Color(0xFF3A2656), Color(0xFFC6A2FF)), // Plum
+    AvatarPalette(R.drawable.avatar_monk_5, Color(0xFF184846), Color(0xFF70E0D6)), // Teal
+    AvatarPalette(R.drawable.avatar_monk_6, Color(0xFF524218), Color(0xFFFFE078)), // Gold
+    AvatarPalette(R.drawable.avatar_monk_7, Color(0xFF522442), Color(0xFFF294D4))  // Rose
+)
+
+/**
+ * Static head-and-shoulders Monk avatar (no floating animation) with distinct robe & ring colors
+ * so each friend in the list is instantly recognizable.
+ */
+@Composable
+private fun FriendMonkAvatar(
+    avatarIndex: Int,
+    size: Dp,
+    highlightRing: Boolean = false
+) {
+    val palette = MONK_AVATAR_PALETTES[
+        ((avatarIndex % MONK_AVATAR_PALETTES.size) + MONK_AVATAR_PALETTES.size) % MONK_AVATAR_PALETTES.size
+    ]
+    Box(
+        contentAlignment = Alignment.BottomCenter,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(palette.background)
+            .border(
+                width = if (highlightRing) 2.dp else 1.5.dp,
+                color = palette.ring.copy(alpha = if (highlightRing) 0.92f else 0.72f),
+                shape = CircleShape
+            )
+    ) {
+        Image(
+            painter = painterResource(id = palette.drawableRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.BottomCenter,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+        )
     }
 }
 
