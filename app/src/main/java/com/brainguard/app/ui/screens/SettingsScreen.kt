@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
@@ -86,13 +85,11 @@ fun SettingsScreen(
     onTogglePlatform: (String, Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleCalmerMotion: (Boolean) -> Unit,
-    onResetStats: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val backInteraction = remember { MutableInteractionSource() }
-    var showResetConfirm by remember { mutableStateOf(false) }
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     Column(
@@ -476,38 +473,6 @@ fun SettingsScreen(
                     valueColor = if (batteryOk) BrainColors.HealthyGreen else BrainColors.WarningOrange
                 )
             }
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        ExpressiveSegmentedSurface(
-            position = SegmentPosition.SINGLE,
-            enabled = !strictModeActive,
-            onClick = {
-                if (showResetConfirm) {
-                    onResetStats()
-                    showResetConfirm = false
-                } else {
-                    showResetConfirm = true
-                }
-            },
-            containerColor = scheme.surfaceContainerLow
-        ) {
-            SettingsRowContent(
-                icon = if (strictModeActive) Icons.Rounded.Lock else Icons.Rounded.RestartAlt,
-                title = when {
-                    strictModeActive -> "Reset reel stats"
-                    showResetConfirm -> "Tap again to erase local stats"
-                    else -> "Reset reel stats"
-                },
-                value = when {
-                    strictModeActive -> "Locked"
-                    showResetConfirm -> "Confirm"
-                    else -> ""
-                },
-                valueColor = if (strictModeActive) BrainColors.WarningOrange else BrainColors.AlertRed,
-                enabled = !strictModeActive
-            )
         }
 
         Spacer(Modifier.height(22.dp))

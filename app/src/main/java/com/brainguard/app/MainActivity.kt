@@ -331,16 +331,6 @@ private fun BrainGuardRoot(
                     onToggleCalmerMotion = { enabled ->
                         scope.launch { app.prefs.setCalmerMotion(enabled) }
                     },
-                    onResetStats = {
-                        if (!settings.isStrictLockActive()) {
-                            scope.launch {
-                                app.dao.clearAllStats()
-                                app.dao.clearAllPlatformCounts()
-                                app.prefs.resetStatsMeta()
-                                runCatching { BrainGuardWidget.refreshAll(context) }
-                            }
-                        }
-                    },
                     onBack = navigateBack
                 )
 

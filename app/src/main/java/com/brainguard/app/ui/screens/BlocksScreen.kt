@@ -630,7 +630,7 @@ fun BlocksScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, reset stats, turn off tracking, or uninstall Monk App from Settings.",
+                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, turn off tracking, or uninstall Monk App from Settings.",
                     color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,

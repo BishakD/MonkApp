@@ -216,15 +216,4 @@ class PreferencesStore(private val context: Context) {
     suspend fun setCalmerMotion(enabled: Boolean) {
         context.dataStore.edit { it[Keys.CALMER_MOTION] = enabled }
     }
-
-    suspend fun resetStatsMeta() {
-        val today = LocalDate.now()
-        val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
-        context.dataStore.edit {
-            it[Keys.SETUP_EPOCH_DAY] = today.toEpochDay()
-            it[Keys.FREEZES_LEFT] = 2
-            it[Keys.LAST_REFILL_WEEK] = monday
-            it[Keys.BEST_STREAK] = 0
-        }
-    }
 }

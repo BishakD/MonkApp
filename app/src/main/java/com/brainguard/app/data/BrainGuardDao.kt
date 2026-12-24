@@ -79,10 +79,4 @@ interface BrainGuardDao {
 
     @Query("DELETE FROM bucketed_blocked_apps WHERE bucket = :bucket AND packageName = :packageName")
     suspend fun deleteAppFromBucket(bucket: AppBucket, packageName: String)
-
-    @Query("DELETE FROM daily_stats")
-    suspend fun clearAllStats()
-
-    @Query("DELETE FROM platform_counts")
-    suspend fun clearAllPlatformCounts()
 }
