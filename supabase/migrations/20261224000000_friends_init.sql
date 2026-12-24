@@ -363,3 +363,23 @@ drop policy if exists "daily_stats_delete_self" on public.daily_stats_sync;
 create policy "daily_stats_delete_self"
     on public.daily_stats_sync for delete
     using (auth.uid() = user_id);
+
+-- 6. Explicit role GRANTs (RLS above controls row visibility; GRANTs allow role access)
+grant usage on schema public to anon, authenticated, service_role;
+
+revoke all on table public.profiles from anon;
+revoke all on table public.friendships from anon;
+revoke all on table public.daily_stats_sync from anon;
+
+grant select, update on table public.profiles to authenticated;
+grant select on table public.friendships to authenticated;
+grant select, insert, update, delete on table public.daily_stats_sync to authenticated;
+
+grant all on table public.profiles to service_role;
+grant all on table public.friendships to service_role;
+grant all on table public.daily_stats_sync to service_role;
+
+revoke all on function public.is_accepted_friend(uuid) from public, anon;
+revoke all on function public.has_friend_relationship(uuid) from public, anon;
+grant execute on function public.is_accepted_friend(uuid) to authenticated, service_role;
+grant execute on function public.has_friend_relationship(uuid) to authenticated, service_role;
