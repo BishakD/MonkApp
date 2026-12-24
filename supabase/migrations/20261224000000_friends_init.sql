@@ -383,3 +383,22 @@ revoke all on function public.is_accepted_friend(uuid) from public, anon;
 revoke all on function public.has_friend_relationship(uuid) from public, anon;
 grant execute on function public.is_accepted_friend(uuid) to authenticated, service_role;
 grant execute on function public.has_friend_relationship(uuid) to authenticated, service_role;
+
+-- 7. Enable Supabase Realtime instant push for friend requests & leaderboard updates
+do $$
+begin
+    alter publication supabase_realtime add table public.friendships;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+    alter publication supabase_realtime add table public.profiles;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+    alter publication supabase_realtime add table public.daily_stats_sync;
+exception when duplicate_object then null;
+end $$;

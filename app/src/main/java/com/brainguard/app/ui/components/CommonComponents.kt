@@ -924,6 +924,7 @@ enum class MainTab(
 fun BrainBottomNavBar(
     selectedTab: MainTab,
     onSelect: (MainTab) -> Unit,
+    friendsBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -968,6 +969,7 @@ fun BrainBottomNavBar(
             Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
                 tabs.forEach { tab ->
                     val selected = tab == selectedTab
+                    val showDot = tab == MainTab.FRIENDS && friendsBadgeCount > 0
                     val interactionSource = remember { MutableInteractionSource() }
                     val iconScale by animateFloatAsState(
                         targetValue = if (selected) 1.06f else 1f,
@@ -992,14 +994,29 @@ fun BrainBottomNavBar(
                                 }
                             )
                     ) {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .scale(iconScale)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .scale(iconScale)
+                            )
+                            if (showDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-3).dp)
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) scheme.primary else scheme.surfaceContainerHigh)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(BrainColors.AlertRed)
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(1.dp))
                         Text(
                             text = tab.label,

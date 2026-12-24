@@ -31,17 +31,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
@@ -49,9 +51,9 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,12 +69,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -91,21 +95,17 @@ import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.R
 import com.brainguard.app.data.ApiResult
 import com.brainguard.app.data.AuthSession
-import com.brainguard.app.data.BattleOutcome
-import com.brainguard.app.data.BrainMood
 import com.brainguard.app.data.DailyStatEntity
 import com.brainguard.app.data.FriendCardData
 import com.brainguard.app.data.FriendsDashboard
 import com.brainguard.app.data.FriendsRules
-import com.brainguard.app.data.FriendsSyncWorker
+import com.brainguard.app.data.LeaderboardEntry
 import com.brainguard.app.data.PendingRequestData
 import com.brainguard.app.ui.components.BrainMascot
 import com.brainguard.app.ui.components.ConnectedToggleGroup
 import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.DarkCard
 import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
-import com.brainguard.app.ui.components.FlameGlyph
-import com.brainguard.app.ui.components.SectionHeading
 import com.brainguard.app.ui.components.SegmentPosition
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.mascotDrawableForMood
@@ -113,6 +113,8 @@ import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private enum class AuthMode(val label: String) {
     REGISTER("Create account"),
@@ -134,14 +136,16 @@ fun FriendsScreen(
     val scroll = rememberScrollState()
 
     val session by app.authStore.sessionFlow.collectAsState()
-    val lastSyncedAt by app.authStore.lastSyncedAtFlow.collectAsState()
     val cachedDashboard by app.authStore.cachedDashboardFlow.collectAsState()
+    val syncError by app.friendsSyncManager.lastError.collectAsState()
 
     val isConfigured = app.friendsClient.isConfigured
-    var isLoading by remember { mutableStateOf(false) }
     var bannerMessage by remember { mutableStateOf<String?>(null) }
     var bannerIsError by remember { mutableStateOf(false) }
 
+    var selectedDaysAgo by remember { mutableIntStateOf(0) }
+    var showInviteSheet by remember { mutableStateOf(false) }
+    var showAccountSheet by remember { mutableStateOf(false) }
     var recoveryKeyToShow by remember { mutableStateOf<String?>(null) }
     var showResetSheet by remember { mutableStateOf(false) }
     var selectedFriend by remember { mutableStateOf<FriendCardData?>(null) }
@@ -153,32 +157,12 @@ fun FriendsScreen(
         bannerIsError = isError
     }
 
-    fun refreshAll(pushFirst: Boolean = true) {
-        val currentSession = app.authStore.getSession() ?: return
-        if (!isConfigured) {
-            showStatus("Add SUPABASE_URL & SUPABASE_ANON_KEY to enable syncing.", isError = true)
-            return
-        }
-        scope.launch {
-            isLoading = true
-            if (pushFirst) {
-                FriendsSyncWorker.triggerImmediate(context)
-            }
-            when (val res = app.friendsClient.fetchDashboard(todayReels)) {
-                is ApiResult.Success -> {
-                    if (bannerIsError) bannerMessage = null
-                }
-                is ApiResult.Error -> {
-                    showStatus(res.message, isError = true)
-                }
-            }
-            isLoading = false
-        }
-    }
-
-    LaunchedEffect(session?.userId, isConfigured) {
-        if (session != null && isConfigured) {
-            refreshAll(pushFirst = false)
+    LaunchedEffect(syncError) {
+        if (syncError != null && bannerMessage == null) {
+            bannerMessage = syncError
+            bannerIsError = true
+        } else if (syncError == null && bannerIsError) {
+            bannerMessage = null
         }
     }
 
@@ -187,7 +171,7 @@ fun FriendsScreen(
             .fillMaxSize()
             .background(scheme.background)
     ) {
-        // Soft warm ambient glow matching TodayScreen
+        // Warm obsidian-amber ambient glow matching TodayScreen
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -211,7 +195,7 @@ fun FriendsScreen(
         ) {
             Spacer(Modifier.height(10.dp))
 
-            // Top Header
+            // Minimal Header: "Friends" + single circular Add Friend button (no manual sync button!)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -219,48 +203,36 @@ fun FriendsScreen(
                 Text(
                     text = "Friends",
                     color = scheme.onSurface,
-                    fontSize = 28.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.weight(1f)
                 )
 
                 if (session != null) {
+                    val addInteraction = remember { MutableInteractionSource() }
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(BrainColors.SurfaceElevated)
-                            .border(1.dp, BrainColors.SurfaceStroke, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .size(44.dp)
+                            .expressivePressScale(addInteraction, 0.92f)
+                            .clip(CircleShape)
+                            .background(BrainColors.SurfaceElevated.copy(alpha = 0.95f))
+                            .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                            .clickable(
+                                interactionSource = addInteraction,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context)
+                                    showInviteSheet = true
+                                }
+                            )
                     ) {
-                        Text(
-                            text = if (isLoading) "Syncing…" else FriendsRules.formatRelativeSync(lastSyncedAt),
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                        Icon(
+                            imageVector = Icons.Rounded.PersonAdd,
+                            contentDescription = "Add or invite friend",
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        enabled = !isLoading,
-                        onClick = {
-                            performCrispHaptic(context)
-                            refreshAll(pushFirst = true)
-                        }
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = scheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = "Refresh friends",
-                                tint = scheme.primary
-                            )
-                        }
                     }
                 } else {
                     Box(
@@ -294,7 +266,7 @@ fun FriendsScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "Backend not linked yet. Local reel tracking works normally — add your free Supabase URL & anon key (see supabase/README.md) to activate Friends.",
+                            text = "Backend not linked yet. Local tracking works normally — add your Supabase URL & anon key to activate Friends.",
                             color = BrainColors.CreamTop,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -304,7 +276,7 @@ fun FriendsScreen(
             }
 
             bannerMessage?.let { msg ->
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 val bg = if (bannerIsError) BrainColors.AlertRed.copy(alpha = 0.16f) else BrainColors.HealthyGreen.copy(alpha = 0.15f)
                 val fg = if (bannerIsError) BrainColors.AlertRed else BrainColors.HealthyGreen
                 Row(
@@ -313,7 +285,7 @@ fun FriendsScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(bg)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
                     Text(
                         text = msg,
@@ -326,15 +298,16 @@ fun FriendsScreen(
                         onClick = {
                             performCrispHaptic(context)
                             bannerMessage = null
+                            app.friendsSyncManager.clearError()
                         },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = fg, modifier = Modifier.size(16.dp))
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             AnimatedContent(
                 targetState = session,
@@ -347,125 +320,60 @@ fun FriendsScreen(
                         isConfigured = isConfigured,
                         onRegistered = { recoveryKey ->
                             recoveryKeyToShow = recoveryKey
-                            FriendsSyncWorker.schedulePeriodic(context)
-                            FriendsSyncWorker.triggerImmediate(context)
+                            app.friendsSyncManager.startIfSignedIn()
+                            app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
                             showStatus("Welcome to Monk Friends! Save your recovery key.")
                         },
                         onSignedIn = {
-                            FriendsSyncWorker.schedulePeriodic(context)
-                            FriendsSyncWorker.triggerImmediate(context)
-                            showStatus("Signed in! Syncing your circle…")
-                            refreshAll(pushFirst = false)
+                            app.friendsSyncManager.startIfSignedIn()
+                            app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
+                            bannerMessage = null
                         },
                         onError = { showStatus(it, isError = true) },
                         onOpenForgotPassword = { showResetSheet = true }
                     )
                 } else {
-                    SignedInFriendsContent(
+                    LeaderboardFriendsContent(
                         session = activeSession,
                         dashboard = cachedDashboard,
+                        selectedDaysAgo = selectedDaysAgo,
                         todayReels = todayReels,
                         dailyLimit = dailyLimit,
                         currentStreak = currentStreak,
-                        deleteConfirmArmed = deleteConfirmArmed,
-                        onCopyCode = { code ->
-                            copyToClipboard(context, "Monk Friend Code", FriendsRules.formatFriendCode(code))
-                            showStatus("Copied friend code ${FriendsRules.formatFriendCode(code)}")
-                        },
-                        onShareCode = { code ->
-                            val formatted = FriendsRules.formatFriendCode(code)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(
-                                    Intent.EXTRA_TEXT,
-                                    "Join me on Monk App and let's see who scrolls fewer reels! Add my friend code: $formatted"
-                                )
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share friend code"))
-                        },
-                        onRotateCode = {
-                            scope.launch {
-                                isLoading = true
-                                when (val res = app.friendsClient.rotateFriendCode()) {
-                                    is ApiResult.Success -> showStatus("New code: ${FriendsRules.formatFriendCode(res.data)}")
-                                    is ApiResult.Error -> showStatus(res.message, isError = true)
-                                }
-                                isLoading = false
+                        allDays = allDays,
+                        onPrevDay = {
+                            if (selectedDaysAgo < 6) {
+                                performCrispHaptic(context)
+                                selectedDaysAgo++
                             }
                         },
-                        onAddFriendByCode = { code, clearInput ->
-                            scope.launch {
-                                isLoading = true
-                                when (val res = app.friendsClient.inviteByCode(code)) {
-                                    is ApiResult.Success -> {
-                                        clearInput()
-                                        showStatus(res.data.message)
-                                        refreshAll(pushFirst = false)
-                                    }
-                                    is ApiResult.Error -> showStatus(res.message, isError = true)
-                                }
-                                isLoading = false
+                        onNextDay = {
+                            if (selectedDaysAgo > 0) {
+                                performCrispHaptic(context)
+                                selectedDaysAgo--
                             }
                         },
-                        onFriendAction = { targetId, action, feedback ->
-                            scope.launch {
-                                isLoading = true
-                                when (val res = app.friendsClient.friendAction(targetId, action)) {
-                                    is ApiResult.Success -> {
-                                        showStatus(feedback)
-                                        refreshAll(pushFirst = false)
-                                    }
-                                    is ApiResult.Error -> showStatus(res.message, isError = true)
-                                }
-                                isLoading = false
-                            }
-                        },
+                        onOpenInvite = { showInviteSheet = true },
+                        onOpenAccount = { showAccountSheet = true },
                         onOpenFriendDetail = { selectedFriend = it },
-                        onEditDisplayName = { showDisplayNameDialog = true },
-                        onToggleAutoAccept = { enabled ->
+                        onAcceptRequest = { req ->
                             scope.launch {
-                                when (val res = app.friendsClient.updatePrivacySettings(autoAcceptFriends = enabled)) {
-                                    is ApiResult.Success -> showStatus(
-                                        if (enabled) "Valid codes now connect instantly." else "New friend codes now need approval."
-                                    )
-                                    is ApiResult.Error -> showStatus(res.message, isError = true)
-                                }
-                            }
-                        },
-                        onToggleShareBreakdown = { enabled ->
-                            scope.launch {
-                                when (val res = app.friendsClient.updatePrivacySettings(sharePlatformBreakdown = enabled)) {
+                                when (val res = app.friendsClient.friendAction(req.profile.id, "accept")) {
                                     is ApiResult.Success -> {
-                                        FriendsSyncWorker.triggerImmediate(context)
-                                        showStatus(
-                                            if (enabled) "Friends can now view IG/YT breakdowns." else "Platform breakdown hidden from friends."
-                                        )
+                                        showStatus("You and @${req.profile.username} are now friends!")
+                                        app.friendsSyncManager.triggerImmediateRefresh(pushFirst = true)
                                     }
                                     is ApiResult.Error -> showStatus(res.message, isError = true)
                                 }
                             }
                         },
-                        onSignOut = {
-                            FriendsSyncWorker.cancel(context)
-                            app.authStore.clearSession()
-                            deleteConfirmArmed = false
-                            showStatus("Signed out. All local stats remain on your device.")
-                        },
-                        onDeleteAccount = {
-                            if (!deleteConfirmArmed) {
-                                deleteConfirmArmed = true
-                            } else {
-                                scope.launch {
-                                    isLoading = true
-                                    when (val res = app.friendsClient.deleteAccount()) {
-                                        is ApiResult.Success -> {
-                                            FriendsSyncWorker.cancel(context)
-                                            deleteConfirmArmed = false
-                                            showStatus("Cloud account deleted. Local stats are kept.")
-                                        }
-                                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                        onDeclineRequest = { req ->
+                            scope.launch {
+                                when (val res = app.friendsClient.friendAction(req.profile.id, "decline")) {
+                                    is ApiResult.Success -> {
+                                        app.friendsSyncManager.triggerImmediateRefresh(pushFirst = false)
                                     }
-                                    isLoading = false
+                                    is ApiResult.Error -> showStatus(res.message, isError = true)
                                 }
                             }
                         }
@@ -476,9 +384,130 @@ fun FriendsScreen(
             Spacer(
                 Modifier
                     .navigationBarsPadding()
-                    .height(104.dp)
+                    .height(124.dp)
             )
         }
+    }
+
+    // Add / Invite Friend Bottom Sheet (holds Friend Code + Add Input + Outgoing Requests)
+    if (showInviteSheet && session != null) {
+        InviteFriendSheet(
+            session = session!!,
+            outgoingRequests = cachedDashboard?.outgoingRequests.orEmpty(),
+            onDismiss = { showInviteSheet = false },
+            onCopyCode = { code ->
+                copyToClipboard(context, "Monk Friend Code", FriendsRules.formatFriendCode(code))
+                showStatus("Copied friend code ${FriendsRules.formatFriendCode(code)}")
+            },
+            onShareCode = { code ->
+                val formatted = FriendsRules.formatFriendCode(code)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        "Join me on Monk App and let's see who scrolls fewer reels! Add my friend code: $formatted"
+                    )
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share friend code"))
+            },
+            onRotateCode = {
+                scope.launch {
+                    when (val res = app.friendsClient.rotateFriendCode()) {
+                        is ApiResult.Success -> showStatus("New friend code: ${FriendsRules.formatFriendCode(res.data)}")
+                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                    }
+                }
+            },
+            onAddByCode = { code, onDone ->
+                scope.launch {
+                    when (val res = app.friendsClient.inviteByCode(code)) {
+                        is ApiResult.Success -> {
+                            onDone()
+                            showInviteSheet = false
+                            showStatus(res.data.message)
+                            app.friendsSyncManager.triggerImmediateRefresh(pushFirst = true)
+                        }
+                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                    }
+                }
+            },
+            onCancelOutgoing = { req ->
+                scope.launch {
+                    when (val res = app.friendsClient.friendAction(req.profile.id, "remove")) {
+                        is ApiResult.Success -> app.friendsSyncManager.triggerImmediateRefresh(pushFirst = false)
+                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                    }
+                }
+            }
+        )
+    }
+
+    // Account & Privacy Bottom Sheet (opened by tapping "You")
+    if (showAccountSheet && session != null) {
+        AccountPrivacySheet(
+            session = session!!,
+            currentStreak = currentStreak,
+            deleteConfirmArmed = deleteConfirmArmed,
+            onDismiss = {
+                showAccountSheet = false
+                deleteConfirmArmed = false
+            },
+            onEditDisplayName = {
+                showAccountSheet = false
+                showDisplayNameDialog = true
+            },
+            onCopyCode = { code ->
+                copyToClipboard(context, "Monk Friend Code", FriendsRules.formatFriendCode(code))
+                showStatus("Copied friend code ${FriendsRules.formatFriendCode(code)}")
+            },
+            onToggleAutoAccept = { enabled ->
+                scope.launch {
+                    when (val res = app.friendsClient.updatePrivacySettings(autoAcceptFriends = enabled)) {
+                        is ApiResult.Success -> showStatus(
+                            if (enabled) "Valid codes now connect instantly." else "New friend codes now need approval."
+                        )
+                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                    }
+                }
+            },
+            onToggleShareBreakdown = { enabled ->
+                scope.launch {
+                    when (val res = app.friendsClient.updatePrivacySettings(sharePlatformBreakdown = enabled)) {
+                        is ApiResult.Success -> {
+                            app.friendsSyncManager.scheduleAutoPush(delayMs = 200L)
+                            showStatus(
+                                if (enabled) "Friends can now view IG/YT breakdowns." else "Platform breakdown hidden from friends."
+                            )
+                        }
+                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                    }
+                }
+            },
+            onSignOut = {
+                showAccountSheet = false
+                deleteConfirmArmed = false
+                app.friendsSyncManager.stop()
+                app.authStore.clearSession()
+                showStatus("Signed out. All local stats remain on your device.")
+            },
+            onDeleteAccount = {
+                if (!deleteConfirmArmed) {
+                    deleteConfirmArmed = true
+                } else {
+                    scope.launch {
+                        when (val res = app.friendsClient.deleteAccount()) {
+                            is ApiResult.Success -> {
+                                showAccountSheet = false
+                                deleteConfirmArmed = false
+                                app.friendsSyncManager.stop()
+                                showStatus("Cloud account deleted. Local stats are kept.")
+                            }
+                            is ApiResult.Error -> showStatus(res.message, isError = true)
+                        }
+                    }
+                }
+            }
+        )
     }
 
     // One-time recovery key dialog
@@ -531,7 +560,10 @@ fun FriendsScreen(
                         if (trimmed.isNotEmpty()) {
                             scope.launch {
                                 when (val res = app.friendsClient.updatePrivacySettings(displayName = trimmed)) {
-                                    is ApiResult.Success -> showStatus("Display name updated.")
+                                    is ApiResult.Success -> {
+                                        showStatus("Display name updated.")
+                                        app.friendsSyncManager.triggerImmediateRefresh(pushFirst = false)
+                                    }
                                     is ApiResult.Error -> showStatus(res.message, isError = true)
                                 }
                             }
@@ -553,7 +585,7 @@ fun FriendsScreen(
         )
     }
 
-    // Friend 7-day battle comparison sheet
+    // Friend 7-day comparison sheet
     selectedFriend?.let { friend ->
         FriendDetailSheet(
             friend = friend,
@@ -569,7 +601,7 @@ fun FriendsScreen(
                     when (val res = app.friendsClient.friendAction(id, "remove")) {
                         is ApiResult.Success -> {
                             showStatus("Removed @$name")
-                            refreshAll(pushFirst = false)
+                            app.friendsSyncManager.triggerImmediateRefresh(pushFirst = false)
                         }
                         is ApiResult.Error -> showStatus(res.message, isError = true)
                     }
@@ -583,13 +615,723 @@ fun FriendsScreen(
                     when (val res = app.friendsClient.friendAction(id, "block")) {
                         is ApiResult.Success -> {
                             showStatus("Blocked @$name")
-                            refreshAll(pushFirst = false)
+                            app.friendsSyncManager.triggerImmediateRefresh(pushFirst = false)
                         }
                         is ApiResult.Error -> showStatus(res.message, isError = true)
                     }
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun LeaderboardFriendsContent(
+    session: AuthSession,
+    dashboard: FriendsDashboard?,
+    selectedDaysAgo: Int,
+    todayReels: Int,
+    dailyLimit: Int,
+    currentStreak: Int,
+    allDays: List<DailyStatEntity>,
+    onPrevDay: () -> Unit,
+    onNextDay: () -> Unit,
+    onOpenInvite: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onOpenFriendDetail: (FriendCardData) -> Unit,
+    onAcceptRequest: (PendingRequestData) -> Unit,
+    onDeclineRequest: (PendingRequestData) -> Unit
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val today = LocalDate.now()
+    val targetLocalDate = today.minusDays(selectedDaysAgo.toLong())
+    val targetDateStr = targetLocalDate.toString()
+    val todayDateStr = today.toString()
+    val shortDateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()) }
+    val dayLabel = FriendsRules.formatDayLabel(selectedDaysAgo, targetLocalDate.format(shortDateFormatter))
+
+    val myStatForDay = allDays.firstOrNull { it.epochDay == targetLocalDate.toEpochDay() }
+    val myReelsForDay = if (selectedDaysAgo == 0) todayReels else (myStatForDay?.totalReels ?: 0)
+    val myLimitForDay = if (selectedDaysAgo == 0) dailyLimit else (myStatForDay?.dailyLimitSnapshot ?: dailyLimit)
+
+    val acceptedFriends = dashboard?.acceptedFriends.orEmpty()
+    val incoming = dashboard?.incomingRequests.orEmpty()
+    val myProfile = (dashboard?.myProfile ?: session.profile).copy(currentStreak = currentStreak)
+
+    val entries = remember(targetDateStr, todayDateStr, myProfile, myReelsForDay, myLimitForDay, acceptedFriends) {
+        FriendsRules.buildLeaderboardForDate(
+            targetDate = targetDateStr,
+            todayDate = todayDateStr,
+            myProfile = myProfile,
+            myReelsForDate = myReelsForDay,
+            myDailyLimit = myLimitForDay,
+            acceptedFriends = acceptedFriends
+        )
+    }
+
+    // Show 3 invite slots when empty, down to 1 persistent invite row so user can always add more friends
+    val inviteSlotCount = (3 - acceptedFriends.size).coerceAtLeast(1)
+
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // Incoming requests pop straight in live — 1 tap to accept!
+        if (incoming.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                incoming.forEach { req ->
+                    IncomingRequestStrip(
+                        req = req,
+                        onAccept = { onAcceptRequest(req) },
+                        onDecline = { onDeclineRequest(req) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        // Date Switcher:  <   Today   >
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val prevInteraction = remember { MutableInteractionSource() }
+            val canGoBack = selectedDaysAgo < 6
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .alpha(if (canGoBack) 1f else 0.35f)
+                    .expressivePressScale(prevInteraction, 0.90f)
+                    .clip(CircleShape)
+                    .background(BrainColors.SurfaceElevated.copy(alpha = 0.85f))
+                    .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                    .clickable(
+                        interactionSource = prevInteraction,
+                        indication = null,
+                        enabled = canGoBack,
+                        onClick = onPrevDay
+                    )
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = "Previous day",
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            AnimatedContent(
+                targetState = dayLabel,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "friendsDayLabel"
+            ) { label ->
+                Text(
+                    text = label,
+                    color = scheme.onSurface,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            val nextInteraction = remember { MutableInteractionSource() }
+            val canGoForward = selectedDaysAgo > 0
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .alpha(if (canGoForward) 1f else 0.35f)
+                    .expressivePressScale(nextInteraction, 0.90f)
+                    .clip(CircleShape)
+                    .background(BrainColors.SurfaceElevated.copy(alpha = 0.85f))
+                    .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                    .clickable(
+                        interactionSource = nextInteraction,
+                        indication = null,
+                        enabled = canGoForward,
+                        onClick = onNextDay
+                    )
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Next day",
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Unified Ranked Leaderboard Card (closely matching reference layout in Monk App theme)
+        DarkCard(cornerRadius = 26.dp, containerColor = BrainColors.SurfaceDark.copy(alpha = 0.95f)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                entries.forEachIndexed { idx, entry ->
+                    LeaderboardRow(
+                        rank = idx + 1,
+                        entry = entry,
+                        isLeader = idx == 0 && entry.count == 0,
+                        onClick = {
+                            performCrispHaptic(context)
+                            if (entry.isYou) {
+                                onOpenAccount()
+                            } else {
+                                entry.friendCard?.let(onOpenFriendDetail)
+                            }
+                        }
+                    )
+                    if (idx < entries.lastIndex || inviteSlotCount > 0) {
+                        HorizontalDivider(
+                            color = BrainColors.SurfaceStroke.copy(alpha = 0.5f),
+                            thickness = 0.75.dp
+                        )
+                    }
+                }
+
+                repeat(inviteSlotCount) { slotIdx ->
+                    InvitePlaceholderRow(
+                        onClick = {
+                            performCrispHaptic(context)
+                            onOpenInvite()
+                        }
+                    )
+                    if (slotIdx < inviteSlotCount - 1) {
+                        HorizontalDivider(
+                            color = BrainColors.SurfaceStroke.copy(alpha = 0.45f),
+                            thickness = 0.75.dp
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            text = "Fewest reels wins the day",
+            color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun LeaderboardRow(
+    rank: Int,
+    entry: LeaderboardEntry,
+    isLeader: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val rowBg = if (entry.isYou) {
+        Brush.horizontalGradient(
+            listOf(
+                BrainColors.CreamTop.copy(alpha = 0.11f),
+                BrainColors.AmbientGlowSoft.copy(alpha = 0.25f)
+            )
+        )
+    } else {
+        Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+    }
+
+    val avatarDrawable = if (isLeader) R.drawable.brain_starry else mascotDrawableForMood(entry.mood)
+    val avatarBg = when {
+        entry.isYou -> BrainColors.CreamTop.copy(alpha = 0.16f)
+        rank == 1 -> BrainColors.HealthyGreen.copy(alpha = 0.15f)
+        else -> BrainColors.SurfaceHigh
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(66.dp)
+            .background(rowBg)
+            .expressivePressScale(interactionSource, 0.985f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp)
+    ) {
+        Text(
+            text = "$rank",
+            color = if (entry.isYou) BrainColors.CreamTop else BrainColors.TextMuted,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.width(24.dp)
+        )
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(avatarBg)
+                .border(
+                    width = if (entry.isYou) 1.dp else 0.dp,
+                    color = if (entry.isYou) BrainColors.CreamTop.copy(alpha = 0.35f) else Color.Transparent,
+                    shape = CircleShape
+                )
+        ) {
+            BrainMascot(
+                drawableRes = avatarDrawable,
+                size = 34.dp,
+                showShadow = false
+            )
+        }
+
+        Spacer(Modifier.width(14.dp))
+
+        Text(
+            text = entry.displayName,
+            color = BrainColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = if (entry.isYou) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        Text(
+            text = "${entry.count}",
+            color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+@Composable
+private fun InvitePlaceholderRow(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .expressivePressScale(interactionSource, 0.985f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp)
+    ) {
+        Spacer(Modifier.width(24.dp))
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(BrainColors.SurfaceElevated)
+                .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+        ) {
+            Icon(
+                Icons.Rounded.PersonAdd,
+                contentDescription = null,
+                tint = BrainColors.TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(Modifier.width(14.dp))
+
+        Text(
+            text = "Invite a friend",
+            color = BrainColors.TextMuted,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+
+        Icon(
+            Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = BrainColors.TextMuted.copy(alpha = 0.7f),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun IncomingRequestStrip(
+    req: PendingRequestData,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    val context = LocalContext.current
+    DarkCard(cornerRadius = 20.dp, containerColor = Color(0xFF231C11)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BrainColors.CreamTop.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            BrainMascot(drawableRes = R.drawable.brain_healthy, size = 34.dp, showShadow = false)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = req.profile.displayName.ifBlank { req.profile.username },
+                    color = BrainColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "@${req.profile.username} invited you",
+                    color = BrainColors.CreamTop.copy(alpha = 0.85f),
+                    fontSize = 11.5.sp
+                )
+            }
+            IconButton(
+                onClick = {
+                    performCrispHaptic(context, strong = true)
+                    onAccept()
+                }
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(BrainColors.HealthyGreen.copy(alpha = 0.2f))
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = "Accept", tint = BrainColors.HealthyGreen, modifier = Modifier.size(18.dp))
+                }
+            }
+            IconButton(
+                onClick = {
+                    performCrispHaptic(context)
+                    onDecline()
+                }
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Decline", tint = BrainColors.AlertRed, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InviteFriendSheet(
+    session: AuthSession,
+    outgoingRequests: List<PendingRequestData>,
+    onDismiss: () -> Unit,
+    onCopyCode: (String) -> Unit,
+    onShareCode: (String) -> Unit,
+    onRotateCode: () -> Unit,
+    onAddByCode: (String, () -> Unit) -> Unit,
+    onCancelOutgoing: (PendingRequestData) -> Unit
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    var codeInput by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = BrainColors.SurfaceDark
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Add or Invite a Friend",
+                color = BrainColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Share your code or enter a friend's 8-character code — requests sync automatically in real time.",
+                color = BrainColors.TextSecondary,
+                fontSize = 12.5.sp
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            // Your Friend Code Card
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(BrainColors.ObsidianBg)
+                    .border(1.dp, BrainColors.SurfaceStroke, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "YOUR FRIEND CODE",
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = FriendsRules.formatFriendCode(session.profile.friendCode).ifBlank { "--------" },
+                        color = BrainColors.CreamTop,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.5.sp
+                    )
+                }
+                IconButton(onClick = {
+                    performCrispHaptic(context)
+                    onCopyCode(session.profile.friendCode)
+                }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = scheme.primary)
+                }
+                IconButton(onClick = {
+                    performCrispHaptic(context)
+                    onShareCode(session.profile.friendCode)
+                }) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share code", tint = scheme.primary)
+                }
+                IconButton(onClick = {
+                    performCrispHaptic(context, strong = true)
+                    onRotateCode()
+                }) {
+                    Icon(Icons.Rounded.Autorenew, contentDescription = "Regenerate code", tint = scheme.onSurfaceVariant)
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = codeInput,
+                onValueChange = { codeInput = FriendsRules.normalizeFriendCode(it) },
+                label = { Text("Enter friend's code") },
+                placeholder = { Text("MNK48Q2X", fontFamily = FontFamily.Monospace) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    keyboardType = KeyboardType.Ascii
+                ),
+                colors = monkFieldColors(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            Cream3DButton(
+                text = if (submitting) "Sending…" else "Add friend",
+                leadingIcon = Icons.Rounded.PersonAdd,
+                enabled = !submitting && codeInput.length == 8,
+                strongHaptic = true,
+                onClick = {
+                    submitting = true
+                    onAddByCode(codeInput) {
+                        codeInput = ""
+                        submitting = false
+                    }
+                    submitting = false
+                }
+            )
+
+            if (outgoingRequests.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Sent Requests",
+                    color = BrainColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                outgoingRequests.forEach { req ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "${req.profile.displayName.ifBlank { req.profile.username }} (@${req.profile.username})",
+                            color = BrainColors.TextPrimary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                performCrispHaptic(context)
+                                onCancelOutgoing(req)
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel request", tint = BrainColors.AlertRed, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountPrivacySheet(
+    session: AuthSession,
+    currentStreak: Int,
+    deleteConfirmArmed: Boolean,
+    onDismiss: () -> Unit,
+    onEditDisplayName: () -> Unit,
+    onCopyCode: (String) -> Unit,
+    onToggleAutoAccept: (Boolean) -> Unit,
+    onToggleShareBreakdown: (Boolean) -> Unit,
+    onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val profile = session.profile
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = BrainColors.SurfaceDark
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BrainMascot(drawableRes = R.drawable.brain_referee, size = 48.dp, showShadow = false)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        profile.displayName.ifBlank { profile.username },
+                        color = BrainColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        "@${profile.username} · $currentStreak day streak",
+                        color = scheme.primary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TextButton(onClick = {
+                    performCrispHaptic(context)
+                    onCopyCode(profile.friendCode)
+                }) {
+                    Text(
+                        FriendsRules.formatFriendCode(profile.friendCode),
+                        fontFamily = FontFamily.Monospace,
+                        color = BrainColors.CreamTop,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                ExpressiveSegmentedSurface(
+                    position = SegmentPosition.FIRST,
+                    onClick = onEditDisplayName,
+                    containerColor = scheme.surfaceContainerLow
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Display name", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(profile.displayName.ifBlank { profile.username }, color = scheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+
+                ExpressiveSegmentedSurface(
+                    position = SegmentPosition.MIDDLE,
+                    containerColor = scheme.surfaceContainerLow
+                ) {
+                    FriendsToggleRow(
+                        title = "Auto-accept friend codes",
+                        subtitle = "Anyone with your code joins instantly",
+                        checked = profile.autoAcceptFriends,
+                        onCheckedChange = onToggleAutoAccept
+                    )
+                }
+
+                ExpressiveSegmentedSurface(
+                    position = SegmentPosition.MIDDLE,
+                    containerColor = scheme.surfaceContainerLow
+                ) {
+                    FriendsToggleRow(
+                        title = "Share IG / YT breakdown",
+                        subtitle = "Off by default — only totals share",
+                        checked = profile.sharePlatformBreakdown,
+                        onCheckedChange = onToggleShareBreakdown
+                    )
+                }
+
+                ExpressiveSegmentedSurface(
+                    position = SegmentPosition.MIDDLE,
+                    onClick = onSignOut,
+                    containerColor = scheme.surfaceContainerLow
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Sign out", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("Keeps local stats", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                }
+
+                ExpressiveSegmentedSurface(
+                    position = SegmentPosition.LAST,
+                    onClick = onDeleteAccount,
+                    containerColor = scheme.surfaceContainerLow
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, null, tint = BrainColors.AlertRed, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            if (deleteConfirmArmed) "Tap again to delete cloud account" else "Delete account & cloud data",
+                            color = BrainColors.AlertRed,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (deleteConfirmArmed) {
+                            Text("Confirm", color = BrainColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
     }
 }
 
@@ -617,27 +1359,27 @@ private fun SignedOutAuthContent(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         BrainMascot(
             drawableRes = R.drawable.brain_healthy,
-            size = 148.dp,
+            size = 124.dp,
             showSparkles = true
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             text = "Scroll less, together",
             color = scheme.onSurface,
-            fontSize = 22.sp,
+            fontSize = 21.sp,
             fontWeight = FontWeight.ExtraBold
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "No email, phone, or Google login. Just a unique username and a strong password — local tracking stays yours either way.",
+            text = "No email, phone, or Google login. Just a unique username and a strong password.",
             color = scheme.onSurfaceVariant,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 8.dp)
+            modifier = Modifier.padding(horizontal = 10.dp)
         )
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
 
         ConnectedToggleGroup(
             options = AuthMode.entries,
@@ -649,7 +1391,7 @@ private fun SignedOutAuthContent(
             }
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         DarkCard {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -760,7 +1502,7 @@ private fun SignedOutAuthContent(
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Cream3DButton(
                     text = when {
@@ -770,6 +1512,7 @@ private fun SignedOutAuthContent(
                     },
                     enabled = !submitting && isConfigured,
                     strongHaptic = true,
+                    height = 54.dp,
                     onClick = {
                         val userErr = FriendsRules.validateUsername(username)
                         if (userErr != null) {
@@ -805,7 +1548,7 @@ private fun SignedOutAuthContent(
                 )
 
                 if (mode == AuthMode.LOGIN) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     TextButton(
                         onClick = {
                             performCrispHaptic(context)
@@ -824,510 +1567,6 @@ private fun SignedOutAuthContent(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SignedInFriendsContent(
-    session: AuthSession,
-    dashboard: FriendsDashboard?,
-    todayReels: Int,
-    dailyLimit: Int,
-    currentStreak: Int,
-    deleteConfirmArmed: Boolean,
-    onCopyCode: (String) -> Unit,
-    onShareCode: (String) -> Unit,
-    onRotateCode: () -> Unit,
-    onAddFriendByCode: (String, () -> Unit) -> Unit,
-    onFriendAction: (String, String, String) -> Unit,
-    onOpenFriendDetail: (FriendCardData) -> Unit,
-    onEditDisplayName: () -> Unit,
-    onToggleAutoAccept: (Boolean) -> Unit,
-    onToggleShareBreakdown: (Boolean) -> Unit,
-    onSignOut: () -> Unit,
-    onDeleteAccount: () -> Unit
-) {
-    val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
-    val profile = session.profile
-    val myMood = BrainMood.forCount(todayReels, dailyLimit)
-    var codeInput by remember { mutableStateOf("") }
-
-    val accepted = dashboard?.acceptedFriends.orEmpty()
-    val incoming = dashboard?.incomingRequests.orEmpty()
-    val outgoing = dashboard?.outgoingRequests.orEmpty()
-
-    Column {
-        // Your Friend Code Card
-        DarkCard(containerColor = BrainColors.SurfaceElevated) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BrainMascot(
-                        drawableRes = R.drawable.brain_referee,
-                        size = 54.dp,
-                        showShadow = false
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile.displayName.ifBlank { profile.username },
-                            color = scheme.onSurface,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "@${profile.username}",
-                            color = scheme.primary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(BrainColors.SurfaceHigh)
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        FlameGlyph(size = 15.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "$currentStreak",
-                            color = scheme.onSurface,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(BrainColors.ObsidianBg)
-                        .border(1.dp, BrainColors.SurfaceStroke, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "YOUR FRIEND CODE",
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp
-                        )
-                        Text(
-                            text = FriendsRules.formatFriendCode(profile.friendCode).ifBlank { "--------" },
-                            color = BrainColors.CreamTop,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.5.sp
-                        )
-                    }
-                    IconButton(onClick = {
-                        performCrispHaptic(context)
-                        onCopyCode(profile.friendCode)
-                    }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = scheme.primary)
-                    }
-                    IconButton(onClick = {
-                        performCrispHaptic(context)
-                        onShareCode(profile.friendCode)
-                    }) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Share code", tint = scheme.primary)
-                    }
-                    IconButton(onClick = {
-                        performCrispHaptic(context, strong = true)
-                        onRotateCode()
-                    }) {
-                        Icon(Icons.Rounded.Autorenew, contentDescription = "Regenerate code", tint = scheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // Add Friend Bar
-        SectionHeading("Add a Friend")
-        Spacer(Modifier.height(8.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            OutlinedTextField(
-                value = codeInput,
-                onValueChange = { codeInput = FriendsRules.normalizeFriendCode(it) },
-                placeholder = { Text("MNK48Q2X", fontFamily = FontFamily.Monospace) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Characters,
-                    keyboardType = KeyboardType.Ascii
-                ),
-                colors = monkFieldColors(),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(10.dp))
-            Cream3DButton(
-                text = "Add",
-                leadingIcon = Icons.Rounded.PersonAdd,
-                height = 54.dp,
-                enabled = codeInput.length == 8,
-                modifier = Modifier.width(108.dp),
-                onClick = { onAddFriendByCode(codeInput) { codeInput = "" } }
-            )
-        }
-
-        // Pending Requests
-        if (incoming.isNotEmpty() || outgoing.isNotEmpty()) {
-            Spacer(Modifier.height(18.dp))
-            SectionHeading("Pending Requests")
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                incoming.forEach { req ->
-                    PendingRequestRow(
-                        req = req,
-                        onAccept = { onFriendAction(req.profile.id, "accept", "You and @${req.profile.username} are now friends!") },
-                        onDecline = { onFriendAction(req.profile.id, "decline", "Request declined.") }
-                    )
-                }
-                outgoing.forEach { req ->
-                    PendingRequestRow(
-                        req = req,
-                        onAccept = null,
-                        onDecline = { onFriendAction(req.profile.id, "remove", "Canceled request to @${req.profile.username}.") }
-                    )
-                }
-            }
-        }
-
-        // Scroll Battles List
-        Spacer(Modifier.height(20.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            SectionHeading("Today's Circle", modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(BrainColors.CreamTop.copy(alpha = 0.14f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "Lower count wins",
-                    color = BrainColors.CreamTop,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-
-        if (accepted.isEmpty()) {
-            DarkCard {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp, horizontal = 18.dp)
-                ) {
-                    BrainMascot(
-                        drawableRes = if (todayReels == 0) R.drawable.brain_starry else R.drawable.brain_healthy,
-                        size = 86.dp,
-                        showShadow = false
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Your circle is quiet for now",
-                        color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Share your code ${FriendsRules.formatFriendCode(profile.friendCode)} with a friend to compare daily reels side by side.",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                accepted.forEach { card ->
-                    FriendBattleCard(
-                        card = card,
-                        myReels = todayReels,
-                        myMood = myMood,
-                        onClick = { onOpenFriendDetail(card) }
-                    )
-                }
-            }
-        }
-
-        // Account & Privacy Group
-        Spacer(Modifier.height(22.dp))
-        SectionHeading("Account & Privacy")
-        Spacer(Modifier.height(8.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.FIRST,
-                onClick = onEditDisplayName,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Icon(Icons.Rounded.Edit, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Display name", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    Text(profile.displayName.ifBlank { profile.username }, color = scheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1)
-                }
-            }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                FriendsToggleRow(
-                    title = "Auto-accept friend codes",
-                    subtitle = "Anyone with your code joins instantly",
-                    checked = profile.autoAcceptFriends,
-                    onCheckedChange = onToggleAutoAccept
-                )
-            }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                FriendsToggleRow(
-                    title = "Share IG / YT breakdown",
-                    subtitle = "Off by default — only totals share",
-                    checked = profile.sharePlatformBreakdown,
-                    onCheckedChange = onToggleShareBreakdown
-                )
-            }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                onClick = onSignOut,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Sign out", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    Text("Keeps local stats", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
-                onClick = onDeleteAccount,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, tint = BrainColors.AlertRed, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        if (deleteConfirmArmed) "Tap again to delete cloud account" else "Delete account & cloud data",
-                        color = BrainColors.AlertRed,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (deleteConfirmArmed) {
-                        Text("Confirm", color = BrainColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PendingRequestRow(
-    req: PendingRequestData,
-    onAccept: (() -> Unit)?,
-    onDecline: () -> Unit
-) {
-    val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
-    DarkCard(cornerRadius = 20.dp) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = req.profile.displayName.ifBlank { req.profile.username },
-                    color = scheme.onSurface,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (req.incoming) "@${req.profile.username} wants to connect" else "Waiting for @${req.profile.username}",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-            }
-            if (onAccept != null) {
-                IconButton(onClick = {
-                    performCrispHaptic(context, strong = true)
-                    onAccept()
-                }) {
-                    Icon(Icons.Rounded.Check, contentDescription = "Accept", tint = BrainColors.HealthyGreen)
-                }
-            }
-            IconButton(onClick = {
-                performCrispHaptic(context)
-                onDecline()
-            }) {
-                Icon(Icons.Rounded.Close, contentDescription = if (onAccept != null) "Decline" else "Cancel", tint = BrainColors.AlertRed)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FriendBattleCard(
-    card: FriendCardData,
-    myReels: Int,
-    myMood: BrainMood,
-    onClick: () -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val (badgeText, badgeColor) = when (card.outcomeVsMe) {
-        BattleOutcome.WINNING -> "You lead" to BrainColors.HealthyGreen
-        BattleOutcome.TIED -> "Tied" to BrainColors.CreamTop
-        BattleOutcome.TRAILING -> "Behind" to BrainColors.WarningOrange
-    }
-
-    DarkCard(onClick = onClick) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = card.profile.displayName.ifBlank { card.profile.username },
-                        color = scheme.onSurface,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "@${card.profile.username}",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 11.5.sp
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(BrainColors.SurfaceHigh)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    FlameGlyph(size = 13.dp)
-                    Spacer(Modifier.width(3.dp))
-                    Text("${card.profile.currentStreak}", color = scheme.onSurface, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(badgeColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(badgeText, color = badgeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(BrainColors.ObsidianBg)
-                    .padding(vertical = 10.dp, horizontal = 8.dp)
-            ) {
-                MiniBattleSide(
-                    label = "YOU",
-                    count = myReels,
-                    drawable = if (myReels == 0 && card.outcomeVsMe == BattleOutcome.WINNING) R.drawable.brain_starry else mascotDrawableForMood(myMood),
-                    highlight = card.outcomeVsMe == BattleOutcome.WINNING
-                )
-                Text(
-                    text = "VS",
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.sp
-                )
-                MiniBattleSide(
-                    label = card.profile.username.take(8).uppercase(),
-                    count = card.todayCount,
-                    drawable = mascotDrawableForMood(card.profile.brainMood()),
-                    highlight = card.outcomeVsMe == BattleOutcome.TRAILING
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniBattleSide(
-    label: String,
-    count: Int,
-    drawable: Int,
-    highlight: Boolean
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        BrainMascot(drawableRes = drawable, size = 40.dp, showShadow = false)
-        Spacer(Modifier.width(8.dp))
-        Column {
-            Text(
-                text = "$count",
-                color = if (highlight) BrainColors.HealthyGreen else BrainColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = label,
-                color = BrainColors.TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp
-            )
         }
     }
 }

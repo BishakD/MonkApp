@@ -77,4 +77,45 @@ class FriendsRulesTest {
         assertEquals("Synced 2h ago", FriendsRules.formatRelativeSync(10_000L, 7_210_000L))
         assertEquals("Synced 3d ago", FriendsRules.formatRelativeSync(10_000L, 259_210_000L))
     }
+
+    @Test
+    fun buildLeaderboardForDate_ranksLowestReelsFirstAndIncludesYou() {
+        val me = FriendProfile(id = "me", username = "bishak", displayName = "Bilai", currentStreak = 5)
+        val yash = FriendCardData(
+            profile = FriendProfile(id = "y1", username = "yash", displayName = "Yashmeet Das", dailyLimit = 50, currentStreak = 9),
+            todayCount = 2,
+            weekHistory = listOf(
+                com.brainguard.app.data.FriendDailyStat(userId = "y1", statDate = "2026-12-23", totalReels = 40, dailyLimit = 50)
+            ),
+            outcomeVsMe = BattleOutcome.TRAILING
+        )
+        val todayBoard = FriendsRules.buildLeaderboardForDate(
+            targetDate = "2026-12-24",
+            todayDate = "2026-12-24",
+            myProfile = me,
+            myReelsForDate = 95,
+            myDailyLimit = 50,
+            acceptedFriends = listOf(yash)
+        )
+        assertEquals(listOf("Yashmeet Das", "You"), todayBoard.map { it.displayName })
+        assertEquals(listOf(2, 95), todayBoard.map { it.count })
+
+        val ydayBoard = FriendsRules.buildLeaderboardForDate(
+            targetDate = "2026-12-23",
+            todayDate = "2026-12-24",
+            myProfile = me,
+            myReelsForDate = 10,
+            myDailyLimit = 50,
+            acceptedFriends = listOf(yash)
+        )
+        assertEquals(listOf("You", "Yashmeet Das"), ydayBoard.map { it.displayName })
+        assertEquals(listOf(10, 40), ydayBoard.map { it.count })
+    }
+
+    @Test
+    fun formatDayLabel_handlesTodayYesterdayAndShortDate() {
+        assertEquals("Today", FriendsRules.formatDayLabel(0, "Thu, Dec 24"))
+        assertEquals("Yesterday", FriendsRules.formatDayLabel(1, "Wed, Dec 23"))
+        assertEquals("Tue, Dec 22", FriendsRules.formatDayLabel(2, "Tue, Dec 22"))
+    }
 }

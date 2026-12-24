@@ -57,11 +57,16 @@ import com.brainguard.app.ui.screens.StreakScreen
 import com.brainguard.app.ui.screens.TodayScreen
 import com.brainguard.app.ui.theme.BrainGuardTheme
 import com.brainguard.app.util.PermissionUtils
+import android.content.Intent
+import com.brainguard.app.data.FriendsSyncManager
 import com.brainguard.app.widget.BrainGuardWidget
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
+    private val openFriendsSignal = MutableStateFlow(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dark = Color(0xFF0A0907).toArgb()
@@ -69,8 +74,23 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(dark),
             navigationBarStyle = SystemBarStyle.dark(dark)
         )
+        if (intent?.getBooleanExtra(FriendsSyncManager.EXTRA_OPEN_FRIENDS, false) == true) {
+            openFriendsSignal.value = true
+        }
         setContent {
-            BrainGuardRoot(app = application as BrainGuardApp)
+            val openFriends by openFriendsSignal.collectAsState()
+            BrainGuardRoot(
+                app = application as BrainGuardApp,
+                openFriendsTrigger = openFriends,
+                onConsumedOpenFriends = { openFriendsSignal.value = false }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(FriendsSyncManager.EXTRA_OPEN_FRIENDS, false)) {
+            openFriendsSignal.value = true
         }
     }
 
@@ -78,10 +98,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         BrainGuardApp.isMainActivityResumed = true
         com.brainguard.app.service.BrainGuardAccessibilityService.dismissOverlays()
+        (application as? BrainGuardApp)?.friendsSyncManager?.onAppResumed()
     }
 
     override fun onPause() {
         BrainGuardApp.isMainActivityResumed = false
+        (application as? BrainGuardApp)?.friendsSyncManager?.onAppPaused()
         super.onPause()
     }
 }
@@ -96,12 +118,17 @@ private enum class SubScreen {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BrainGuardRoot(app: BrainGuardApp) {
+private fun BrainGuardRoot(
+    app: BrainGuardApp,
+    openFriendsTrigger: Boolean = false,
+    onConsumedOpenFriends: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val today = LocalDate.now()
 
     val settings by app.prefs.settingsFlow.collectAsState(initial = GuardSettings())
+    val incomingFriendCount by app.friendsSyncManager.incomingRequestCount.collectAsState()
     val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
     val weeklyPlatformCounts by app.dao
         .observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
@@ -119,6 +146,21 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
     var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
+
+    LaunchedEffect(openFriendsTrigger) {
+        if (openFriendsTrigger) {
+            selectedTab = MainTab.FRIENDS
+            subScreen = SubScreen.NONE
+            subScreenBackStack = emptyList()
+            onConsumedOpenFriends()
+        }
+    }
+
+    LaunchedEffect(selectedTab, subScreen) {
+        app.friendsSyncManager.setOnFriendsScreen(
+            selectedTab == MainTab.FRIENDS && subScreen == SubScreen.NONE
+        )
+    }
     var pickerBucket by remember { mutableStateOf(AppBucket.STRICT_MODE) }
     var editingRule by remember { mutableStateOf<BlockRuleEntity?>(null) }
     var showRuleEditor by remember { mutableStateOf(false) }
@@ -197,6 +239,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
             app.prefs.updateBestStreak(streakSnapshot.bestStreak)
         }
         runCatching { BrainGuardWidget.refreshAll(context) }
+        app.friendsSyncManager.scheduleAutoPush()
     }
 
     BrainGuardTheme(
@@ -462,6 +505,7 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                     BrainBottomNavBar(
                         selectedTab = selectedTab,
                         onSelect = { selectedTab = it },
+                        friendsBadgeCount = incomingFriendCount,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }

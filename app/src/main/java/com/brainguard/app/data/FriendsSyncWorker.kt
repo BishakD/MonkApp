@@ -27,62 +27,12 @@ class FriendsSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? BrainGuardApp ?: return Result.success()
-        val session = app.authStore.getSession() ?: return Result.success()
-        if (!app.friendsClient.isConfigured) return Result.success()
-
-        val settings = app.prefs.settingsFlow.first()
-        val today = LocalDate.now()
-        val allDays = app.dao.getAllDays()
-        val fromEpoch = today.minusDays(6).toEpochDay()
-        val toEpoch = today.toEpochDay()
-        val weekPlatforms = app.dao.observePlatformCountsInRange(fromEpoch, toEpoch).first()
-            .groupBy { it.epochDay }
-
-        val shareBreakdown = session.profile.sharePlatformBreakdown
-        val daysByEpoch = allDays.associateBy { it.epochDay }
-        val rows = (0..6).map { offset ->
-            val date = today.minusDays(offset.toLong())
-            val epoch = date.toEpochDay()
-            val stat = daysByEpoch[epoch]
-            val plats = weekPlatforms[epoch].orEmpty().associate { it.platformKey to it.count }
-            FriendDailyStat(
-                userId = session.userId,
-                statDate = date.toString(),
-                totalReels = stat?.totalReels ?: 0,
-                dailyLimit = stat?.dailyLimitSnapshot ?: settings.dailyLimit,
-                igReels = if (shareBreakdown) plats[TrackedPlatform.INSTAGRAM.key] ?: 0 else null,
-                ytReels = if (shareBreakdown) plats[TrackedPlatform.YOUTUBE.key] ?: 0 else null,
-                fbReels = if (shareBreakdown) plats[TrackedPlatform.FACEBOOK.key] ?: 0 else null,
-                snapReels = if (shareBreakdown) plats[TrackedPlatform.SNAPCHAT.key] ?: 0 else null,
-                tiktokReels = if (shareBreakdown) plats[TrackedPlatform.TIKTOK.key] ?: 0 else null
-            )
+        if (app.authStore.getSession() == null || !app.friendsClient.isConfigured) {
+            return Result.success()
         }
-
-        val todayReels = daysByEpoch[toEpoch]?.totalReels ?: 0
-        val mood = BrainMood.forCount(todayReels, settings.dailyLimit)
-        val streak = StreakCalculator.calculate(
-            allDays = allDays,
-            currentDailyLimit = settings.dailyLimit,
-            setupEpochDay = settings.setupEpochDay,
-            freezesLeft = settings.freezesLeft,
-            lastRefillWeekEpochDay = settings.lastFreezeRefillWeekEpochDay,
-            storedBestStreak = settings.bestStreak,
-            today = today
-        ).currentStreak
-
-        return when (
-            app.friendsClient.pushDerivedStats(
-                todayReels = todayReels,
-                dailyLimit = settings.dailyLimit,
-                currentStreak = streak,
-                mood = mood,
-                todayIsoDate = today.toString(),
-                rows = rows
-            )
-        ) {
-            is ApiResult.Success -> Result.success()
-            is ApiResult.Error -> Result.retry()
-        }
+        val pushed = app.friendsSyncManager.pushLocalStatsNow()
+        val pulled = app.friendsSyncManager.pullDashboardNow()
+        return if (pushed && pulled) Result.success() else Result.retry()
     }
 
     companion object {

@@ -169,4 +169,72 @@ object FriendsRules {
 
     fun sortFriendsForBattle(cards: List<FriendCardData>): List<FriendCardData> =
         cards.sortedWith(compareBy<FriendCardData> { it.todayCount }.thenBy { it.profile.username })
+
+    fun buildLeaderboardForDate(
+        targetDate: String,
+        todayDate: String,
+        myProfile: FriendProfile,
+        myReelsForDate: Int,
+        myDailyLimit: Int,
+        acceptedFriends: List<FriendCardData>
+    ): List<LeaderboardEntry> {
+        val entries = mutableListOf<LeaderboardEntry>()
+        entries.add(
+            LeaderboardEntry(
+                id = myProfile.id,
+                isYou = true,
+                displayName = "You",
+                username = myProfile.username,
+                count = myReelsForDate.coerceAtLeast(0),
+                dailyLimit = myDailyLimit.coerceAtLeast(1),
+                mood = BrainMood.forCount(myReelsForDate.coerceAtLeast(0), myDailyLimit.coerceAtLeast(1)),
+                streak = myProfile.currentStreak,
+                friendCard = null
+            )
+        )
+        acceptedFriends.forEach { card ->
+            val count = when {
+                targetDate == todayDate -> card.todayCount
+                else -> card.weekHistory.firstOrNull { it.statDate == targetDate }?.totalReels ?: 0
+            }.coerceAtLeast(0)
+            val limit = (card.weekHistory.firstOrNull { it.statDate == targetDate }?.dailyLimit
+                ?: card.profile.dailyLimit).coerceAtLeast(1)
+            entries.add(
+                LeaderboardEntry(
+                    id = card.profile.id,
+                    isYou = false,
+                    displayName = card.profile.displayName.ifBlank { card.profile.username },
+                    username = card.profile.username,
+                    count = count,
+                    dailyLimit = limit,
+                    mood = BrainMood.forCount(count, limit),
+                    streak = card.profile.currentStreak,
+                    friendCard = card
+                )
+            )
+        }
+        return entries.sortedWith(
+            compareBy<LeaderboardEntry> { it.count }
+                .thenBy { if (it.isYou) 0 else 1 }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }
+
+    fun formatDayLabel(daysAgo: Int, formattedShortDate: String): String = when (daysAgo) {
+        0 -> "Today"
+        1 -> "Yesterday"
+        else -> formattedShortDate
+    }
 }
+
+data class LeaderboardEntry(
+    val id: String,
+    val isYou: Boolean,
+    val displayName: String,
+    val username: String,
+    val count: Int,
+    val dailyLimit: Int,
+    val mood: BrainMood,
+    val streak: Int,
+    val friendCard: FriendCardData?
+)
