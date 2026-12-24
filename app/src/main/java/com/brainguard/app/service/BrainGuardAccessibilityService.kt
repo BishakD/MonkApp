@@ -39,10 +39,22 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var overlayController: OverlayController
 
+    // Instagram / Facebook / Snapchat / TikTok tracker (untouched)
     private val reelTracker = ReelViewTracker(
         dwellMillis = 120L,
         flushExposedMillis = 60L,
         historySize = 60
+    )
+
+    // Dedicated YouTube Shorts tracker (tuned for Litho chrome + pager index advances)
+    private val youtubeTracker = ReelViewTracker(
+        dwellMillis = 100L,
+        flushExposedMillis = 45L,
+        historySize = 60,
+        sameReelOverlapThreshold = 0.72,
+        distinctIndexOverlapThreshold = 0.95,
+        distinctTrustedIndexOverlapThreshold = 0.96,
+        allowShortTitleDistinctIndex = true
     )
 
     @Volatile private var settings = GuardSettings()
@@ -192,6 +204,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             inReelViewerNow = false
             lastScreenClassName = null
             reelTracker.resetAll()
+            youtubeTracker.resetAll()
         }
 
         // Ignore our own overlay window events so shields/pills never self-dismiss in a loop
@@ -273,6 +286,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 overlayController.hideLimitReminder()
                 overlayController.hidePill()
                 reelTracker.onViewerClosed()
+                youtubeTracker.onViewerClosed()
                 activeTrackedPlatform = null
                 activeTrackedPackage = null
                 inReelViewerNow = false
@@ -304,9 +318,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 return
             }
             isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
-            // ONLY capture scroll index while confirmed inside a full-screen Reels viewer
+            // Capture scroll index while confirmed inside a full-screen viewer.
+            // YouTube's pager frequently reports scrollDeltaY == 0 alongside valid fromIndex/toIndex.
+            val verticalDeltaOk = if (platform == TrackedPlatform.YOUTUBE) {
+                event.scrollDeltaY != 0 || event.scrollDeltaX == 0
+            } else {
+                event.scrollDeltaY != 0
+            }
             if (inReelViewerNow && event.fromIndex >= 0 && event.toIndex >= 0 &&
-                event.scrollDeltaY != 0 && event.fromIndex != event.toIndex
+                verticalDeltaOk && event.fromIndex != event.toIndex
             ) {
                 pendingScrollIndex = event.toIndex
             }
@@ -483,6 +503,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 overlayController.hidePill()
                 overlayController.hideLimitReminder()
                 reelTracker.onViewerClosed()
+                youtubeTracker.onViewerClosed()
                 inReelViewerNow = false
                 pendingScrollIndex = null
             }
@@ -552,7 +573,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (!snapshot.inViewer) {
             cancelDwellTimer()
             overlayController.hidePill()
-            reelTracker.onViewerClosed()
+            trackerFor(platform).onViewerClosed()
             inReelViewerNow = false
             pendingScrollIndex = null
             return
@@ -561,7 +582,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         inReelViewerNow = true
 
         // Always evaluate & count reels even when the pill is hidden!
-        val increment = reelTracker.onSnapshot(
+        val increment = trackerFor(platform).onSnapshot(
             platformKey = platform.key,
             snapshot = snapshot,
             scrollPagerIndex = scrollIdxSnap,
@@ -595,12 +616,17 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         inspectDirty.set(false)
     }
 
+    private fun trackerFor(platform: TrackedPlatform): ReelViewTracker =
+        if (platform == TrackedPlatform.YOUTUBE) youtubeTracker else reelTracker
+
     private fun scheduleDwellCommit() {
         dwellRunnable?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = if (activeTrackedPlatform == TrackedPlatform.YOUTUBE) 115L else 140L
         val r = Runnable {
             dwellRunnable = null
             if (systemShadeOpen) return@Runnable
-            val committedPlatformKey = reelTracker.onDwellTick(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val committedPlatformKey = reelTracker.onDwellTick(now) ?: youtubeTracker.onDwellTick(now)
             if (committedPlatformKey != null) {
                 TrackedPlatform.fromKey(committedPlatformKey)?.let { p ->
                     recordNewReels(p, 1)
@@ -608,7 +634,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             }
         }
         dwellRunnable = r
-        mainHandler.postDelayed(r, 140L)
+        mainHandler.postDelayed(r, delayMs)
     }
 
     private fun cancelDwellTimer() {

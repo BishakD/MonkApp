@@ -116,4 +116,83 @@ class ReelDetectorTest {
         assertTrue(ReelDetector.isInstagramReelsViewerId("com.instagram.android:id/clips_viewer_video_layout"))
         assertTrue(ReelDetector.isInstagramReelsViewerId("com.instagram.android:id/clips_viewer_media_info"))
     }
+
+    @Test
+    fun youtubeShortsDecisionCatchesFirstShortAndRejectsHomeAndWatchPage() {
+        // Shorts tab selected -> counts immediately (even on Short #1 without container IDs!)
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = true,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = false,
+                rightRailActionCount = 0,
+                foundFullScreenPager = false,
+                classHintMatch = false
+            )
+        )
+        // Right vertical action rail + full-screen pager (Litho stripped IDs)
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = false,
+                rightRailActionCount = 4,
+                foundFullScreenPager = true,
+                classHintMatch = false
+            )
+        )
+        // Home feed with inline Shorts shelf -> rejected!
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = true,
+                hasShortsChromeId = false,
+                rightRailActionCount = 2,
+                foundFullScreenPager = true,
+                classHintMatch = false
+            )
+        )
+        // Standard 16:9 watch page -> rejected even if chrome words appear!
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = true,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = true,
+                rightRailActionCount = 4,
+                foundFullScreenPager = true,
+                classHintMatch = false
+            )
+        )
+    }
+
+    @Test
+    fun youtubeStableTokensStripBoilerplateButKeepCreatorAndTitle() {
+        val tokens = ReelDetector.extractYouTubeStableTokens(
+            listOf(
+                "Like this video along with 123,456 other people",
+                "1.5M views",
+                "Remix this Short",
+                "Subscribe to @MKBHD",
+                "Go to channel MKBHD",
+                "Crazy folding phone test"
+            )
+        )
+        assertFalse("like" in tokens)
+        assertFalse("people" in tokens)
+        assertFalse("remix" in tokens)
+        assertFalse("subscribe" in tokens)
+        assertTrue("@mkbhd" in tokens)
+        assertTrue("mkbhd" in tokens)
+        assertTrue("crazy" in tokens)
+        assertTrue("folding" in tokens)
+        assertTrue("phone" in tokens)
+    }
 }

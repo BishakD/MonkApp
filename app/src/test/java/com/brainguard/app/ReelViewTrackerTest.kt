@@ -181,4 +181,44 @@ class ReelViewTrackerTest {
         assertTrue("leave" in tokens)
         assertTrue("house" in tokens)
     }
+
+    @Test
+    fun youtubeTrackerCountsFirstFourShortsEvenWithHeavySharedChrome() {
+        val ytTracker = ReelViewTracker(
+            dwellMillis = 100L,
+            flushExposedMillis = 45L,
+            historySize = 60,
+            sameReelOverlapThreshold = 0.72,
+            distinctIndexOverlapThreshold = 0.95,
+            distinctTrustedIndexOverlapThreshold = 0.96,
+            allowShortTitleDistinctIndex = true
+        )
+        // Simulate 4 Shorts sharing 5 boilerplate words + 1 unique title/creator token each (83% overlap!)
+        val s1 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "short_one", index = 0)
+        val s2 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "short_two", index = 1)
+        val s3 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "short_three", index = 2)
+        val s4 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "short_four", index = 3)
+
+        var total = 0
+        total += ytTracker.onSnapshot("youtube", s1, 0, 0L)
+        if (ytTracker.onDwellTick(110L) != null) total++
+        assertEquals(1, total)
+
+        total += ytTracker.onSnapshot("youtube", s2, 1, 500L)
+        if (ytTracker.onDwellTick(610L) != null) total++
+        assertEquals(2, total)
+
+        total += ytTracker.onSnapshot("youtube", s3, 2, 1000L)
+        if (ytTracker.onDwellTick(1110L) != null) total++
+        assertEquals(3, total)
+
+        total += ytTracker.onSnapshot("youtube", s4, 3, 1500L)
+        if (ytTracker.onDwellTick(1610L) != null) total++
+        assertEquals(4, total)
+
+        // Going back to Short #2 still adds 0!
+        total += ytTracker.onSnapshot("youtube", s2, 1, 2200L)
+        if (ytTracker.onDwellTick(2400L) != null) total++
+        assertEquals(4, total)
+    }
 }

@@ -20,7 +20,10 @@ class ReelViewTracker(
     private val dwellMillis: Long = 120L,
     private val flushExposedMillis: Long = 60L,
     private val historySize: Int = 60,
-    private val sameReelOverlapThreshold: Double = 0.60
+    private val sameReelOverlapThreshold: Double = 0.60,
+    private val distinctIndexOverlapThreshold: Double = 0.80,
+    private val distinctTrustedIndexOverlapThreshold: Double = 0.85,
+    private val allowShortTitleDistinctIndex: Boolean = false
 ) {
     private data class SeenEntry(
         val platformKey: String,
@@ -169,8 +172,9 @@ class ReelViewTracker(
         if (a.tokens.isNotEmpty() && b.tokens.isNotEmpty()) {
             val overlap = overlapCoefficient(a.tokens, b.tokens)
             return when {
-                indexDiffers && bothTrustedPager -> overlap >= 0.85
-                indexDiffers -> overlap >= 0.80
+                indexDiffers && bothTrustedPager -> overlap >= distinctTrustedIndexOverlapThreshold
+                indexDiffers && allowShortTitleDistinctIndex -> overlap >= distinctIndexOverlapThreshold
+                indexDiffers -> overlap >= distinctIndexOverlapThreshold
                 else -> overlap >= sameReelOverlapThreshold
             }
         }
