@@ -69,6 +69,8 @@ class OverlayController(
     private var latestSize: CounterSize = CounterSize.MEDIUM
     private var latestSavedX: Int = 0
     private var latestSavedY: Int = 220
+    private var sessionPillX: Int? = null
+    private var sessionPillY: Int? = null
 
     // Pill state
     private var pillView: LinearLayout? = null
@@ -284,9 +286,10 @@ class OverlayController(
                 val minY = dp(56f)
                 val maxY = (sh - estHeight - dp(96f)).coerceAtLeast(minY)
 
-                val startX = if (savedX <= 0) ((sw - estWidth) / 2).coerceIn(minX, maxX)
-                else savedX.coerceIn(minX, maxX)
-                val startY = savedY.coerceIn(minY, maxY)
+                val defaultX = ((sw - estWidth) / 2).coerceIn(minX, maxX)
+                val defaultY = dp(86f).coerceIn(minY, maxY)
+                val startX = sessionPillX?.coerceIn(minX, maxX) ?: defaultX
+                val startY = sessionPillY?.coerceIn(minY, maxY) ?: defaultY
 
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -421,6 +424,8 @@ class OverlayController(
                                     removePillInternal()
                                     showHideDurationDialog(
                                         onChosen = { untilMillis ->
+                                            sessionPillX = null
+                                            sessionPillY = null
                                             hideChoiceDialogInternal()
                                             onPillHideRequested(untilMillis)
                                         },
@@ -444,19 +449,20 @@ class OverlayController(
                                     )
                                 }
                                 else -> {
-                                    // Velocity-assisted native snap to nearest screen edge
-                                    val projectedX = params.x + vw / 2f + vx * 0.14f
-                                    val snapX = if (projectedX < curW / 2f) {
-                                        dp(10f)
-                                    } else {
-                                        (curW - vw - dp(10f)).coerceAtLeast(dp(10f))
-                                    }
-                                    val finalY = (params.y + vy * 0.08f).toInt()
-                                        .coerceIn(dp(50f), (curH - vh - dp(84f)).coerceAtLeast(dp(50f)))
-                                    animatePillTo(snapX, finalY) {
-                                        latestSavedX = snapX
-                                        latestSavedY = finalY
-                                        onPillMoved(snapX, finalY)
+                                    // Free placement — keep the pill exactly where the user dropped it
+                                    // (session-only; resets to top-center when leaving the app / next session).
+                                    val finalX = params.x.coerceIn(
+                                        dp(8f),
+                                        (curW - vw - dp(8f)).coerceAtLeast(dp(8f))
+                                    )
+                                    val finalY = params.y.coerceIn(
+                                        dp(50f),
+                                        (curH - vh - dp(84f)).coerceAtLeast(dp(50f))
+                                    )
+                                    sessionPillX = finalX
+                                    sessionPillY = finalY
+                                    if (params.x != finalX || params.y != finalY) {
+                                        animatePillTo(finalX, finalY) {}
                                     }
                                 }
                             }
@@ -494,6 +500,19 @@ class OverlayController(
                     pillCountText = countTv
                     pillNextText = nextTv
                     displayedCount = count
+                    // Pixel-exact horizontal centering when starting a fresh session at default position
+                    if (sessionPillX == null) {
+                        container.post {
+                            if (pillView === container && sessionPillX == null && !isDraggingPill) {
+                                val (curW, _) = screenSize()
+                                val centeredX = ((curW - container.width) / 2).coerceAtLeast(dp(10f))
+                                if (params.x != centeredX) {
+                                    params.x = centeredX
+                                    runCatching { windowManager.updateViewLayout(container, params) }
+                                }
+                            }
+                        }
+                    }
                     // Pre-attach hidden dismiss target after first layout so dragging has ZERO hitch
                     handler.post { ensureDismissTargetAttached() }
                 }
@@ -1305,7 +1324,11 @@ class OverlayController(
     }
 
     fun hidePill() {
-        handler.post { removePillInternal() }
+        handler.post {
+            sessionPillX = null
+            sessionPillY = null
+            removePillInternal()
+        }
     }
 
     private fun removePillInternal() {

@@ -27,8 +27,8 @@ android {
         applicationId = "com.brainguard.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.3.1"
+        versionCode = 18
+        versionName = "2.3.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -39,6 +39,27 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${resolveConfig("SUPABASE_ANON_KEY")}\"")
     }
 
+    val ciKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+    val ciStorePass = System.getenv("SIGNING_STORE_PASSWORD")
+    val ciKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+    val ciKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+    val hasPersistentKeystore = !ciKeystorePath.isNullOrBlank() &&
+        file(ciKeystorePath).exists() &&
+        !ciStorePass.isNullOrBlank() &&
+        !ciKeyAlias.isNullOrBlank() &&
+        !ciKeyPass.isNullOrBlank()
+
+    signingConfigs {
+        if (hasPersistentKeystore) {
+            create("persistent") {
+                storeFile = file(ciKeystorePath!!)
+                storePassword = ciStorePass
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -46,10 +67,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
 
