@@ -1,0 +1,26 @@
+project_id = "monk-app"
+
+[functions.auth-check-username]
+verify_jwt = false
+
+[functions.auth-register]
+verify_jwt = false
+
+[functions.auth-login]
+verify_jwt = false
+
+[functions.auth-reset-password]
+verify_jwt = false
+
+# These verify the caller's Bearer JWT explicitly inside each handler via supabaseAdmin.auth.getUser()
+[functions.auth-delete]
+verify_jwt = false
+
+[functions.friend-invite]
+verify_jwt = false
+
+[functions.friend-action]
+verify_jwt = false
+
+[functions.friend-rotate-code]
+verify_jwt = false

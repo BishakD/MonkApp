@@ -1,0 +1,80 @@
+package com.brainguard.app
+
+import com.brainguard.app.data.BattleOutcome
+import com.brainguard.app.data.FriendCardData
+import com.brainguard.app.data.FriendProfile
+import com.brainguard.app.data.FriendsRules
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class FriendsRulesTest {
+
+    @Test
+    fun usernameValidation_enforcesFormatAndLength() {
+        assertNull(FriendsRules.validateUsername("monk_42"))
+        assertNull(FriendsRules.validateUsername("  ZenBoy  "))
+        assertNotNull(FriendsRules.validateUsername("ab"))
+        assertNotNull(FriendsRules.validateUsername("bad-name!"))
+        assertNotNull(FriendsRules.validateUsername("has spaces"))
+        assertNotNull(FriendsRules.validateUsername("a".repeat(21)))
+    }
+
+    @Test
+    fun passwordValidation_enforcesLengthAndDistinctFromUsername() {
+        assertNull(FriendsRules.validatePassword("CalmFocus!99", "monk_42"))
+        assertNotNull(FriendsRules.validatePassword("short9!", "monk_42"))
+        assertNotNull(FriendsRules.validatePassword("monk_42_pass", "monk_42"))
+        assertNotNull(FriendsRules.validatePassword("supermonk", "supermonk"))
+    }
+
+    @Test
+    fun passwordStrength_scalesCorrectly() {
+        assertEquals(0, FriendsRules.passwordStrength(""))
+        assertEquals(0, FriendsRules.passwordStrength("abc"))
+        assertEquals(1, FriendsRules.passwordStrength("abcdefghij"))
+        assertEquals(2, FriendsRules.passwordStrength("abcdefghi1"))
+        assertEquals(3, FriendsRules.passwordStrength("CalmFocus!2026"))
+    }
+
+    @Test
+    fun friendCode_normalizesAndFormatsWithHyphen() {
+        assertEquals("MNK48Q2X", FriendsRules.normalizeFriendCode(" mnk4-8q2x "))
+        assertEquals("MNK4-8Q2X", FriendsRules.formatFriendCode("mnk48q2x"))
+        assertEquals("AB12", FriendsRules.formatFriendCode("ab-12"))
+    }
+
+    @Test
+    fun recoveryKey_normalizesHyphensAndCase() {
+        assertEquals("MONK-7K2P-9X4Q-3M8V", FriendsRules.normalizeRecoveryKey("monk7k2p9x4q3m8v"))
+        assertEquals("MONK-7K2P-9X4Q-3M8V", FriendsRules.normalizeRecoveryKey("  monk-7k2p-9x4q-3m8v "))
+    }
+
+    @Test
+    fun battleComparison_lowerReelCountWins() {
+        assertEquals(BattleOutcome.WINNING, FriendsRules.compareBattle(myReels = 12, friendReels = 25))
+        assertEquals(BattleOutcome.TRAILING, FriendsRules.compareBattle(myReels = 40, friendReels = 10))
+        assertEquals(BattleOutcome.TIED, FriendsRules.compareBattle(myReels = 15, friendReels = 15))
+    }
+
+    @Test
+    fun sortFriendsForBattle_putsLowestCountFirst() {
+        val cards = listOf(
+            FriendCardData(FriendProfile(id = "1", username = "zoe"), todayCount = 30, emptyList(), BattleOutcome.WINNING),
+            FriendCardData(FriendProfile(id = "2", username = "bob"), todayCount = 5, emptyList(), BattleOutcome.TRAILING),
+            FriendCardData(FriendProfile(id = "3", username = "amy"), todayCount = 5, emptyList(), BattleOutcome.TRAILING)
+        )
+        val sorted = FriendsRules.sortFriendsForBattle(cards)
+        assertEquals(listOf("amy", "bob", "zoe"), sorted.map { it.profile.username })
+    }
+
+    @Test
+    fun relativeSync_formatsHumanReadableIntervals() {
+        assertEquals("Not synced yet", FriendsRules.formatRelativeSync(0L, 10_000L))
+        assertEquals("Synced just now", FriendsRules.formatRelativeSync(10_000L, 35_000L))
+        assertEquals("Synced 5m ago", FriendsRules.formatRelativeSync(10_000L, 310_000L))
+        assertEquals("Synced 2h ago", FriendsRules.formatRelativeSync(10_000L, 7_210_000L))
+        assertEquals("Synced 3d ago", FriendsRules.formatRelativeSync(10_000L, 259_210_000L))
+    }
+}

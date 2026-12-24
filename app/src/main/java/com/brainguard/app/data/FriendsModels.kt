@@ -1,0 +1,172 @@
+package com.brainguard.app.data
+
+import com.google.gson.annotations.SerializedName
+
+sealed class ApiResult<out T> {
+    data class Success<T>(val data: T) : ApiResult<T>()
+    data class Error(val message: String, val code: Int = 0) : ApiResult<Nothing>()
+}
+
+data class FriendProfile(
+    @SerializedName("id") val id: String = "",
+    @SerializedName("username") val username: String = "",
+    @SerializedName("display_name") val displayName: String = "",
+    @SerializedName("friend_code") val friendCode: String = "",
+    @SerializedName("auto_accept_friends") val autoAcceptFriends: Boolean = false,
+    @SerializedName("share_platform_breakdown") val sharePlatformBreakdown: Boolean = false,
+    @SerializedName("monk_mood") val monkMood: String = "HEALTHY",
+    @SerializedName("daily_limit") val dailyLimit: Int = 10,
+    @SerializedName("current_streak") val currentStreak: Int = 0,
+    @SerializedName("today_reels") val todayReels: Int = 0,
+    @SerializedName("today_date") val todayDate: String = "",
+    @SerializedName("updated_at") val updatedAt: String = ""
+) {
+    fun brainMood(): BrainMood = runCatching { BrainMood.valueOf(monkMood) }.getOrDefault(BrainMood.HEALTHY)
+}
+
+data class FriendshipRow(
+    @SerializedName("user_a") val userA: String = "",
+    @SerializedName("user_b") val userB: String = "",
+    @SerializedName("requester_id") val requesterId: String = "",
+    @SerializedName("status") val status: String = "pending",
+    @SerializedName("blocked_by") val blockedBy: String? = null
+)
+
+data class FriendDailyStat(
+    @SerializedName("user_id") val userId: String = "",
+    @SerializedName("stat_date") val statDate: String = "",
+    @SerializedName("total_reels") val totalReels: Int = 0,
+    @SerializedName("daily_limit") val dailyLimit: Int = 10,
+    @SerializedName("ig_reels") val igReels: Int? = null,
+    @SerializedName("yt_reels") val ytReels: Int? = null,
+    @SerializedName("fb_reels") val fbReels: Int? = null,
+    @SerializedName("snap_reels") val snapReels: Int? = null,
+    @SerializedName("tiktok_reels") val tiktokReels: Int? = null,
+    @SerializedName("synced_at") val syncedAt: String = ""
+)
+
+enum class BattleOutcome {
+    WINNING,
+    TIED,
+    TRAILING
+}
+
+data class FriendCardData(
+    val profile: FriendProfile,
+    val todayCount: Int,
+    val weekHistory: List<FriendDailyStat>,
+    val outcomeVsMe: BattleOutcome
+)
+
+data class PendingRequestData(
+    val profile: FriendProfile,
+    val incoming: Boolean
+)
+
+data class FriendsDashboard(
+    val myProfile: FriendProfile,
+    val acceptedFriends: List<FriendCardData>,
+    val incomingRequests: List<PendingRequestData>,
+    val outgoingRequests: List<PendingRequestData>,
+    val fetchedAtMillis: Long = System.currentTimeMillis()
+)
+
+data class AuthSession(
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAtSec: Long,
+    val userId: String,
+    val profile: FriendProfile
+)
+
+data class AuthRegisterResult(
+    val session: AuthSession,
+    val recoveryKey: String
+)
+
+data class PasswordResetResult(
+    val message: String,
+    val newRecoveryKey: String
+)
+
+data class InviteResult(
+    val status: String,
+    val username: String,
+    val message: String
+)
+
+object FriendsRules {
+    private val USERNAME_REGEX = Regex("^[a-z0-9_]{3,20}$")
+    private val NON_ALNUM_REGEX = Regex("[^A-Z0-9]")
+
+    fun normalizeUsername(raw: String): String = raw.trim().lowercase()
+
+    fun validateUsername(raw: String): String? {
+        val u = normalizeUsername(raw)
+        return when {
+            u.isEmpty() -> "Enter a username"
+            u.length < 3 -> "At least 3 characters"
+            u.length > 20 -> "Maximum 20 characters"
+            !USERNAME_REGEX.matches(u) -> "Only lowercase letters, numbers, and _"
+            else -> null
+        }
+    }
+
+    fun validatePassword(password: String, usernameRaw: String): String? {
+        val u = normalizeUsername(usernameRaw)
+        return when {
+            password.length < 10 -> "Use at least 10 characters"
+            u.isNotEmpty() && password.lowercase() == u -> "Password cannot match your username"
+            u.length >= 4 && password.lowercase().contains(u) -> "Avoid putting your username in your password"
+            else -> null
+        }
+    }
+
+    /** Returns 0 (weak) to 3 (strong) for visual strength feedback. */
+    fun passwordStrength(password: String): Int {
+        if (password.isEmpty()) return 0
+        var score = 0
+        if (password.length >= 10) score++
+        if (password.any { it.isDigit() } && password.any { it.isLetter() }) score++
+        if (password.length >= 14 || password.any { !it.isLetterOrDigit() }) score++
+        return score.coerceIn(0, 3)
+    }
+
+    fun normalizeFriendCode(raw: String): String =
+        raw.trim().uppercase().replace(NON_ALNUM_REGEX, "").take(8)
+
+    fun formatFriendCode(raw: String): String {
+        val clean = normalizeFriendCode(raw)
+        return if (clean.length == 8) "${clean.substring(0, 4)}-${clean.substring(4, 8)}" else clean
+    }
+
+    fun normalizeRecoveryKey(raw: String): String {
+        val clean = raw.trim().uppercase().replace(NON_ALNUM_REGEX, "")
+        return if (clean.startsWith("MONK") && clean.length == 16) {
+            "MONK-${clean.substring(4, 8)}-${clean.substring(8, 12)}-${clean.substring(12, 16)}"
+        } else {
+            raw.trim().uppercase()
+        }
+    }
+
+    /** In Monk App (like BrainPal Scroll Battles), lower reel count wins! */
+    fun compareBattle(myReels: Int, friendReels: Int): BattleOutcome = when {
+        myReels < friendReels -> BattleOutcome.WINNING
+        myReels > friendReels -> BattleOutcome.TRAILING
+        else -> BattleOutcome.TIED
+    }
+
+    fun formatRelativeSync(epochMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        if (epochMillis <= 0L) return "Not synced yet"
+        val diffSec = ((nowMillis - epochMillis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "Synced just now"
+            diffSec < 3600L -> "Synced ${diffSec / 60L}m ago"
+            diffSec < 86400L -> "Synced ${diffSec / 3600L}h ago"
+            else -> "Synced ${diffSec / 86400L}d ago"
+        }
+    }
+
+    fun sortFriendsForBattle(cards: List<FriendCardData>): List<FriendCardData> =
+        cards.sortedWith(compareBy<FriendCardData> { it.todayCount }.thenBy { it.profile.username })
+}

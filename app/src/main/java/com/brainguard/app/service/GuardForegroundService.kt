@@ -14,7 +14,7 @@ import com.brainguard.app.R
 class GuardForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val message = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Tracking & focus rules active offline"
+        val message = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Tracking & focus rules active"
         startForeground(NOTIF_ID, buildNotification(message))
         return START_STICKY
     }

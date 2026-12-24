@@ -32,6 +32,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
@@ -57,7 +60,7 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --title "Monk App ${TAG}" \
               --latest \
-              --notes "Release **Monk App ${TAG}** — a 100% offline native Android app (zero \`INTERNET\` permission, zero ads, zero subscriptions) to track Reels & Shorts (excluding Instagram Stories), protect your streak, and block distracting apps with timed Monk Mode.
+              --notes "Release **Monk App ${TAG}** — a local-first native Android app (zero ads, zero subscriptions) to track Reels & Shorts (excluding Instagram Stories), protect your streak, block distracting apps with timed Monk Mode, and optionally compare daily counts with **Friends** using username + password accounts and friend codes.
 
           ### Download
           Grab **\`${APK_NAME}\`** below (Android 8.0+ / API 26–35) and tap to install.

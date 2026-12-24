@@ -98,7 +98,7 @@ fun OnboardingScreen(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Count every reel, block Reels & full apps, and keep your streak — 100% offline with zero subscriptions.",
+                text = "Count every reel, block Reels & full apps, and keep your streak — free with zero ads. Sign in only if you want Friends.",
                 color = scheme.onSurfaceVariant,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,

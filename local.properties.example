@@ -1,0 +1,4 @@
+# Copy these keys into your untracked local.properties (and GitHub Actions Secrets)
+# Use ONLY the Supabase Project URL and publishable/anon key — NEVER the service_role key!
+SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY

@@ -516,7 +516,7 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.Center
         ) {
             Text(
-                text = "Monk App v${BuildConfig.VERSION_NAME} · 100% offline · No INTERNET permission",
+                text = "Monk App v${BuildConfig.VERSION_NAME} · Local tracking · Optional Friends sync",
                 color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                 fontSize = 11.sp
             )

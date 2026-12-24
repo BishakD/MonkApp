@@ -42,9 +42,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -909,7 +911,8 @@ enum class MainTab(
 ) {
     TODAY("Today", Icons.Rounded.Home, Icons.Outlined.Home),
     PROGRESS("Progress", Icons.Rounded.BarChart, Icons.Outlined.BarChart),
-    BLOCKS("Blocks", Icons.Rounded.Lock, Icons.Outlined.Lock)
+    BLOCKS("Blocks", Icons.Rounded.Lock, Icons.Outlined.Lock),
+    FRIENDS("Friends", Icons.Rounded.Group, Icons.Outlined.Group)
 }
 
 /**
@@ -933,7 +936,7 @@ fun BrainBottomNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier

@@ -3,11 +3,14 @@ package com.brainguard.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import com.brainguard.app.data.AuthSecureStore
 import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BrainGuardDatabase
+import com.brainguard.app.data.FriendsSyncWorker
 import com.brainguard.app.data.PreferencesStore
 import com.brainguard.app.data.RuleScope
 import com.brainguard.app.data.RuleType
+import com.brainguard.app.data.SupabaseFriendsClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +22,10 @@ class BrainGuardApp : Application() {
     val dao get() = database.dao()
     lateinit var prefs: PreferencesStore
         private set
+    lateinit var authStore: AuthSecureStore
+        private set
+    lateinit var friendsClient: SupabaseFriendsClient
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -26,8 +33,13 @@ class BrainGuardApp : Application() {
         super.onCreate()
         database = BrainGuardDatabase.getInstance(this)
         prefs = PreferencesStore(this)
+        authStore = AuthSecureStore(this)
+        friendsClient = SupabaseFriendsClient(authStore)
         createNotificationChannel()
         seedDefaultRulesIfEmpty()
+        if (authStore.getSession() != null && friendsClient.isConfigured) {
+            FriendsSyncWorker.schedulePeriodic(this)
+        }
     }
 
     private fun createNotificationChannel() {

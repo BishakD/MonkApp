@@ -188,7 +188,7 @@ fun BlocksScreen(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "100% Free & Offline",
+                    text = "Free · No Ads",
                     color = BrainColors.HealthyGreen,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold

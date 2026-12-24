@@ -1,0 +1,458 @@
+package com.brainguard.app.data
+
+import com.brainguard.app.BuildConfig
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.time.LocalDate
+import java.util.concurrent.TimeUnit
+
+/**
+ * Lightweight OkHttp + Gson client for Monk App's Supabase Free Tier backend.
+ * Uses ONLY SUPABASE_URL and the publishable/anon key (never service_role).
+ * Gracefully degrades when backend keys are not configured yet.
+ */
+class SupabaseFriendsClient(
+    private val authStore: AuthSecureStore,
+    private val baseUrl: String = BuildConfig.SUPABASE_URL.trim().trimEnd('/'),
+    private val anonKey: String = BuildConfig.SUPABASE_ANON_KEY.trim()
+) {
+    private val gson = Gson()
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    val isConfigured: Boolean
+        get() = baseUrl.startsWith("https://") && anonKey.isNotBlank()
+
+    suspend fun checkUsername(username: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val payload = JsonObject().apply { addProperty("username", username) }
+        when (val res = callEdgeFunction("auth-check-username", payload, authenticated = false)) {
+            is ApiResult.Success -> ApiResult.Success(res.data.get("available")?.asBoolean == true)
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun register(
+        username: String,
+        displayName: String,
+        password: String
+    ): ApiResult<AuthRegisterResult> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val payload = JsonObject().apply {
+            addProperty("username", FriendsRules.normalizeUsername(username))
+            addProperty("display_name", displayName.trim().ifBlank { username.trim() })
+            addProperty("password", password)
+        }
+        when (val res = callEdgeFunction("auth-register", payload, authenticated = false)) {
+            is ApiResult.Success -> {
+                val session = parseAuthSession(res.data)
+                    ?: return@withContext ApiResult.Error("Account created — please sign in manually.")
+                val recoveryKey = res.data.get("recovery_key")?.asString.orEmpty()
+                authStore.saveSession(session)
+                ApiResult.Success(AuthRegisterResult(session, recoveryKey))
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun login(username: String, password: String): ApiResult<AuthSession> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val payload = JsonObject().apply {
+            addProperty("username", FriendsRules.normalizeUsername(username))
+            addProperty("password", password)
+        }
+        when (val res = callEdgeFunction("auth-login", payload, authenticated = false)) {
+            is ApiResult.Success -> {
+                val session = parseAuthSession(res.data)
+                    ?: return@withContext ApiResult.Error("Unexpected sign-in response.")
+                authStore.saveSession(session)
+                ApiResult.Success(session)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun resetPassword(
+        username: String,
+        recoveryKey: String,
+        newPassword: String
+    ): ApiResult<PasswordResetResult> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val payload = JsonObject().apply {
+            addProperty("username", FriendsRules.normalizeUsername(username))
+            addProperty("recovery_key", FriendsRules.normalizeRecoveryKey(recoveryKey))
+            addProperty("new_password", newPassword)
+        }
+        when (val res = callEdgeFunction("auth-reset-password", payload, authenticated = false)) {
+            is ApiResult.Success -> {
+                val msg = res.data.get("message")?.asString ?: "Password updated!"
+                val nextKey = res.data.get("recovery_key")?.asString.orEmpty()
+                ApiResult.Success(PasswordResetResult(msg, nextKey))
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun deleteAccount(): ApiResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        when (val res = callEdgeFunction("auth-delete", JsonObject(), authenticated = true)) {
+            is ApiResult.Success -> {
+                authStore.clearSession()
+                ApiResult.Success(Unit)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun inviteByCode(code: String): ApiResult<InviteResult> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val normalized = FriendsRules.normalizeFriendCode(code)
+        if (normalized.length != 8) {
+            return@withContext ApiResult.Error("Enter an 8-character friend code.")
+        }
+        val payload = JsonObject().apply { addProperty("friend_code", normalized) }
+        when (val res = callEdgeFunction("friend-invite", payload, authenticated = true)) {
+            is ApiResult.Success -> ApiResult.Success(
+                InviteResult(
+                    status = res.data.get("status")?.asString ?: "pending",
+                    username = res.data.get("username")?.asString.orEmpty(),
+                    message = res.data.get("message")?.asString ?: "Request sent"
+                )
+            )
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun friendAction(targetUserId: String, action: String): ApiResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val payload = JsonObject().apply {
+            addProperty("target_user_id", targetUserId)
+            addProperty("action", action)
+        }
+        when (val res = callEdgeFunction("friend-action", payload, authenticated = true)) {
+            is ApiResult.Success -> ApiResult.Success(Unit)
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun rotateFriendCode(): ApiResult<String> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        when (val res = callEdgeFunction("friend-rotate-code", JsonObject(), authenticated = true)) {
+            is ApiResult.Success -> {
+                val nextCode = res.data.get("friend_code")?.asString.orEmpty()
+                val cur = authStore.getSession()
+                if (cur != null && nextCode.isNotBlank()) {
+                    authStore.updateProfile(cur.profile.copy(friendCode = nextCode))
+                }
+                ApiResult.Success(nextCode)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    suspend fun updatePrivacySettings(
+        displayName: String? = null,
+        autoAcceptFriends: Boolean? = null,
+        sharePlatformBreakdown: Boolean? = null
+    ): ApiResult<FriendProfile> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
+        val body = JsonObject().apply {
+            displayName?.let { addProperty("display_name", it.trim().take(28)) }
+            autoAcceptFriends?.let { addProperty("auto_accept_friends", it) }
+            sharePlatformBreakdown?.let { addProperty("share_platform_breakdown", it) }
+        }
+        val url = "$baseUrl/rest/v1/profiles?id=eq.${session.userId}"
+        val req = Request.Builder()
+            .url(url)
+            .patch(body.toString().toRequestBody(jsonMedia))
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer ${session.accessToken}")
+            .header("Prefer", "return=representation")
+            .build()
+
+        when (val raw = executeJson(req)) {
+            is ApiResult.Success -> {
+                val arr = runCatching { gson.fromJson(raw.data, JsonArray::class.java) }.getOrNull()
+                val obj = arr?.firstOrNull()?.asJsonObject
+                val updated = obj?.let { gson.fromJson(it, FriendProfile::class.java) }
+                if (updated != null) {
+                    authStore.updateProfile(updated)
+                    ApiResult.Success(updated)
+                } else {
+                    ApiResult.Error("Could not update profile.")
+                }
+            }
+            is ApiResult.Error -> raw
+        }
+    }
+
+    suspend fun pushDerivedStats(
+        todayReels: Int,
+        dailyLimit: Int,
+        currentStreak: Int,
+        mood: BrainMood,
+        todayIsoDate: String,
+        rows: List<FriendDailyStat>
+    ): ApiResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
+
+        val profilePatch = JsonObject().apply {
+            addProperty("monk_mood", mood.name)
+            addProperty("daily_limit", dailyLimit.coerceIn(1, 5000))
+            addProperty("current_streak", currentStreak.coerceAtLeast(0))
+            addProperty("today_reels", todayReels.coerceAtLeast(0))
+            addProperty("today_date", todayIsoDate)
+        }
+        val patchReq = Request.Builder()
+            .url("$baseUrl/rest/v1/profiles?id=eq.${session.userId}")
+            .patch(profilePatch.toString().toRequestBody(jsonMedia))
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer ${session.accessToken}")
+            .header("Prefer", "return=representation")
+            .build()
+
+        when (val pRes = executeJson(patchReq)) {
+            is ApiResult.Success -> {
+                val arr = runCatching { gson.fromJson(pRes.data, JsonArray::class.java) }.getOrNull()
+                val updated = arr?.firstOrNull()?.let { gson.fromJson(it, FriendProfile::class.java) }
+                if (updated != null) authStore.updateProfile(updated)
+            }
+            is ApiResult.Error -> return@withContext pRes
+        }
+
+        if (rows.isNotEmpty()) {
+            val payload = gson.toJson(rows)
+            val upsertReq = Request.Builder()
+                .url("$baseUrl/rest/v1/daily_stats_sync?on_conflict=user_id,stat_date")
+                .post(payload.toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                .build()
+            when (val sRes = executeJson(upsertReq)) {
+                is ApiResult.Success -> {}
+                is ApiResult.Error -> return@withContext sRes
+            }
+        }
+
+        authStore.saveLastSyncedAt(System.currentTimeMillis())
+        ApiResult.Success(Unit)
+    }
+
+    suspend fun fetchDashboard(myTodayReels: Int): ApiResult<FriendsDashboard> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext notConfigured()
+        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
+        val today = LocalDate.now()
+        val fromDate = today.minusDays(6).toString()
+
+        // 1. Fetch visible profiles (RLS guarantees only self + accepted/pending friends)
+        val profilesRes = getRest("$baseUrl/rest/v1/profiles?select=*", session.accessToken)
+        if (profilesRes is ApiResult.Error) return@withContext profilesRes
+        val profileType = object : TypeToken<List<FriendProfile>>() {}.type
+        val profiles: List<FriendProfile> = gson.fromJson((profilesRes as ApiResult.Success).data, profileType) ?: emptyList()
+
+        // 2. Fetch friendships involving me
+        val relRes = getRest("$baseUrl/rest/v1/friendships?select=*", session.accessToken)
+        if (relRes is ApiResult.Error) return@withContext relRes
+        val relType = object : TypeToken<List<FriendshipRow>>() {}.type
+        val relations: List<FriendshipRow> = gson.fromJson((relRes as ApiResult.Success).data, relType) ?: emptyList()
+
+        // 3. Fetch last 7 days of derived stats (RLS guarantees only self + accepted friends)
+        val statsRes = getRest(
+            "$baseUrl/rest/v1/daily_stats_sync?select=*&stat_date=gte.$fromDate&order=stat_date.asc",
+            session.accessToken
+        )
+        if (statsRes is ApiResult.Error) return@withContext statsRes
+        val statsType = object : TypeToken<List<FriendDailyStat>>() {}.type
+        val stats: List<FriendDailyStat> = gson.fromJson((statsRes as ApiResult.Success).data, statsType) ?: emptyList()
+
+        val profileMap = profiles.associateBy { it.id }
+        val statsByUser = stats.groupBy { it.userId }
+        val myProfile = profileMap[session.userId] ?: session.profile
+        authStore.updateProfile(myProfile)
+
+        val todayStr = today.toString()
+        val accepted = mutableListOf<FriendCardData>()
+        val incoming = mutableListOf<PendingRequestData>()
+        val outgoing = mutableListOf<PendingRequestData>()
+
+        for (rel in relations) {
+            val otherId = if (rel.userA == session.userId) rel.userB else rel.userA
+            val otherProfile = profileMap[otherId] ?: continue
+            when (rel.status) {
+                "accepted" -> {
+                    val hist = statsByUser[otherId].orEmpty()
+                    val friendToday = hist.firstOrNull { it.statDate == todayStr }?.totalReels
+                        ?: if (otherProfile.todayDate == todayStr) otherProfile.todayReels else 0
+                    accepted.add(
+                        FriendCardData(
+                            profile = otherProfile,
+                            todayCount = friendToday,
+                            weekHistory = hist,
+                            outcomeVsMe = FriendsRules.compareBattle(myTodayReels, friendToday)
+                        )
+                    )
+                }
+                "pending" -> {
+                    val isIncoming = rel.requesterId != session.userId
+                    val item = PendingRequestData(profile = otherProfile, incoming = isIncoming)
+                    if (isIncoming) incoming.add(item) else outgoing.add(item)
+                }
+            }
+        }
+
+        val dashboard = FriendsDashboard(
+            myProfile = myProfile,
+            acceptedFriends = FriendsRules.sortFriendsForBattle(accepted),
+            incomingRequests = incoming.sortedBy { it.profile.username },
+            outgoingRequests = outgoing.sortedBy { it.profile.username },
+            fetchedAtMillis = System.currentTimeMillis()
+        )
+        authStore.saveDashboardCache(dashboard)
+        authStore.saveLastSyncedAt(dashboard.fetchedAtMillis)
+        ApiResult.Success(dashboard)
+    }
+
+    private suspend fun validSession(): AuthSession? {
+        val current = authStore.getSession() ?: return null
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (current.expiresAtSec <= 0L || current.expiresAtSec - 60L > nowSec) {
+            return current
+        }
+        return refreshToken(current)
+    }
+
+    private fun refreshToken(current: AuthSession): AuthSession? {
+        val body = JsonObject().apply { addProperty("refresh_token", current.refreshToken) }
+        val req = Request.Builder()
+            .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
+            .post(body.toString().toRequestBody(jsonMedia))
+            .header("apikey", anonKey)
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code == 400 || resp.code == 401) authStore.clearSession()
+                    return null
+                }
+                val obj = gson.fromJson(resp.body?.string().orEmpty(), JsonObject::class.java)
+                val next = current.copy(
+                    accessToken = obj.get("access_token")?.asString ?: return null,
+                    refreshToken = obj.get("refresh_token")?.asString ?: current.refreshToken,
+                    expiresAtSec = obj.get("expires_at")?.asLong ?: (System.currentTimeMillis() / 1000L + 3600L)
+                )
+                authStore.saveSession(next)
+                next
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun callEdgeFunction(
+        name: String,
+        payload: JsonObject,
+        authenticated: Boolean,
+        retried: Boolean = false
+    ): ApiResult<JsonObject> {
+        val token = if (authenticated) {
+            validSession()?.accessToken ?: return ApiResult.Error("Please sign in first.", 401)
+        } else {
+            anonKey
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/functions/v1/$name")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer $token")
+            .build()
+
+        return when (val res = executeJson(req)) {
+            is ApiResult.Success -> {
+                val obj = runCatching { gson.fromJson(res.data, JsonObject::class.java) }.getOrNull()
+                    ?: JsonObject()
+                ApiResult.Success(obj)
+            }
+            is ApiResult.Error -> {
+                if (authenticated && !retried && res.code == 401) {
+                    val refreshed = authStore.getSession()?.let { refreshToken(it) }
+                    if (refreshed != null) {
+                        return callEdgeFunction(name, payload, authenticated = true, retried = true)
+                    }
+                }
+                res
+            }
+        }
+    }
+
+    private fun getRest(url: String, accessToken: String): ApiResult<String> {
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        return executeJson(req)
+    }
+
+    private fun executeJson(req: Request): ApiResult<String> = try {
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.isSuccessful) {
+                ApiResult.Success(raw.ifBlank { "{}" })
+            } else {
+                val msg = extractErrorMessage(raw, resp.code)
+                ApiResult.Error(msg, resp.code)
+            }
+        }
+    } catch (_: IOException) {
+        ApiResult.Error("No internet connection or server paused. Your local tracking still works!", 0)
+    } catch (e: Exception) {
+        ApiResult.Error(e.message ?: "Unexpected network error.", 0)
+    }
+
+    private fun extractErrorMessage(raw: String, code: Int): String {
+        val parsed = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull()
+        val msg = parsed?.get("error")?.asString
+            ?: parsed?.get("message")?.asString
+            ?: parsed?.get("msg")?.asString
+        if (!msg.isNullOrBlank()) return msg
+        return when (code) {
+            401 -> "Session expired. Please sign in again."
+            402 -> "Free-tier quota temporarily reached."
+            404 -> "Service endpoint not found. Check Supabase setup."
+            429 -> "Too many requests. Please wait a minute."
+            in 500..599 -> "Server unavailable (check if Supabase project is paused)."
+            else -> "Request failed (HTTP $code)."
+        }
+    }
+
+    private fun parseAuthSession(obj: JsonObject): AuthSession? {
+        val access = obj.get("access_token")?.asString ?: return null
+        val refresh = obj.get("refresh_token")?.asString ?: return null
+        val userId = obj.get("user_id")?.asString ?: return null
+        val profileObj = obj.getAsJsonObject("profile") ?: return null
+        val profile = gson.fromJson(profileObj, FriendProfile::class.java)
+        val expiresAt = obj.get("expires_at")?.asLong ?: (System.currentTimeMillis() / 1000L + 3600L)
+        return AuthSession(access, refresh, expiresAt, userId, profile)
+    }
+
+    private fun notConfigured() = ApiResult.Error(
+        "Supabase backend keys are not added to this build yet. See supabase/README.md to connect your free project.",
+        0
+    )
+}

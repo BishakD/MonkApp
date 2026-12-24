@@ -48,6 +48,7 @@ import com.brainguard.app.ui.components.MainTab
 import com.brainguard.app.ui.screens.AppPickerSheet
 import com.brainguard.app.ui.screens.BlocksScreen
 import com.brainguard.app.ui.screens.DailyLimitSheet
+import com.brainguard.app.ui.screens.FriendsScreen
 import com.brainguard.app.ui.screens.OnboardingScreen
 import com.brainguard.app.ui.screens.ProgressScreen
 import com.brainguard.app.ui.screens.RuleEditorSheet
@@ -445,6 +446,14 @@ private fun BrainGuardRoot(app: BrainGuardApp) {
                                     scope.launch { app.prefs.startStrictLock(until, blockReels) }
                                     GuardForegroundService.start(context, "Monk Mode locked for ${mins}m")
                                 }
+                            )
+
+                            MainTab.FRIENDS -> FriendsScreen(
+                                app = app,
+                                todayReels = todayReels,
+                                dailyLimit = settings.dailyLimit,
+                                currentStreak = streakSnapshot.currentStreak,
+                                allDays = allDays
                             )
                         }
                     }

@@ -4,7 +4,7 @@
     <string name="widget_name">Monk Counter</string>
     <string name="widget_description">Live daily reel count with your monk companion</string>
     <string name="accessibility_service_label">Monk App Reel &amp; App Blocker</string>
-    <string name="accessibility_service_description">Counts Reels/Shorts inside selected apps and blocks distracting short-form feeds or full apps you choose — 100% offline on your device.</string>
+    <string name="accessibility_service_description">Counts Reels/Shorts inside selected apps and blocks distracting short-form feeds or full apps you choose. Screen content never leaves your device; only derived daily reel counts sync if you sign into Friends.</string>
     <string name="notif_channel_name">Active Protection</string>
     <string name="notif_channel_desc">Shows when reel tracking or a focus block is active</string>
 </resources>
