@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -462,7 +464,7 @@ fun SettingsScreen(
                 )
             }
             ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
+                position = SegmentPosition.MIDDLE,
                 onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) },
                 containerColor = scheme.surfaceContainerLow
             ) {
@@ -471,6 +473,50 @@ fun SettingsScreen(
                     title = "Unrestricted battery",
                     value = if (batteryOk) "On" else "Recommended",
                     valueColor = if (batteryOk) BrainColors.HealthyGreen else BrainColors.WarningOrange
+                )
+            }
+            var uninstallLockOn by remember { mutableStateOf(PermissionUtils.isUninstallLockEnabled(context)) }
+            LaunchedEffect(strictModeActive) {
+                uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
+            }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+            ExpressiveSegmentedSurface(
+                position = SegmentPosition.LAST,
+                enabled = !(strictModeActive && uninstallLockOn),
+                onClick = {
+                    if (uninstallLockOn) {
+                        if (!strictModeActive) {
+                            PermissionUtils.disableUninstallLock(context)
+                            uninstallLockOn = false
+                        }
+                    } else {
+                        PermissionUtils.requestUninstallLock(context)
+                    }
+                },
+                containerColor = scheme.surfaceContainerLow
+            ) {
+                SettingsRowContent(
+                    icon = Icons.Rounded.Lock,
+                    title = "Uninstall lock",
+                    value = when {
+                        uninstallLockOn && strictModeActive -> "Locked"
+                        uninstallLockOn -> "On"
+                        else -> "Recommended"
+                    },
+                    valueColor = when {
+                        uninstallLockOn -> BrainColors.HealthyGreen
+                        else -> BrainColors.WarningOrange
+                    },
+                    enabled = !(strictModeActive && uninstallLockOn)
                 )
             }
         }

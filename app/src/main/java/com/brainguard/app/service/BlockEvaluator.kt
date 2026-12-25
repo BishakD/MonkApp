@@ -261,6 +261,8 @@ object BlockEvaluator {
             pkg.contains("safecenter") ||
             pkg.contains("appmanager") ||
             pkg.contains("launcher") ||
+            pkg.contains("home") ||
+            pkg.contains("poco") ||
             pkg.contains("nexuslauncher") ||
             pkg.contains("oneplus") ||
             pkg.contains("coloros") ||
@@ -278,6 +280,10 @@ object BlockEvaluator {
 
         val sensitiveActions = listOf(
             "uninstall",
+            "delete",
+            "deactivate",
+            "device admin",
+            "admin app",
             "force stop",
             "turn off",
             "accessibility",

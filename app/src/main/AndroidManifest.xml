@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -39,7 +37,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Accessibility service: tracks Reels/Shorts & enforces Reels + Full App blocking -->
+        <!-- Accessibility service: tracks Reels/Shorts & enforces Reels + Full App blocking (stays alive natively without FGS Active Apps entry) -->
         <service
             android:name=".service.BrainGuardAccessibilityService"
             android:exported="false"
@@ -52,15 +50,19 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Optional subtle keep-alive foreground service when active lock or tracking is running -->
-        <service
-            android:name=".service.GuardForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Local digital wellbeing timer and distraction blocker notification" />
-        </service>
+        <!-- Optional OS-level uninstall lock to block silent drag-to-uninstall on MIUI/OEM launchers during Monk Mode -->
+        <receiver
+            android:name=".service.MonkDeviceAdminReceiver"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Boot receiver to keep active schedules & strict locks alive after restart -->
         <receiver

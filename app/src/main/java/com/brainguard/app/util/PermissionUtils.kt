@@ -1,6 +1,8 @@
 package com.brainguard.app.util
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,8 +11,39 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import com.brainguard.app.service.BrainGuardAccessibilityService
+import com.brainguard.app.service.MonkDeviceAdminReceiver
 
 object PermissionUtils {
+    fun deviceAdminComponent(context: Context): ComponentName =
+        ComponentName(context, MonkDeviceAdminReceiver::class.java)
+
+    fun isUninstallLockEnabled(context: Context): Boolean {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        return dpm.isAdminActive(deviceAdminComponent(context))
+    }
+
+    fun requestUninstallLock(context: Context) {
+        runCatching {
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, deviceAdminComponent(context))
+                putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Blocks drag-to-uninstall (e.g., MIUI) and accidental removal during Monk Mode. Does not lock or wipe your device."
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun disableUninstallLock(context: Context) {
+        runCatching {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return
+            val comp = deviceAdminComponent(context)
+            if (dpm.isAdminActive(comp)) dpm.removeActiveAdmin(comp)
+        }
+    }
+
     fun isAccessibilityEnabled(context: Context): Boolean {
         val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
         val enabled = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)

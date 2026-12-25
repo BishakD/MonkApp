@@ -42,7 +42,6 @@ import com.brainguard.app.data.BlockedAppEntity
 import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.data.StreakCalculator
-import com.brainguard.app.service.GuardForegroundService
 import com.brainguard.app.ui.components.BrainBottomNavBar
 import com.brainguard.app.ui.components.MainTab
 import com.brainguard.app.ui.screens.AppPickerSheet
@@ -198,7 +197,6 @@ private fun BrainGuardRoot(
                 accessibilityOk = PermissionUtils.isAccessibilityEnabled(context)
                 overlayOk = PermissionUtils.canDrawOverlays(context)
                 batteryOk = PermissionUtils.isIgnoringBatteryOptimizations(context)
-                if (accessibilityOk) GuardForegroundService.start(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -253,7 +251,6 @@ private fun BrainGuardRoot(
                 batteryOk = batteryOk,
                 onDone = {
                     scope.launch { app.prefs.markOnboardingCompleted() }
-                    if (accessibilityOk) GuardForegroundService.start(context)
                 }
             )
             return@BrainGuardTheme
@@ -477,7 +474,6 @@ private fun BrainGuardRoot(
                                 onStartStrictLock = { mins, blockReels ->
                                     val until = System.currentTimeMillis() + mins * 60_000L
                                     scope.launch { app.prefs.startStrictLock(until, blockReels) }
-                                    GuardForegroundService.start(context, "Monk Mode locked for ${mins}m")
                                 }
                             )
 
