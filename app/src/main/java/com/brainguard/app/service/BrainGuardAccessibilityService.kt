@@ -580,12 +580,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         inReelViewerNow = true
+        if (snapshot.isExcludedItem) {
+            pendingScrollIndex = null
+        }
 
         // Always evaluate & count reels even when the pill is hidden!
         val increment = trackerFor(platform).onSnapshot(
             platformKey = platform.key,
             snapshot = snapshot,
-            scrollPagerIndex = scrollIdxSnap,
+            scrollPagerIndex = if (snapshot.isExcludedItem) null else scrollIdxSnap,
             nowMillis = now
         )
         if (increment > 0) {
@@ -602,10 +605,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             overlayController.hidePill()
         }
 
-        if (snapshot.isSettled) {
+        if (snapshot.isSettled && !snapshot.isExcludedItem) {
             scheduleDwellCommit()
         } else {
-            // Mid-swipe: do NOT fire dwell timer until the new reel settles full-screen!
+            // Mid-swipe or excluded item (ad / follow suggestions): do NOT fire dwell timer!
             cancelDwellTimer()
         }
     }

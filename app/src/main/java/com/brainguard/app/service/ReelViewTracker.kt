@@ -62,6 +62,24 @@ class ReelViewTracker(
             return 0
         }
 
+        // Ignore excluded non-reel cards inside the viewer (e.g. Instagram ads / follow suggestions),
+        // while still flushing an already-exposed real reel from a rapid Reel -> Ad swipe.
+        if (snapshot.isExcludedItem) {
+            var flushed = 0
+            val pending = pendingEntry
+            if (pending != null && !pendingAlreadyCounted &&
+                pending.platformKey == platformKey &&
+                (nowMillis - pendingSinceMillis) >= flushExposedMillis
+            ) {
+                if (commit(pending)) {
+                    flushed = 1
+                }
+            }
+            pendingEntry = null
+            pendingAlreadyCounted = false
+            return flushed
+        }
+
         val effectiveIndex = if (snapshot.pagerIndex != null) snapshot.pagerIndex else scrollPagerIndex
         val fromPager = snapshot.pagerIndexFromPager && snapshot.pagerIndex != null
         val hasIdentity = snapshot.tokens.isNotEmpty() || effectiveIndex != null

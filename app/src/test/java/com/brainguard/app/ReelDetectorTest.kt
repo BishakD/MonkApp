@@ -195,4 +195,176 @@ class ReelDetectorTest {
         assertTrue("folding" in tokens)
         assertTrue("phone" in tokens)
     }
+
+    @Test
+    fun instagramAdViewIdsMatchAdsWithoutFalsePositives() {
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/clips_ad_cta_button"))
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/clips_sponsored_label"))
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/sponsored_label"))
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/row_clips_ad_badge"))
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/clips_viewer_ad_container"))
+
+        // Substrings containing "ad_" must never falsely match
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/load_more_button"))
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/thread_header"))
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/download_button"))
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/shadow_overlay"))
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/clips_author_username"))
+    }
+
+    @Test
+    fun instagramSponsoredLabelsAndAdCtasExcludeAdsOnly() {
+        assertTrue(ReelDetector.isInstagramSponsoredLabel("sponsored", "", "com.instagram.android:id/meta"))
+        assertTrue(ReelDetector.isInstagramSponsoredLabel("", "nike, sponsored", "com.instagram.android:id/header"))
+        assertTrue(ReelDetector.isInstagramSponsoredLabel("@brand · sponsored", "", ""))
+        assertTrue(ReelDetector.isInstagramSponsoredLabel("sponsored • view shop", "", ""))
+        assertTrue(ReelDetector.isInstagramSponsoredLabel("why you're seeing this ad", "", ""))
+
+        // Organic captions, disclaimers, and Paid partnership creator reels must still count
+        assertFalse(ReelDetector.isInstagramSponsoredLabel("sponsored", "", "com.instagram.android:id/clips_caption"))
+        assertFalse(ReelDetector.isInstagramSponsoredLabel("not sponsored, honest review", "", ""))
+        assertFalse(ReelDetector.isInstagramSponsoredLabel("this isn't sponsored", "", ""))
+        assertFalse(ReelDetector.isInstagramSponsoredLabel("sponsored by my mom", "", ""))
+        assertFalse(ReelDetector.isInstagramSponsoredLabel("paid partnership with nike", "", ""))
+
+        // Wide/clickable lower-half Ad CTA button
+        assertTrue(
+            ReelDetector.isInstagramAdCtaCue(
+                textLower = "shop now",
+                descLower = "",
+                viewIdLower = "",
+                isButtonLike = true,
+                topPx = 1820,
+                bottomPx = 1940,
+                widthPx = 920,
+                screenHeightPx = 2400,
+                screenWidthPx = 1080
+            )
+        )
+        assertTrue(
+            ReelDetector.isInstagramAdCtaCue(
+                textLower = "",
+                descLower = "learn more, button",
+                viewIdLower = "",
+                isButtonLike = false,
+                topPx = 1800,
+                bottomPx = 1920,
+                widthPx = 880,
+                screenHeightPx = 2400,
+                screenWidthPx = 1080
+            )
+        )
+        // Non-button short caption text or organic actions must not match
+        assertFalse(
+            ReelDetector.isInstagramAdCtaCue(
+                textLower = "shop now",
+                descLower = "",
+                viewIdLower = "com.instagram.android:id/clips_caption",
+                isButtonLike = true,
+                topPx = 1820,
+                bottomPx = 1940,
+                widthPx = 920,
+                screenHeightPx = 2400,
+                screenWidthPx = 1080
+            )
+        )
+        assertFalse(
+            ReelDetector.isInstagramAdCtaCue(
+                textLower = "shop now",
+                descLower = "",
+                viewIdLower = "",
+                isButtonLike = false,
+                topPx = 1820,
+                bottomPx = 1940,
+                widthPx = 200,
+                screenHeightPx = 2400,
+                screenWidthPx = 1080
+            )
+        )
+        assertFalse(
+            ReelDetector.isInstagramAdCtaCue(
+                textLower = "follow",
+                descLower = "",
+                viewIdLower = "",
+                isButtonLike = true,
+                topPx = 1820,
+                bottomPx = 1940,
+                widthPx = 300,
+                screenHeightPx = 2400,
+                screenWidthPx = 1080
+            )
+        )
+    }
+
+    @Test
+    fun instagramFollowSuggestionCardsExcludedWhileRecommendedOrganicReelsCount() {
+        assertTrue(ReelDetector.isInstagramSuggestionViewId("com.instagram.android:id/clips_netego_container"))
+        assertTrue(ReelDetector.isInstagramSuggestionViewId("com.instagram.android:id/suggested_users_card"))
+        assertTrue(ReelDetector.isInstagramSuggestionHeader("people you may know"))
+        assertTrue(ReelDetector.isInstagramSuggestionHeader("discover people"))
+        assertTrue(ReelDetector.isInstagramFollowButtonCue("follow", "", ""))
+        assertTrue(ReelDetector.isInstagramFollowButtonCue("", "follow alice_dev", ""))
+        assertFalse(ReelDetector.isInstagramFollowButtonCue("follow me", "", ""))
+
+        // Sponsored reel with full Like/Comment/Share UFI -> EXCLUDED
+        assertTrue(
+            ReelDetector.shouldExcludeInstagramPage(
+                hasAdViewId = false,
+                hasSponsoredLabel = true,
+                hasAdCta = true,
+                hasSuggestionViewId = false,
+                hasSuggestionStrongHeader = false,
+                hasSuggestedForYouCue = false,
+                hasSeeAllCue = false,
+                hasFollowSuggestionContext = false,
+                distinctFollowButtonCount = 1,
+                hasReelUfiAction = true
+            )
+        )
+        // Multi-account "Suggested for you" card -> EXCLUDED
+        assertTrue(
+            ReelDetector.shouldExcludeInstagramPage(
+                hasAdViewId = false,
+                hasSponsoredLabel = false,
+                hasAdCta = false,
+                hasSuggestionViewId = false,
+                hasSuggestionStrongHeader = false,
+                hasSuggestedForYouCue = true,
+                hasSeeAllCue = false,
+                hasFollowSuggestionContext = true,
+                distinctFollowButtonCount = 3,
+                hasReelUfiAction = false
+            )
+        )
+        // Single-card "Suggested for you" with "See all" -> EXCLUDED
+        assertTrue(
+            ReelDetector.shouldExcludeInstagramPage(
+                hasAdViewId = false,
+                hasSponsoredLabel = false,
+                hasAdCta = false,
+                hasSuggestionViewId = false,
+                hasSuggestionStrongHeader = false,
+                hasSuggestedForYouCue = true,
+                hasSeeAllCue = true,
+                hasFollowSuggestionContext = false,
+                distinctFollowButtonCount = 1,
+                hasReelUfiAction = false
+            )
+        )
+        // Organic recommended Reel ("Suggested for you" + 1 Follow button + UFI) -> COUNTS!
+        assertFalse(
+            ReelDetector.shouldExcludeInstagramPage(
+                hasAdViewId = false,
+                hasSponsoredLabel = false,
+                hasAdCta = false,
+                hasSuggestionViewId = false,
+                hasSuggestionStrongHeader = false,
+                hasSuggestedForYouCue = true,
+                hasSeeAllCue = false,
+                hasFollowSuggestionContext = false,
+                distinctFollowButtonCount = 1,
+                hasReelUfiAction = true
+            )
+        )
+    }
 }

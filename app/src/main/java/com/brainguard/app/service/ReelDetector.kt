@@ -17,7 +17,8 @@ data class ReelSnapshot(
     val confidence: DetectionConfidence = DetectionConfidence.NONE,
     val isSettled: Boolean = true,
     val pagerCoverage: Float = 1f,
-    val pagerIndexFromPager: Boolean = false
+    val pagerIndexFromPager: Boolean = false,
+    val isExcludedItem: Boolean = false
 )
 
 enum class DetectionConfidence {
@@ -101,6 +102,112 @@ object ReelDetector {
         "clips_media_info",
         "clips_music",
         "clips_audio"
+    )
+
+    private const val INSTAGRAM_PAGE_SUBTREE_MAX_NODES = 320
+
+    // Ad / sponsored resource ID patterns inside Instagram Reels (never matches load_, read_, thread_, head_, etc.)
+    private val INSTAGRAM_AD_VIEW_ID_REGEX = Regex(
+        """(^|_)(clips_ad|clips_sponsored|clips_viewer_ad|clips_viewer_sponsored|reels_ad|reel_ad|video_ad|shopping_ad|igtv_ad|sponsored_(label|text|badge|indicator|tag|banner|attribution|header|footer|overlay|pill|chip|info|view|container|disclaimer)|(ad|ads)_(cta|badge|label|tag|pill|chip|disclosure|disclaimer|attribution|transparency|header|footer|overlay|banner|subtitle|media_info|carousel|ufi|sponsored))(_|$)"""
+    )
+
+    private val INSTAGRAM_SUGGESTION_VIEW_IDS = listOf(
+        "suggested_users",
+        "suggested_user_",
+        "clips_netego",
+        "clips_su_",
+        "in_feed_su",
+        "su_card",
+        "follow_chaining",
+        "chaining_upsell",
+        "pymk",
+        "discover_people",
+        "people_you_may_know",
+        "follow_suggestion",
+        "suggested_accounts",
+        "account_recommendation",
+        "netego_card",
+        "netego_header",
+        "netego_container",
+        "netego_unit",
+        "netego_carousel",
+        "netego_reels",
+        "netego_"
+    )
+
+    private val INSTAGRAM_AD_EXACT_LABELS = setOf(
+        "sponsored",
+        "sponsored post",
+        "sponsored reel",
+        "sponsored video",
+        "sponsored ad",
+        "paid ad",
+        "about this ad",
+        "why you're seeing this ad",
+        "why am i seeing this ad",
+        "hide ad",
+        "report ad",
+        "ad info",
+        "advertisement"
+    )
+
+    private val INSTAGRAM_SPONSORED_PREFIX_REGEX = Regex("""^sponsored\s*[·•,\n\-—]\s*.*$""")
+    private val INSTAGRAM_SPONSORED_SUFFIX_REGEX = Regex("""^[^,\n·•]{1,40}\s*[·•,\n]\s*sponsored$""")
+    private val INSTAGRAM_AD_PREFIX_REGEX = Regex("""^ad\s*[·•]\s*.*$""")
+
+    private val INSTAGRAM_AD_CTA_EXACT = setOf(
+        "shop now",
+        "install now",
+        "learn more",
+        "book now",
+        "get quote",
+        "apply now",
+        "order now",
+        "contact us",
+        "play game",
+        "use app",
+        "open app",
+        "visit website",
+        "visit site",
+        "get offer",
+        "buy now",
+        "sign up",
+        "download now",
+        "send whatsapp message",
+        "get directions",
+        "watch more"
+    )
+
+    private val INSTAGRAM_SUGGESTION_STRONG_HEADERS = setOf(
+        "people you may know",
+        "discover people",
+        "suggested accounts",
+        "suggested creators",
+        "accounts to follow",
+        "creators to follow",
+        "follow suggestions",
+        "find people to follow",
+        "who to follow",
+        "find friends on instagram",
+        "connect with people",
+        "connect with friends",
+        "find facebook friends",
+        "connect to facebook",
+        "sync contacts",
+        "connect your contacts",
+        "popular creators",
+        "suggested for you to follow",
+        "more accounts to follow",
+        "people to follow",
+        "you're all caught up",
+        "you are all caught up"
+    )
+
+    private val INSTAGRAM_FOLLOW_USER_REGEX = Regex("""^follow\s+@?[a-z0-9._]{2,30}$""")
+    private val INSTAGRAM_FOLLOW_STOP_TARGETS = setOf(
+        "me", "us", "for", "more", "along", "this", "the", "on", "my", "our",
+        "to", "him", "her", "them", "you", "now", "if", "here", "there", "link",
+        "links", "tip", "tips", "back"
     )
 
     private val YOUTUBE_STRONG_CONTAINER_IDS = listOf(
@@ -269,6 +376,7 @@ object ReelDetector {
         val priorityParts = LinkedHashSet<String>()
         val fallbackParts = LinkedHashSet<String>()
         val authorPositions = mutableListOf<Pair<Int, String>>()
+        val igFallbackExclusion = if (platform == TrackedPlatform.INSTAGRAM) InstagramExclusionState() else null
         val rect = Rect()
         val minPagerHeight = (screenHeightPx * 0.65f).toInt().coerceAtLeast(420)
         val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
@@ -277,10 +385,13 @@ object ReelDetector {
         // Single bounded BFS walk skipping hidden/offscreen tab fragments so Reels nodes aren't starved
         val maxNodes = if (platform == TrackedPlatform.INSTAGRAM) INSTAGRAM_MAX_NODES else MAX_NODES
         val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val igAncestorFlagsQueue = if (igFallbackExclusion != null) ArrayDeque<Int>() else null
         queue.add(root)
+        igAncestorFlagsQueue?.add(0)
         var visited = 0
         while (queue.isNotEmpty() && visited < maxNodes) {
             val node = queue.removeFirst()
+            val igAncestorFlags = igAncestorFlagsQueue?.removeFirst() ?: 0
             visited++
 
             val isRoot = node === root
@@ -290,6 +401,7 @@ object ReelDetector {
 
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val nodeClass = node.className?.toString()?.lowercase().orEmpty()
+            var igChildFlags = igAncestorFlags
 
             if (platform == TrackedPlatform.INSTAGRAM) {
                 if (viewId.isNotEmpty() && isInstagramStoryViewId(viewId)) {
@@ -301,8 +413,8 @@ object ReelDetector {
                 val nodeHintLower = node.hintText?.toString()?.trim()?.lowercase().orEmpty()
                 val isEditText = nodeClass.contains("edittext")
                 val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
+                node.getBoundsInScreen(rect)
                 if (isEditText || nodeTextLower.isNotEmpty() || nodeDescLower.isNotEmpty() || nodeHintLower.isNotEmpty() || isProgressLike) {
-                    node.getBoundsInScreen(rect)
                     if (isInstagramStoryUiCue(
                             textLower = nodeTextLower,
                             descLower = nodeDescLower,
@@ -321,12 +433,25 @@ object ReelDetector {
                         return ReelSnapshot(inViewer = false)
                     }
                 }
+                if (igFallbackExclusion != null) {
+                    igChildFlags = updateInstagramExclusionState(
+                        state = igFallbackExclusion,
+                        node = node,
+                        viewIdLower = viewId,
+                        nodeClassLower = nodeClass,
+                        textLower = nodeTextLower,
+                        descLower = nodeDescLower,
+                        rect = rect,
+                        screenHeightPx = screenHeightPx,
+                        screenWidthPx = screenWidthPx,
+                        ancestorFlags = igAncestorFlags
+                    )
+                }
                 if (viewId.isNotEmpty()) {
                     if (!foundHomeFeedMarker && INSTAGRAM_HOME_FEED_IDS.any { viewId.contains(it) }) {
                         foundHomeFeedMarker = true
                     }
                     if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
-                        node.getBoundsInScreen(rect)
                         if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
                             foundFullScreenInlineReel = true
                         }
@@ -442,7 +567,10 @@ object ReelDetector {
 
             val count = node.childCount.coerceAtMost(24)
             for (i in 0 until count) {
-                node.getChild(i)?.let { queue.add(it) }
+                node.getChild(i)?.let {
+                    queue.add(it)
+                    igAncestorFlagsQueue?.add(igChildFlags)
+                }
             }
         }
 
@@ -531,14 +659,39 @@ object ReelDetector {
             }
             val pagePriority = LinkedHashSet<String>()
             val pageFallback = LinkedHashSet<String>()
-            collectPageTokens(
-                pageRoot = dominant.node,
-                fingerprintIds = fingerprintIds,
-                screenHeightPx = screenHeightPx,
-                bottomChromeCutoff = bottomChromeCutoff,
-                priorityOut = pagePriority,
-                fallbackOut = pageFallback
-            )
+            if (platform == TrackedPlatform.INSTAGRAM) {
+                val pageExclusion = collectInstagramPageTokensAndExclusion(
+                    pageRoot = dominant.node,
+                    fingerprintIds = fingerprintIds,
+                    screenHeightPx = screenHeightPx,
+                    screenWidthPx = screenWidthPx,
+                    bottomChromeCutoff = bottomChromeCutoff,
+                    priorityOut = pagePriority,
+                    fallbackOut = pageFallback
+                )
+                if (pageExclusion.isExcluded()) {
+                    return ReelSnapshot(
+                        inViewer = true,
+                        fingerprintHash = null,
+                        pagerIndex = null,
+                        tokens = emptySet(),
+                        confidence = confidence,
+                        isSettled = true,
+                        pagerCoverage = coverage,
+                        pagerIndexFromPager = false,
+                        isExcludedItem = true
+                    )
+                }
+            } else {
+                collectPageTokens(
+                    pageRoot = dominant.node,
+                    fingerprintIds = fingerprintIds,
+                    screenHeightPx = screenHeightPx,
+                    bottomChromeCutoff = bottomChromeCutoff,
+                    priorityOut = pagePriority,
+                    fallbackOut = pageFallback
+                )
+            }
             if (pagePriority.isNotEmpty() || pageFallback.isNotEmpty()) {
                 resolvedPriority = pagePriority
                 resolvedFallback = pageFallback
@@ -554,6 +707,18 @@ object ReelDetector {
                 isSettled = false,
                 pagerCoverage = 0.5f,
                 pagerIndexFromPager = false
+            )
+        } else if (platform == TrackedPlatform.INSTAGRAM && igFallbackExclusion?.isExcluded() == true) {
+            return ReelSnapshot(
+                inViewer = true,
+                fingerprintHash = null,
+                pagerIndex = null,
+                tokens = emptySet(),
+                confidence = confidence,
+                isSettled = true,
+                pagerCoverage = coverage,
+                pagerIndexFromPager = false,
+                isExcludedItem = true
             )
         }
 
@@ -1204,6 +1369,366 @@ object ReelDetector {
 
     internal fun isInstagramReelsViewerId(viewIdLower: String): Boolean =
         !isInstagramStoryViewId(viewIdLower) && INSTAGRAM_VIEWER_IDS.any { viewIdLower.contains(it) }
+
+    private const val IG_FLAG_WIDE_CLICKABLE_BTN = 1
+    private const val IG_FLAG_SMALL_CLICKABLE_BTN = 2
+
+    private class InstagramExclusionState {
+        var hasAdViewId = false
+        var hasSponsoredLabel = false
+        var hasAdCta = false
+        var hasSuggestionViewId = false
+        var hasSuggestionStrongHeader = false
+        var hasSuggestedForYouCue = false
+        var hasSeeAllCue = false
+        var hasFollowSuggestionContext = false
+        var hasReelUfiAction = false
+        val followButtonCenters = mutableListOf<Pair<Int, Int>>()
+
+        fun recordFollowButton(cx: Int, cy: Int) {
+            val dup = followButtonCenters.any { (ex, ey) ->
+                kotlin.math.abs(cx - ex) < 160 && kotlin.math.abs(cy - ey) < 100
+            }
+            if (!dup) followButtonCenters.add(cx to cy)
+        }
+
+        fun isExcluded(): Boolean = shouldExcludeInstagramPage(
+            hasAdViewId = hasAdViewId,
+            hasSponsoredLabel = hasSponsoredLabel,
+            hasAdCta = hasAdCta,
+            hasSuggestionViewId = hasSuggestionViewId,
+            hasSuggestionStrongHeader = hasSuggestionStrongHeader,
+            hasSuggestedForYouCue = hasSuggestedForYouCue,
+            hasSeeAllCue = hasSeeAllCue,
+            hasFollowSuggestionContext = hasFollowSuggestionContext,
+            distinctFollowButtonCount = followButtonCenters.size,
+            hasReelUfiAction = hasReelUfiAction
+        )
+    }
+
+    private fun collectInstagramPageTokensAndExclusion(
+        pageRoot: AccessibilityNodeInfo,
+        fingerprintIds: List<String>,
+        screenHeightPx: Int,
+        screenWidthPx: Int,
+        bottomChromeCutoff: Int,
+        priorityOut: LinkedHashSet<String>,
+        fallbackOut: LinkedHashSet<String>
+    ): InstagramExclusionState {
+        val state = InstagramExclusionState()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val flagsQueue = ArrayDeque<Int>()
+        queue.add(pageRoot)
+        flagsQueue.add(0)
+        var visited = 0
+        val rect = Rect()
+        while (queue.isNotEmpty() && visited < INSTAGRAM_PAGE_SUBTREE_MAX_NODES) {
+            val node = queue.removeFirst()
+            val ancestorFlags = flagsQueue.removeFirst()
+            visited++
+            if (node !== pageRoot && !node.isVisibleToUser) continue
+
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val nodeClass = node.className?.toString()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            node.getBoundsInScreen(rect)
+
+            val childFlags = updateInstagramExclusionState(
+                state = state,
+                node = node,
+                viewIdLower = viewId,
+                nodeClassLower = nodeClass,
+                textLower = text.lowercase(),
+                descLower = desc.lowercase(),
+                rect = rect,
+                screenHeightPx = screenHeightPx,
+                screenWidthPx = screenWidthPx,
+                ancestorFlags = ancestorFlags
+            )
+
+            if (text.isNotEmpty() || desc.isNotEmpty()) {
+                val isPriority = fingerprintIds.isNotEmpty() &&
+                    viewId.isNotEmpty() &&
+                    fingerprintIds.any { viewId.contains(it) }
+                if (isPriority) {
+                    if (rect.bottom > 0 && rect.top < screenHeightPx) {
+                        if (text.length in 2..160) priorityOut.add(text)
+                        if (desc.length in 2..160) priorityOut.add(desc)
+                    }
+                } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
+                    if (text.length in 3..120) fallbackOut.add(text)
+                    if (desc.length in 4..120) fallbackOut.add(desc)
+                }
+            }
+
+            val n = node.childCount.coerceAtMost(24)
+            for (i in 0 until n) {
+                node.getChild(i)?.let {
+                    queue.add(it)
+                    flagsQueue.add(childFlags)
+                }
+            }
+        }
+        return state
+    }
+
+    private fun updateInstagramExclusionState(
+        state: InstagramExclusionState,
+        node: AccessibilityNodeInfo,
+        viewIdLower: String,
+        nodeClassLower: String,
+        textLower: String,
+        descLower: String,
+        rect: Rect,
+        screenHeightPx: Int,
+        screenWidthPx: Int,
+        ancestorFlags: Int
+    ): Int {
+        val visibleInY = screenHeightPx <= 0 || (rect.bottom > 0 && rect.top < screenHeightPx)
+        val visibleInX = screenWidthPx <= 0 || (rect.right > 0 && rect.left < screenWidthPx)
+        val isClickable = node.isClickable
+        var nextFlags = ancestorFlags
+        if (isClickable && screenHeightPx > 0) {
+            val h = rect.height()
+            val w = rect.width()
+            if (h in 1..(screenHeightPx * 0.14f).toInt() &&
+                rect.top >= (screenHeightPx * 0.42f).toInt() &&
+                (screenWidthPx <= 0 || w >= (screenWidthPx * 0.40f).toInt())
+            ) {
+                nextFlags = nextFlags or IG_FLAG_WIDE_CLICKABLE_BTN
+            }
+            if (h in 1..(screenHeightPx * 0.12f).toInt() &&
+                (screenWidthPx <= 0 || w in 1..(screenWidthPx * 0.55f).toInt())
+            ) {
+                nextFlags = nextFlags or IG_FLAG_SMALL_CLICKABLE_BTN
+            }
+        }
+        if (!visibleInY || !visibleInX) return nextFlags
+
+        if (viewIdLower.isNotEmpty()) {
+            if (!state.hasAdViewId && isInstagramAdViewId(viewIdLower)) {
+                state.hasAdViewId = true
+            }
+            if (!state.hasSuggestionViewId && isInstagramSuggestionViewId(viewIdLower)) {
+                state.hasSuggestionViewId = true
+            }
+            if (!state.hasReelUfiAction && isInstagramReelUfiViewId(viewIdLower)) {
+                state.hasReelUfiAction = true
+            }
+        }
+
+        if (textLower.isEmpty() && descLower.isEmpty()) return nextFlags
+
+        val isButtonClass = nodeClassLower.contains("button")
+        val inWideBtn = (ancestorFlags and IG_FLAG_WIDE_CLICKABLE_BTN) != 0
+        val inSmallBtn = (ancestorFlags and IG_FLAG_SMALL_CLICKABLE_BTN) != 0
+
+        if (!state.hasSponsoredLabel && isInstagramSponsoredLabel(textLower, descLower, viewIdLower)) {
+            state.hasSponsoredLabel = true
+        }
+        if (!state.hasAdCta && isInstagramAdCtaCue(
+                textLower = textLower,
+                descLower = descLower,
+                viewIdLower = viewIdLower,
+                isButtonLike = isButtonClass || isClickable || inWideBtn,
+                topPx = rect.top,
+                bottomPx = rect.bottom,
+                widthPx = rect.width(),
+                screenHeightPx = screenHeightPx,
+                screenWidthPx = screenWidthPx
+            )
+        ) {
+            state.hasAdCta = true
+        }
+
+        val isCaptionOrComment = viewIdLower.contains("caption") || viewIdLower.contains("comment")
+        if (!isCaptionOrComment) {
+            val isTabNode = viewIdLower.contains("_tab") || viewIdLower.contains("tab_")
+            if (!isTabNode) {
+                for (candidate in listOf(textLower, descLower)) {
+                    if (candidate.isEmpty()) continue
+                    if (!state.hasSuggestionStrongHeader && isInstagramSuggestionHeader(candidate)) {
+                        state.hasSuggestionStrongHeader = true
+                    }
+                    if (!state.hasSuggestedForYouCue &&
+                        (candidate == "suggested for you" || candidate == "suggested accounts for you" ||
+                            candidate.startsWith("suggested for you ·") || candidate.startsWith("suggested for you •"))
+                    ) {
+                        state.hasSuggestedForYouCue = true
+                    }
+                    if (!state.hasSeeAllCue && (candidate == "see all" || candidate == "see all suggestions")) {
+                        state.hasSeeAllCue = true
+                    }
+                    if (!state.hasFollowSuggestionContext && (
+                            candidate.startsWith("followed by ") ||
+                                candidate == "follows you" ||
+                                candidate == "new to instagram" ||
+                                candidate.contains("mutual friend") ||
+                                candidate.startsWith("suggested because") ||
+                                candidate.startsWith("similar to ") ||
+                                candidate == "in your contacts"
+                            )
+                    ) {
+                        state.hasFollowSuggestionContext = true
+                    }
+                    if (!state.hasReelUfiAction && isInstagramReelUfiLabel(candidate)) {
+                        state.hasReelUfiAction = true
+                    }
+                }
+            }
+            val isFollowBtnLike = isButtonClass || isClickable || inSmallBtn ||
+                viewIdLower.contains("follow_button") || viewIdLower.contains("follow_btn")
+            if (isFollowBtnLike && !isTabNode &&
+                isInstagramFollowButtonCue(textLower, descLower, viewIdLower) &&
+                rect.width() > 0 && rect.height() > 0
+            ) {
+                state.recordFollowButton(rect.centerX(), rect.centerY())
+            }
+        }
+        return nextFlags
+    }
+
+    internal fun isInstagramAdViewId(viewIdLower: String): Boolean {
+        val idName = viewIdLower.substringAfter(":id/")
+        return INSTAGRAM_AD_VIEW_ID_REGEX.containsMatchIn(idName)
+    }
+
+    internal fun isInstagramSuggestionViewId(viewIdLower: String): Boolean {
+        val idName = viewIdLower.substringAfter(":id/")
+        return INSTAGRAM_SUGGESTION_VIEW_IDS.any { idName.contains(it) }
+    }
+
+    internal fun isInstagramSponsoredLabel(
+        textLower: String,
+        descLower: String,
+        viewIdLower: String
+    ): Boolean {
+        if (viewIdLower.contains("caption") || viewIdLower.contains("comment")) return false
+        for (raw in listOf(textLower, descLower)) {
+            val s = raw.trim()
+            if (s.isEmpty() || s.length > 80) continue
+            if (s.contains("not sponsored") ||
+                s.contains("isn't sponsored") ||
+                s.contains("isnt sponsored") ||
+                s.contains("never sponsored") ||
+                s.contains("no sponsored") ||
+                s.contains("unsponsored") ||
+                s.contains("un-sponsored") ||
+                s.contains("paid partnership")
+            ) {
+                continue
+            }
+            if (s in INSTAGRAM_AD_EXACT_LABELS) return true
+            if (INSTAGRAM_SPONSORED_PREFIX_REGEX.matches(s)) return true
+            if (INSTAGRAM_SPONSORED_SUFFIX_REGEX.matches(s)) return true
+            if (INSTAGRAM_AD_PREFIX_REGEX.matches(s)) return true
+        }
+        return false
+    }
+
+    internal fun isInstagramAdCtaCue(
+        textLower: String,
+        descLower: String,
+        viewIdLower: String,
+        isButtonLike: Boolean,
+        topPx: Int,
+        bottomPx: Int,
+        widthPx: Int,
+        screenHeightPx: Int,
+        screenWidthPx: Int
+    ): Boolean {
+        if (viewIdLower.contains("caption") || viewIdLower.contains("comment")) return false
+        if (screenHeightPx > 0 && (topPx < (screenHeightPx * 0.42f).toInt() || bottomPx > (screenHeightPx * 0.96f).toInt())) {
+            return false
+        }
+        val wideEnough = screenWidthPx > 0 && widthPx >= (screenWidthPx * 0.40f).toInt()
+        if (!isButtonLike && !wideEnough) return false
+        for (raw in listOf(textLower, descLower)) {
+            val cleaned = raw.trim()
+                .removeSuffix(", button")
+                .removeSuffix(". button")
+                .removeSuffix(" button")
+                .trim()
+            if (cleaned in INSTAGRAM_AD_CTA_EXACT) return true
+        }
+        return false
+    }
+
+    internal fun isInstagramSuggestionHeader(candidateLower: String): Boolean {
+        val s = candidateLower.trim()
+        if (s in INSTAGRAM_SUGGESTION_STRONG_HEADERS) return true
+        return INSTAGRAM_SUGGESTION_STRONG_HEADERS.any { header ->
+            s.startsWith("$header ·") || s.startsWith("$header •") || s.startsWith("$header,")
+        }
+    }
+
+    internal fun isInstagramFollowButtonCue(
+        textLower: String,
+        descLower: String,
+        viewIdLower: String
+    ): Boolean {
+        if (viewIdLower.contains("caption") || viewIdLower.contains("comment") || viewIdLower.contains("tab")) {
+            return false
+        }
+        for (raw in listOf(textLower, descLower)) {
+            val cleaned = raw.trim()
+                .removeSuffix(", button")
+                .removeSuffix(". button")
+                .removeSuffix(" button")
+                .trim()
+            if (cleaned == "follow" || cleaned == "follow back") return true
+            if (INSTAGRAM_FOLLOW_USER_REGEX.matches(cleaned)) {
+                val target = cleaned.removePrefix("follow").trim().removePrefix("@")
+                if (target !in INSTAGRAM_FOLLOW_STOP_TARGETS) return true
+            }
+        }
+        return false
+    }
+
+    private fun isInstagramReelUfiViewId(viewIdLower: String): Boolean =
+        viewIdLower.contains("clips_ufi") ||
+            viewIdLower.contains("clips_caption") ||
+            viewIdLower.contains("clips_audio") ||
+            viewIdLower.contains("clips_music") ||
+            viewIdLower.contains("clips_like") ||
+            viewIdLower.contains("clips_comment") ||
+            viewIdLower.contains("clips_share")
+
+    private fun isInstagramReelUfiLabel(candidateLower: String): Boolean =
+        candidateLower == "like" ||
+            candidateLower == "unlike" ||
+            candidateLower.startsWith("like number") ||
+            candidateLower == "comment" ||
+            candidateLower == "comments" ||
+            candidateLower.startsWith("view comment") ||
+            candidateLower == "share" ||
+            candidateLower == "send" ||
+            candidateLower == "remix" ||
+            candidateLower == "save" ||
+            candidateLower == "original audio" ||
+            candidateLower.startsWith("audio by ") ||
+            candidateLower.startsWith("use audio")
+
+    internal fun shouldExcludeInstagramPage(
+        hasAdViewId: Boolean,
+        hasSponsoredLabel: Boolean,
+        hasAdCta: Boolean,
+        hasSuggestionViewId: Boolean,
+        hasSuggestionStrongHeader: Boolean,
+        hasSuggestedForYouCue: Boolean,
+        hasSeeAllCue: Boolean,
+        hasFollowSuggestionContext: Boolean,
+        distinctFollowButtonCount: Int,
+        hasReelUfiAction: Boolean
+    ): Boolean = when {
+        hasAdViewId || hasSponsoredLabel || hasAdCta -> true
+        hasSuggestionViewId || hasSuggestionStrongHeader -> true
+        distinctFollowButtonCount >= 3 -> true
+        distinctFollowButtonCount >= 2 && (hasSuggestedForYouCue || hasSeeAllCue || hasFollowSuggestionContext || !hasReelUfiAction) -> true
+        hasSuggestedForYouCue && (hasSeeAllCue || (hasFollowSuggestionContext && !hasReelUfiAction)) -> true
+        else -> false
+    }
 
     /**
      * Strips volatile counters ("53K", "1,035", "1/3", "2h ago") and UI chrome words

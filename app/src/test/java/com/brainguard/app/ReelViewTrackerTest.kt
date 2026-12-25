@@ -221,4 +221,49 @@ class ReelViewTrackerTest {
         if (ytTracker.onDwellTick(2400L) != null) total++
         assertEquals(4, total)
     }
+
+    @Test
+    fun excludedInstagramAdNeverCountsAndPreservesHistoryAndFastSwipeFlush() {
+        val tracker = ReelViewTracker(dwellMillis = 120L, flushExposedMillis = 60L, historySize = 60)
+        val reel1 = snap("@creator1", "first", "video", index = 0)
+        val reel2 = snap("@creator2", "second", "video", index = 1)
+        val excludedAd = ReelSnapshot(
+            inViewer = true,
+            fingerprintHash = null,
+            pagerIndex = null,
+            tokens = emptySet(),
+            confidence = DetectionConfidence.HIGH,
+            isSettled = true,
+            pagerCoverage = 1f,
+            isExcludedItem = true
+        )
+        val reel3 = snap("@creator3", "third", "video", index = 3)
+
+        var total = 0
+        // Watch reel1 -> +1
+        total += tracker.onSnapshot("instagram", reel1, 0, 0L)
+        if (tracker.onDwellTick(120L) != null) total++
+        assertEquals(1, total)
+
+        // Sit on Sponsored Ad -> +0 (even after dwell tick)
+        total += tracker.onSnapshot("instagram", excludedAd, 1, 500L)
+        assertNull(tracker.onDwellTick(900L))
+        assertEquals(1, total)
+
+        // Bounce back to reel1 -> still +0 (history preserved!)
+        total += tracker.onSnapshot("instagram", reel1, 0, 1200L)
+        assertNull(tracker.onDwellTick(1600L))
+        assertEquals(1, total)
+
+        // Fast swipe: reel2 exposed 80ms -> straight into excluded follow-suggestion card -> reel2 flushes (+1), card is 0!
+        total += tracker.onSnapshot("instagram", reel2, 2, 2000L)
+        total += tracker.onSnapshot("instagram", excludedAd, 3, 2080L)
+        assertNull(tracker.onDwellTick(2400L))
+        assertEquals(2, total)
+
+        // Swipe onward to real reel3 -> +1 (total 3, zero ads counted)
+        total += tracker.onSnapshot("instagram", reel3, 4, 2600L)
+        if (tracker.onDwellTick(2720L) != null) total++
+        assertEquals(3, total)
+    }
 }
