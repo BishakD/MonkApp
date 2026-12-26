@@ -232,14 +232,20 @@ fun StreakScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "${snapshot.freezesLeft} $saverWord remaining",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "${snapshot.freezesLeft} $saverWord remaining",
+                                digitFontSize = 16.sp
+                            ),
                             fontFamily = NothingFonts.Sans,
                             color = NothingColors.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "2 / month · Refills 1st",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "2 / month · Refills 1st",
+                                digitFontSize = 11.5.sp
+                            ),
                             fontFamily = NothingFonts.Mono,
                             color = NothingColors.TextDim,
                             fontSize = 10.sp
@@ -268,7 +274,10 @@ fun StreakScreen(
         Spacer(Modifier.height(16.dp))
 
         Text(
-            text = "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
+            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
+                digitFontSize = 12.sp
+            ),
             fontFamily = NothingFonts.Mono,
             color = NothingColors.TextDim,
             fontSize = 10.5.sp,
@@ -327,10 +336,10 @@ private fun CalendarDayCell(
         ) {
             Text(
                 text = "$dayNum",
-                fontFamily = NothingFonts.Mono,
+                fontFamily = NothingFonts.DotMatrix,
                 color = if (isToday) NothingColors.White else NothingColors.TextDim,
-                fontSize = 11.sp,
-                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
+                fontSize = 12.sp,
+                fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal
             )
         }
     }

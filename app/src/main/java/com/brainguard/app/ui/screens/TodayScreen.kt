@@ -179,9 +179,9 @@ fun TodayScreen(
                         Spacer(Modifier.width(7.dp))
                         Text(
                             text = "${currentStreak}D",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontFamily = NothingFonts.DotMatrix,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Normal,
                             color = NothingColors.White
                         )
                     }
@@ -290,7 +290,10 @@ fun TodayScreen(
                         NothingSteppedDot(color = NothingColors.Red, size = 6.dp, pulsing = true)
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "MONK MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "MONK MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
+                                digitFontSize = 12.sp
+                            ),
                             fontFamily = NothingFonts.Mono,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -312,7 +315,7 @@ fun TodayScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Massive Doto dot-matrix daily counter
+                // Massive rounded dot-matrix daily counter
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.Center
@@ -330,9 +333,9 @@ fun TodayScreen(
                     Column(modifier = Modifier.padding(bottom = 12.dp)) {
                         Text(
                             text = "/ $dailyLimit",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontFamily = NothingFonts.DotMatrix,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Normal,
                             color = NothingColors.GreyDim
                         )
                         Text(
@@ -489,7 +492,10 @@ fun TodayScreen(
                                 color = NothingColors.White
                             )
                             Text(
-                                text = "$dailyLimit REELS / DAY",
+                                text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                    "$dailyLimit REELS / DAY",
+                                    digitFontSize = 11.5.sp
+                                ),
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.1.sp,

@@ -87,9 +87,9 @@ class OverlayController(
     private val moveEasing = PathInterpolator(0.4f, 0f, 0.2f, 1f)
     private val enterEasing = PathInterpolator(0.2f, 0f, 0f, 1f)
 
-    // Bundled SIL OFL Nothing OS fonts (Doto + Space Grotesk + Space Mono)
+    // Bundled SIL OFL Nothing OS fonts (Bitcount Prop Single round dot-matrix + Space Grotesk + Space Mono)
     private val dotoFont: Typeface by lazy {
-        runCatching { ResourcesCompat.getFont(context, R.font.doto_variable) }.getOrNull()
+        runCatching { ResourcesCompat.getFont(context, R.font.bitcount_prop_single) }.getOrNull()
             ?: Typeface.create("monospace", Typeface.BOLD)
     }
     private val sansFont: Typeface by lazy {
@@ -108,10 +108,12 @@ class OverlayController(
             ?: Typeface.create("monospace", Typeface.BOLD)
     }
 
-    private fun TextView.applyDoto(weight: Int = 500) {
+    private fun TextView.applyDoto(weight: Int = 420) {
         typeface = dotoFont
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { fontVariationSettings = "'wght' $weight" }
+            runCatching {
+                fontVariationSettings = "'wght' ${weight.coerceIn(400, 450)}, 'ELSH' 0, 'ELXP' 0, 'slnt' 0, 'CRSV' 0"
+            }
         }
         fontFeatureSettings = "tnum"
     }

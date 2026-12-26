@@ -53,9 +53,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.ui.theme.NothingColors
@@ -172,6 +176,30 @@ fun NothingKicker(
     }
 }
 
+/** Regex matching numeric runs including inline `:`, `.`, and `/`. */
+private val DOT_NUMBER_REGEX = Regex("""\d[\d:./]*""")
+
+/**
+ * Renders every numeric run inside [text] (digits plus inline `:`, `.`, `/`)
+ * using [NothingFonts.DotMatrix] (Bitcount Prop Single round dot-matrix) while
+ * leaving surrounding text untouched.
+ */
+fun annotatedDotNumbers(
+    text: String,
+    digitFontSize: TextUnit = TextUnit.Unspecified
+): AnnotatedString = buildAnnotatedString {
+    append(text)
+    val style = SpanStyle(
+        fontFamily = NothingFonts.DotMatrix,
+        fontWeight = FontWeight.Normal,
+        fontSize = digitFontSize,
+        letterSpacing = 0.sp
+    )
+    DOT_NUMBER_REGEX.findAll(text).forEach { match ->
+        addStyle(style, match.range.first, match.range.last + 1)
+    }
+}
+
 /** Essential Playground–style bracketed mono counter, e.g. `[ 42 ]`. */
 @Composable
 fun NothingBracketBadge(
@@ -180,7 +208,7 @@ fun NothingBracketBadge(
     color: Color = NothingColors.GreyDim
 ) {
     Text(
-        text = "[ $text ]",
+        text = annotatedDotNumbers("[ $text ]", digitFontSize = 12.5.sp),
         fontFamily = NothingFonts.Mono,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,

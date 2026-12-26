@@ -253,7 +253,10 @@ fun BlocksScreen(
                         }
                         if (strictActive) {
                             Text(
-                                text = "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}",
+                                text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                    "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}",
+                                    digitFontSize = 13.sp
+                                ),
                                 color = com.brainguard.app.ui.theme.NothingColors.Red,
                                 fontSize = 12.sp
                             )
@@ -309,7 +312,10 @@ fun BlocksScreen(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
+                                digitFontSize = 13.5.sp
+                            ),
                             color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -328,7 +334,10 @@ fun BlocksScreen(
                             .padding(horizontal = 14.dp, vertical = 11.dp)
                     ) {
                         Text(
-                            text = "${BlockEvaluator.formatUnlockCountdown(strictRemaining)} — ${BlockEvaluator.formatStudyMotivation(strictRemaining)}",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "${BlockEvaluator.formatUnlockCountdown(strictRemaining)} — ${BlockEvaluator.formatStudyMotivation(strictRemaining)}",
+                                digitFontSize = 13.5.sp
+                            ),
                             color = com.brainguard.app.ui.theme.NothingColors.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -455,7 +464,10 @@ fun BlocksScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "${formatMinuteWindow(settings.sleepWindowStartMinute, settings.sleepWindowEndMinute)} · Every night",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "${formatMinuteWindow(settings.sleepWindowStartMinute, settings.sleepWindowEndMinute)} · Every night",
+                                digitFontSize = 13.5.sp
+                            ),
                             color = if (sleepActiveNow) com.brainguard.app.ui.theme.NothingColors.Yellow else scheme.onSurfaceVariant.copy(alpha = 0.7f),
                             fontSize = 12.sp
                         )
@@ -515,7 +527,10 @@ fun BlocksScreen(
                         Icon(Icons.Rounded.Apps, null, tint = scheme.primary, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Sleep apps (${sleepApps.size})",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "Sleep apps (${sleepApps.size})",
+                                digitFontSize = 13.5.sp
+                            ),
                             color = scheme.primary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -841,10 +856,13 @@ private fun SleepTimeStepper(
         ) { Icon(Icons.Rounded.Remove, "Decrease", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
         Spacer(Modifier.width(12.dp))
         Text(
-            valueText,
+            com.brainguard.app.ui.components.annotatedDotNumbers(
+                valueText,
+                digitFontSize = 17.sp
+            ),
             color = scheme.primary,
             fontSize = 15.sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontWeight = FontWeight.Normal,
             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
         )
         Spacer(Modifier.width(12.dp))

@@ -873,10 +873,10 @@ private fun LeaderboardRow(
                 entry.isYou -> Color.White
                 else -> BrainColors.TextMuted
             },
-            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Mono,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(28.dp)
+            fontFamily = com.brainguard.app.ui.theme.NothingFonts.DotMatrix,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.width(30.dp)
         )
 
         Spacer(Modifier.width(8.dp))
@@ -901,9 +901,10 @@ private fun LeaderboardRow(
         } else {
             Text(
                 text = "${entry.count}",
+                fontFamily = com.brainguard.app.ui.theme.NothingFonts.DotMatrix,
                 color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Medium
             )
         }
     }
@@ -1912,9 +1913,27 @@ private fun FriendDetailSheet(
 
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("■ You ($myTodayReels / $myDailyLimit today)", color = BrainColors.CreamTop, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (friendInactive) "■ @${friend.profile.username} (Uninstalled)" else "■ @${friend.profile.username} (${friend.todayCount})",
+                    com.brainguard.app.ui.components.annotatedDotNumbers(
+                        "■ You ($myTodayReels / $myDailyLimit today)",
+                        digitFontSize = 12.5.sp
+                    ),
+                    color = BrainColors.CreamTop,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    if (friendInactive) {
+                        com.brainguard.app.ui.components.annotatedDotNumbers(
+                            "■ @${friend.profile.username} (Uninstalled)",
+                            digitFontSize = 12.5.sp
+                        )
+                    } else {
+                        com.brainguard.app.ui.components.annotatedDotNumbers(
+                            "■ @${friend.profile.username} (${friend.todayCount})",
+                            digitFontSize = 12.5.sp
+                        )
+                    },
                     color = if (friendInactive) BrainColors.TextMuted else BrainColors.StreakOrange,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -1926,7 +1945,10 @@ private fun FriendDetailSheet(
                 Text("Today's Breakdown (shared)", color = BrainColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Instagram: ${todayEntry.igReels ?: 0} · YouTube Shorts: ${todayEntry.ytReels ?: 0} · Facebook: ${todayEntry.fbReels ?: 0} · Snapchat: ${todayEntry.snapReels ?: 0} · TikTok: ${todayEntry.tiktokReels ?: 0}",
+                    com.brainguard.app.ui.components.annotatedDotNumbers(
+                        "Instagram: ${todayEntry.igReels ?: 0} · YouTube Shorts: ${todayEntry.ytReels ?: 0} · Facebook: ${todayEntry.fbReels ?: 0} · Snapchat: ${todayEntry.snapReels ?: 0} · TikTok: ${todayEntry.tiktokReels ?: 0}",
+                        digitFontSize = 13.5.sp
+                    ),
                     color = BrainColors.TextSecondary,
                     fontSize = 12.sp
                 )

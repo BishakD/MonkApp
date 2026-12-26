@@ -323,8 +323,9 @@ fun ProgressScreen(
                             Spacer(Modifier.width(2.dp))
                             Text(
                                 text = "$minDay",
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 12.sp,
+                                fontFamily = NothingFonts.DotMatrix,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Normal,
                                 color = NothingColors.White
                             )
                         }
@@ -338,8 +339,9 @@ fun ProgressScreen(
                             Spacer(Modifier.width(2.dp))
                             Text(
                                 text = "$peakDay",
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 12.sp,
+                                fontFamily = NothingFonts.DotMatrix,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Normal,
                                 color = NothingColors.White
                             )
                         }
@@ -495,7 +497,10 @@ fun ProgressScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "CAP $dailyLimit",
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "CAP $dailyLimit",
+                                digitFontSize = 11.sp
+                            ),
                             fontFamily = NothingFonts.Mono,
                             fontSize = 9.5.sp,
                             letterSpacing = 1.0.sp,
@@ -595,7 +600,10 @@ fun ProgressScreen(
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Best ${streakSnapshot.bestStreak}d",
+                        text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                            "Best ${streakSnapshot.bestStreak}d",
+                            digitFontSize = 12.sp
+                        ),
                         fontFamily = NothingFonts.Mono,
                         fontSize = 10.5.sp,
                         color = NothingColors.TextDim
@@ -714,12 +722,12 @@ private fun DailyRangeRow(
 
         Text(
             text = "$count",
-            fontFamily = NothingFonts.Mono,
-            fontSize = 12.5.sp,
-            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+            fontFamily = NothingFonts.DotMatrix,
+            fontSize = 14.sp,
+            fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal,
             color = NothingColors.White,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(30.dp)
+            modifier = Modifier.width(34.dp)
         )
 
         Spacer(Modifier.width(10.dp))
@@ -778,11 +786,11 @@ private fun DailyRangeRow(
 
         Text(
             text = "$limit",
-            fontFamily = NothingFonts.Mono,
-            fontSize = 12.sp,
+            fontFamily = NothingFonts.DotMatrix,
+            fontSize = 13.5.sp,
             color = NothingColors.TextDim,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(30.dp)
+            modifier = Modifier.width(34.dp)
         )
     }
 }

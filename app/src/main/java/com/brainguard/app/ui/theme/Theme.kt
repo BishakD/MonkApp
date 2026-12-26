@@ -128,30 +128,43 @@ object NothingMotion {
  */
 @OptIn(ExperimentalTextApi::class)
 object NothingFonts {
-    /** Variable dot-matrix display font (round dots, weight 400–500 ONLY so dots stay distinct). */
+    /**
+     * SIL OFL 1.1 rounded dot-matrix font (Bitcount Prop Single, ELSH=0 circular dots)
+     * matching Nothing's 5x7 dot-matrix numerals (2x2 dot period/colon, unslashed 0, serif 1).
+     * Weight kept 400–450 so circular dots stay plump and tangent without merging.
+     */
     val DotMatrix: FontFamily = FontFamily(
         Font(
-            resId = R.font.doto_variable,
+            resId = R.font.bitcount_prop_single,
             weight = FontWeight.Normal,
             variationSettings = FontVariation.Settings(
-                FontVariation.weight(420),
-                FontVariation.Setting("ROND", 100f)
+                FontVariation.weight(400),
+                FontVariation.Setting("ELSH", 0f),
+                FontVariation.Setting("ELXP", 0f),
+                FontVariation.Setting("slnt", 0f),
+                FontVariation.Setting("CRSV", 0f)
             )
         ),
         Font(
-            resId = R.font.doto_variable,
+            resId = R.font.bitcount_prop_single,
             weight = FontWeight.Medium,
             variationSettings = FontVariation.Settings(
-                FontVariation.weight(480),
-                FontVariation.Setting("ROND", 100f)
+                FontVariation.weight(420),
+                FontVariation.Setting("ELSH", 0f),
+                FontVariation.Setting("ELXP", 0f),
+                FontVariation.Setting("slnt", 0f),
+                FontVariation.Setting("CRSV", 0f)
             )
         ),
         Font(
-            resId = R.font.doto_variable,
+            resId = R.font.bitcount_prop_single,
             weight = FontWeight.Bold,
             variationSettings = FontVariation.Settings(
-                FontVariation.weight(520),
-                FontVariation.Setting("ROND", 100f)
+                FontVariation.weight(450),
+                FontVariation.Setting("ELSH", 0f),
+                FontVariation.Setting("ELXP", 0f),
+                FontVariation.Setting("slnt", 0f),
+                FontVariation.Setting("CRSV", 0f)
             )
         )
     )

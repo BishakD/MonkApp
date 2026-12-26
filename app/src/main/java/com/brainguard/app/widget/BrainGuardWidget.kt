@@ -90,8 +90,8 @@ object BrainGuardWidget {
         val canvas = Canvas(bmp)
 
         val overOrHit = count >= limit.coerceAtLeast(1)
-        val dotoTypeface = runCatching {
-            ResourcesCompat.getFont(context, R.font.doto_variable)
+        val dotMatrixTypeface = runCatching {
+            ResourcesCompat.getFont(context, R.font.bitcount_prop_single)
         }.getOrNull() ?: Typeface.MONOSPACE
         val monoTypeface = runCatching {
             ResourcesCompat.getFont(context, R.font.space_mono_bold)
@@ -127,25 +127,25 @@ object BrainGuardWidget {
         }
         canvas.drawText("MONK", 76f, 67f, labelPaint)
 
-        // Top-right yellow streak dot + count
+        // Top-right yellow streak dot + count in dot-matrix font
         val streakDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (streak > 0) Color.parseColor("#FFC700") else Color.argb(90, 255, 255, 255)
         }
         val streakText = "${streak}D"
         val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = monoTypeface
+            typeface = dotMatrixTypeface
             color = Color.WHITE
-            textSize = 26f
+            textSize = 32f
             textAlign = Paint.Align.RIGHT
         }
         val streakW = streakPaint.measureText(streakText)
-        canvas.drawText(streakText, width - 48f, 67f, streakPaint)
+        canvas.drawText(streakText, width - 48f, 68f, streakPaint)
         canvas.drawCircle(width - 48f - streakW - 18f, 58f, 8.5f, streakDotPaint)
 
-        // Center HUGE Doto dot-matrix count + /limit directly beneath
+        // Center HUGE dot-matrix count + /limit directly beneath
         val countStr = count.toString()
         val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = dotoTypeface
+            typeface = dotMatrixTypeface
             color = if (overOrHit) Color.parseColor("#D71921") else Color.WHITE
             textAlign = Paint.Align.CENTER
             textSize = when {
@@ -160,7 +160,7 @@ object BrainGuardWidget {
 
         // Crisp /limit dot-matrix caption right underneath
         val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = dotoTypeface
+            typeface = dotMatrixTypeface
             color = Color.parseColor("#B1B3B3")
             textAlign = Paint.Align.CENTER
             textSize = 54f

@@ -445,7 +445,10 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(22.dp))
         Text(
-            text = "MONK APP v${BuildConfig.VERSION_NAME}",
+            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                "MONK APP v${BuildConfig.VERSION_NAME}",
+                digitFontSize = 11.5.sp
+            ),
             fontFamily = NothingFonts.Mono,
             color = NothingColors.TextMuted,
             fontSize = 10.sp,
@@ -523,7 +526,10 @@ private fun StackedRowItem(
         )
         if (value.isNotEmpty()) {
             Text(
-                text = value,
+                text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                    value,
+                    digitFontSize = 13.sp
+                ),
                 fontFamily = NothingFonts.Mono,
                 color = valueColor,
                 fontSize = 11.5.sp

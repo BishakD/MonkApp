@@ -752,7 +752,10 @@ private fun SwipeableMinimalTimerTile(
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    text = metaText,
+                    text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                        metaText,
+                        digitFontSize = 12.5.sp
+                    ),
                     fontFamily = NothingFonts.Mono,
                     fontSize = 11.sp,
                     color = NothingColors.TextDim,
@@ -1182,7 +1185,10 @@ private fun NothingTimerEditorDialog(
 
                 // Clean single-line summary
                 Text(
-                    text = "[ ${previewRounds}R  ·  ${PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase()} TOTAL ]",
+                    text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                        "[ ${previewRounds}R  ·  ${PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase()} TOTAL ]",
+                        digitFontSize = 14.sp
+                    ),
                     fontFamily = NothingFonts.Mono,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -1251,7 +1257,10 @@ private fun SimplifiedTimerStepperRow(
                 .border(1.dp, NothingColors.HairlineStrong, CircleShape)
         ) {
             Text(
-                text = valueText,
+                text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                    valueText,
+                    digitFontSize = 15.5.sp
+                ),
                 fontFamily = NothingFonts.Mono,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
