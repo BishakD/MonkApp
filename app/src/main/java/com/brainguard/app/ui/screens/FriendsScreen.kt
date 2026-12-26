@@ -965,7 +965,7 @@ private fun IncomingRequestStrip(
     onDecline: () -> Unit
 ) {
     val context = LocalContext.current
-    DarkCard(cornerRadius = 20.dp, containerColor = Color(0xFF231C11)) {
+    DarkCard(cornerRadius = 20.dp, containerColor = Color(0xFF0E0E0E)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -1999,26 +1999,20 @@ private fun FriendDetailSheet(
     }
 }
 
-private data class AvatarPalette(
-    val drawableRes: Int,
-    val background: Color,
-    val ring: Color
-)
-
-private val MONK_AVATAR_PALETTES = listOf(
-    AvatarPalette(R.drawable.avatar_monk_0, Color(0xFF5C3A1C), Color(0xFFFFD696)), // Saffron
-    AvatarPalette(R.drawable.avatar_monk_1, Color(0xFF22482E), Color(0xFF84D892)), // Sage
-    AvatarPalette(R.drawable.avatar_monk_2, Color(0xFF1C3856), Color(0xFF80C2FF)), // Ocean
-    AvatarPalette(R.drawable.avatar_monk_3, Color(0xFF54202C), Color(0xFFFC869A)), // Crimson
-    AvatarPalette(R.drawable.avatar_monk_4, Color(0xFF3A2656), Color(0xFFC6A2FF)), // Plum
-    AvatarPalette(R.drawable.avatar_monk_5, Color(0xFF184846), Color(0xFF70E0D6)), // Teal
-    AvatarPalette(R.drawable.avatar_monk_6, Color(0xFF524218), Color(0xFFFFE078)), // Gold
-    AvatarPalette(R.drawable.avatar_monk_7, Color(0xFF522442), Color(0xFFF294D4))  // Rose
+private val PUNCHY_AVATAR_COLORS = listOf(
+    Color(0xFFD71921), // Signal Red
+    Color(0xFF1D63FF), // Electric Blue
+    Color(0xFFFFC700), // Punchy Yellow
+    Color(0xFF00C853), // Vivid Emerald
+    Color(0xFFFF5A1F), // Neon Orange
+    Color(0xFFA855F7), // Bold Violet
+    Color(0xFF00B8D4), // Bright Cyan
+    Color(0xFFFF2E88)  // Hot Magenta
 )
 
 /**
- * Static head-and-shoulders Monk avatar (no floating animation) with distinct robe & ring colors
- * so each friend in the list is instantly recognizable.
+ * Punchy solid-color circular avatar framed by a crisp white circular border
+ * that pops starkly against the pure #000000 AMOLED Friends background.
  */
 @Composable
 private fun FriendMonkAvatar(
@@ -2026,31 +2020,20 @@ private fun FriendMonkAvatar(
     size: Dp,
     highlightRing: Boolean = false
 ) {
-    val palette = MONK_AVATAR_PALETTES[
-        ((avatarIndex % MONK_AVATAR_PALETTES.size) + MONK_AVATAR_PALETTES.size) % MONK_AVATAR_PALETTES.size
+    val bgColor = PUNCHY_AVATAR_COLORS[
+        ((avatarIndex % PUNCHY_AVATAR_COLORS.size) + PUNCHY_AVATAR_COLORS.size) % PUNCHY_AVATAR_COLORS.size
     ]
     Box(
-        contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(palette.background)
+            .background(bgColor)
             .border(
-                width = if (highlightRing) 2.dp else 1.5.dp,
-                color = palette.ring.copy(alpha = if (highlightRing) 0.92f else 0.72f),
+                width = if (highlightRing) 2.5.dp else 2.dp,
+                color = Color.White,
                 shape = CircleShape
             )
-    ) {
-        Image(
-            painter = painterResource(id = palette.drawableRes),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.BottomCenter,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-        )
-    }
+    )
 }
 
 @Composable

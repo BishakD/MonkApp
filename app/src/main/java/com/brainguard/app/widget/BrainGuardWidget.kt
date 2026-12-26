@@ -6,11 +6,16 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.widget.RemoteViews
+import androidx.core.content.res.ResourcesCompat
 import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.MainActivity
 import com.brainguard.app.R
-import com.brainguard.app.data.BrainMood
 import com.brainguard.app.data.StreakCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,10 +23,9 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /**
- * Native RemoteViews Home Screen widget.
- * Uses direct PendingIntent.getActivity(...) + @android:id/background (instead of Glance's
- * trampoline receiver) so Android 12-16 launchers smoothly expand the widget into MainActivity
- * on tap and smoothly retract it back to the exact widget slot on close!
+ * Pure Nothing OS AMOLED Dot-Matrix Home Screen widget (zero monk).
+ * Renders the Doto dot-matrix count/limit figure directly into a crisp Bitmap so EVERY
+ * Android launcher displays authentic dot-matrix typography identically.
  */
 object BrainGuardWidget {
 
@@ -42,15 +46,6 @@ object BrainGuardWidget {
             today = today
         )
 
-        val mood = BrainMood.forCount(todayCount, settings.dailyLimit)
-        val mascotRes = when (mood) {
-            BrainMood.HEALTHY -> R.drawable.brain_healthy
-            BrainMood.WORRIED -> R.drawable.brain_worried
-            BrainMood.TIRED -> R.drawable.brain_tired
-            BrainMood.DROOPY -> R.drawable.brain_droopy
-            BrainMood.ROTTED -> R.drawable.brain_rotted
-        }
-
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -63,10 +58,15 @@ object BrainGuardWidget {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val bmp = renderDotMatrixBitmap(
+            context = context,
+            count = todayCount,
+            limit = settings.dailyLimit,
+            streak = streakSnap.currentStreak
+        )
+
         val views = RemoteViews(context.packageName, R.layout.widget_brainguard).apply {
-            setImageViewResource(R.id.widget_mascot, mascotRes)
-            setTextViewText(R.id.widget_count, todayCount.toString())
-            setTextViewText(R.id.widget_streak_text, streakSnap.currentStreak.toString())
+            setImageViewBitmap(R.id.widget_dot_canvas, bmp)
             setOnClickPendingIntent(android.R.id.background, pendingIntent)
         }
 
@@ -76,6 +76,127 @@ object BrainGuardWidget {
         if (ids.isNotEmpty()) {
             manager.updateAppWidget(ids, views)
         }
+    }
+
+    private fun renderDotMatrixBitmap(
+        context: Context,
+        count: Int,
+        limit: Int,
+        streak: Int
+    ): Bitmap {
+        val width = 560
+        val height = 560
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val overOrHit = count >= limit.coerceAtLeast(1)
+        val dotoTypeface = runCatching {
+            ResourcesCompat.getFont(context, R.font.doto_variable)
+        }.getOrNull() ?: Typeface.MONOSPACE
+        val monoTypeface = runCatching {
+            ResourcesCompat.getFont(context, R.font.space_mono_bold)
+        }.getOrNull() ?: Typeface.MONOSPACE
+
+        // Subtle Nothing dot-matrix substrate across pure black background
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(18, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        val step = 36f
+        var y = 34f
+        while (y < height - 20f) {
+            var x = 34f
+            while (x < width - 20f) {
+                canvas.drawCircle(x, y, 2.4f, dotPaint)
+                x += step
+            }
+            y += step
+        }
+
+        // Top-left live status dot + MONK label
+        val statusDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (overOrHit) Color.parseColor("#D71921") else Color.argb(110, 255, 255, 255)
+        }
+        canvas.drawCircle(54f, 58f, 10f, statusDotPaint)
+
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = monoTypeface
+            color = Color.parseColor("#B1B3B3")
+            textSize = 26f
+            letterSpacing = 0.14f
+        }
+        canvas.drawText("MONK", 76f, 67f, labelPaint)
+
+        // Top-right yellow streak dot + count
+        val streakDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (streak > 0) Color.parseColor("#FFC700") else Color.argb(90, 255, 255, 255)
+        }
+        val streakText = "${streak}D"
+        val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = monoTypeface
+            color = Color.WHITE
+            textSize = 26f
+            textAlign = Paint.Align.RIGHT
+        }
+        val streakW = streakPaint.measureText(streakText)
+        canvas.drawText(streakText, width - 48f, 67f, streakPaint)
+        canvas.drawCircle(width - 48f - streakW - 18f, 58f, 8.5f, streakDotPaint)
+
+        // Center HUGE Doto dot-matrix count + /limit directly beneath
+        val countStr = count.toString()
+        val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = dotoTypeface
+            color = if (overOrHit) Color.parseColor("#D71921") else Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = when {
+                countStr.length >= 4 -> 148f
+                countStr.length == 3 -> 178f
+                else -> 212f
+            }
+        }
+        val centerX = width / 2f
+        val countBaseline = height / 2f + 42f
+        canvas.drawText(countStr, centerX, countBaseline, countPaint)
+
+        // Crisp /limit dot-matrix caption right underneath
+        val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = dotoTypeface
+            color = Color.parseColor("#B1B3B3")
+            textAlign = Paint.Align.CENTER
+            textSize = 54f
+        }
+        canvas.drawText("/ $limit", centerX, countBaseline + 74f, limitPaint)
+
+        // Subtle progress bar along the bottom edge (white / red when over)
+        val barLeft = 72f
+        val barRight = width - 72f
+        val barY = height - 86f
+        val barH = 8f
+        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 255, 255, 255)
+        }
+        canvas.drawRoundRect(barLeft, barY, barRight, barY + barH, 4f, 4f, trackPaint)
+
+        val ratio = (count.toFloat() / limit.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        if (ratio > 0f) {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (overOrHit) Color.parseColor("#D71921") else Color.WHITE
+            }
+            val fillRight = barLeft + (barRight - barLeft) * ratio
+            canvas.drawRoundRect(barLeft, barY, fillRight.coerceAtLeast(barLeft + 8f), barY + barH, 4f, 4f, fillPaint)
+        }
+
+        // Bottom REELS kicker
+        val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = monoTypeface
+            color = Color.argb(145, 255, 255, 255)
+            textAlign = Paint.Align.CENTER
+            textSize = 23f
+            letterSpacing = 0.22f
+        }
+        canvas.drawText(if (overOrHit) "LIMIT HIT" else "REELS TODAY", centerX, height - 38f, bottomPaint)
+
+        return bmp
     }
 }
 

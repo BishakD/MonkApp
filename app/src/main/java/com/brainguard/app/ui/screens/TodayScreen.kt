@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
@@ -40,10 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.ui.components.InteractiveDotMonk
@@ -72,11 +71,14 @@ fun TodayScreen(
     pillHidden: Boolean,
     pillHiddenUntilMillis: Long,
     missingPermissionText: String?,
+    focusTimerActive: Boolean = false,
+    focusStatusLabel: String = "POMODORO",
     onFixPermissions: () -> Unit,
     onTurnOnCounter: () -> Unit,
     onOpenStreak: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockReels: () -> Unit,
+    onOpenFocus: () -> Unit = {},
     onAdjustDailyLimit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -100,16 +102,13 @@ fun TodayScreen(
         if (strictActive) strictLockUntilMillis else 0L,
         if (reelsLocked) reelsLockUntilMillis else 0L
     )
-    val overLimit = todayReels > dailyLimit
-    val limitSafe = dailyLimit.coerceAtLeast(1)
-    val progress = (todayReels.toFloat() / limitSafe.toFloat()).coerceIn(0f, 1f)
+    val overLimit = todayReels >= dailyLimit
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NothingColors.Black)
     ) {
-        // Subtle 4.7% dot-matrix substrate across upper hero zone
         NothingDotSubstrate(
             modifier = Modifier
                 .fillMaxWidth()
@@ -124,7 +123,7 @@ fun TodayScreen(
                 .padding(horizontal = 18.dp)
                 .padding(top = 10.dp, bottom = 104.dp)
         ) {
-            // Pinned-style shadowless Nothing header
+            // Top bar: MONK dot-matrix wordmark + streak pill + settings icon
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -151,7 +150,6 @@ fun TodayScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Streak chip (rare yellow dot when streak > 0)
                     val streakInt = remember { MutableInteractionSource() }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -159,7 +157,7 @@ fun TodayScreen(
                             .height(40.dp)
                             .expressivePressScale(streakInt, NothingMotion.PRESS_SCALE)
                             .clip(CircleShape)
-                            .background(NothingColors.Surface2)
+                            .background(NothingColors.Surface1)
                             .border(1.dp, NothingColors.Hairline, CircleShape)
                             .clickable(
                                 interactionSource = streakInt,
@@ -187,7 +185,6 @@ fun TodayScreen(
                         )
                     }
 
-                    // Circular 40dp settings button
                     val settingsInt = remember { MutableInteractionSource() }
                     Box(
                         contentAlignment = Alignment.Center,
@@ -195,7 +192,7 @@ fun TodayScreen(
                             .size(40.dp)
                             .expressivePressScale(settingsInt, NothingMotion.PRESS_SCALE)
                             .clip(CircleShape)
-                            .background(NothingColors.Surface2)
+                            .background(NothingColors.Surface1)
                             .border(1.dp, NothingColors.Hairline, CircleShape)
                             .clickable(
                                 interactionSource = settingsInt,
@@ -262,9 +259,9 @@ fun TodayScreen(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Interactive Dot-Matrix Monk Hero (drag to ripple/displace dots!)
+            // Interactive Dot-Matrix Monk Hero (tap-only wavy ripple)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -305,7 +302,7 @@ fun TodayScreen(
 
                 if (!monkModeOn) {
                     Text(
-                        text = if (overLimit) "LIMIT EXCEEDED · TAP OR DRAG" else "DRAG OR TAP TO INTERACT",
+                        text = if (overLimit) "LIMIT REACHED · TAP" else "TAP TO INTERACT",
                         fontFamily = NothingFonts.Mono,
                         fontSize = 9.5.sp,
                         letterSpacing = 1.4.sp,
@@ -349,49 +346,15 @@ fun TodayScreen(
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(26.dp))
 
-            // Nothing X–style 3-bar readout strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(NothingColors.Surface1)
-                    .border(1.dp, NothingColors.Hairline, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                ReadoutMeter(
-                    label = "USED",
-                    valueText = "${(progress * 100).toInt()}%",
-                    fraction = progress,
-                    fillColor = if (overLimit) NothingColors.Red else NothingColors.White,
-                    modifier = Modifier.weight(1f)
-                )
-                ReadoutMeter(
-                    label = "LEFT",
-                    valueText = "${(dailyLimit - todayReels).coerceAtLeast(0)}",
-                    fraction = (1f - progress).coerceIn(0f, 1f),
-                    fillColor = NothingColors.White,
-                    modifier = Modifier.weight(1f)
-                )
-                ReadoutMeter(
-                    label = "STREAK",
-                    valueText = "${currentStreak}D",
-                    fraction = (currentStreak.coerceAtMost(30) / 30f).coerceAtLeast(if (currentStreak > 0) 0.12f else 0f),
-                    fillColor = if (currentStreak > 0) NothingColors.Yellow else NothingColors.White,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
+            // Pulled cleanly upward into the space formerly occupied by Used/Left/Streak bar
             NothingKicker(
                 text = "Controls",
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Nothing X 2-column Bento quick-action cards (controls pinned bottom)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -444,9 +407,11 @@ fun TodayScreen(
                     }
                 }
 
+                // Focus Mode / Pomodoro card redirecting straight to Focus tab
                 NothingCard(
-                    onClick = onAdjustDailyLimit,
-                    containerColor = NothingColors.Surface1,
+                    onClick = onOpenFocus,
+                    containerColor = if (focusTimerActive) NothingColors.Surface2 else NothingColors.Surface1,
+                    borderColor = if (focusTimerActive) NothingColors.Yellow.copy(alpha = 0.6f) else NothingColors.Hairline,
                     modifier = Modifier
                         .weight(1f)
                         .height(132.dp)
@@ -457,7 +422,7 @@ fun TodayScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Daily Cap",
+                                text = "Focus Mode",
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -465,11 +430,11 @@ fun TodayScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "$dailyLimit / DAY",
+                                text = focusStatusLabel,
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.2.sp,
-                                color = NothingColors.TextDim
+                                color = if (focusTimerActive) NothingColors.Yellow else NothingColors.TextDim
                             )
                         }
                         Row(
@@ -478,9 +443,9 @@ fun TodayScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Tune,
+                                imageVector = Icons.Outlined.HourglassEmpty,
                                 contentDescription = null,
-                                tint = NothingColors.White,
+                                tint = if (focusTimerActive) NothingColors.Yellow else NothingColors.White,
                                 modifier = Modifier.size(20.dp)
                             )
                             Icon(
@@ -493,57 +458,53 @@ fun TodayScreen(
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun ReadoutMeter(
-    label: String,
-    valueText: String,
-    fraction: Float,
-    fillColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(CircleShape)
-                .background(NothingColors.White.copy(alpha = 0.14f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(fillColor)
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                fontFamily = NothingFonts.Mono,
-                fontSize = 9.sp,
-                letterSpacing = 1.0.sp,
-                color = NothingColors.TextDim,
-                maxLines = 1,
-                overflow = TextOverflow.Clip
-            )
-            Text(
-                text = valueText,
-                fontFamily = NothingFonts.Mono,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = NothingColors.White,
-                maxLines = 1
-            )
+            Spacer(Modifier.height(10.dp))
+
+            // Clean compact Daily Cap row directly below
+            NothingCard(
+                onClick = onAdjustDailyLimit,
+                containerColor = NothingColors.Surface1,
+                contentPadding = 16.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = NothingColors.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Daily Cap",
+                                fontFamily = NothingFonts.Sans,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NothingColors.White
+                            )
+                            Text(
+                                text = "$dailyLimit REELS / DAY",
+                                fontFamily = NothingFonts.Mono,
+                                fontSize = 10.sp,
+                                letterSpacing = 1.1.sp,
+                                color = NothingColors.TextDim
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowOutward,
+                        contentDescription = null,
+                        tint = NothingColors.TextDim,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.brainguard.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -184,56 +185,214 @@ fun BlocksScreen(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(BrainColors.HealthyGreen.copy(alpha = 0.16f))
+                    .background(com.brainguard.app.ui.theme.NothingColors.Surface1)
+                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "Free · No Ads",
-                    color = BrainColors.HealthyGreen,
-                    fontSize = 11.sp,
+                    text = if (strictActive || reelsLockActive) "LOCKED" else "OPEN",
+                    fontFamily = com.brainguard.app.ui.theme.NothingFonts.Mono,
+                    color = if (strictActive || reelsLockActive) com.brainguard.app.ui.theme.NothingColors.Red else com.brainguard.app.ui.theme.NothingColors.GreyDim,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.2.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
 
-        BrainMascot(
-            drawableRes = when {
-                strictActive || reelsLockActive -> R.drawable.brain_strict
-                sleepActiveNow -> R.drawable.brain_referee
-                else -> R.drawable.brain_healthy
-            },
-            size = 116.dp,
-            showShadow = false
+        // 1. Monk Mode moved directly to the VERY TOP for instant access (no Monk hero above!)
+        SectionHeading(
+            text = "Monk Mode",
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, bottom = 10.dp)
         )
 
-        Spacer(Modifier.height(6.dp))
+        DarkCard(cornerRadius = 26.dp, containerColor = com.brainguard.app.ui.theme.NothingColors.Surface1) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (strictActive) com.brainguard.app.ui.theme.NothingColors.RedSubtle
+                                else com.brainguard.app.ui.theme.NothingColors.Surface2
+                            )
+                            .border(
+                                1.dp,
+                                if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red.copy(alpha = 0.5f)
+                                else com.brainguard.app.ui.theme.NothingColors.Hairline,
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            Icons.Rounded.Shield,
+                            null,
+                            tint = if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red else com.brainguard.app.ui.theme.NothingColors.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Monk Mode",
+                                color = scheme.onSurface,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = "Monk Mode info",
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { performCrispHaptic(context); showStrictInfoSheet = true }
+                            )
+                        }
+                        Text(
+                            text = if (strictActive) {
+                                "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}"
+                            } else {
+                                "Timed lock · 15 min to 2 days · No ending early"
+                            },
+                            color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red else scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
 
-        Text(
-            text = statusHeadline,
-            color = when {
-                strictActive || reelsLockActive -> BrainColors.WarningOrange
-                capHitNow -> scheme.primary
-                else -> scheme.onSurface
-            },
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = statusSubcopy,
-            color = if (strictActive || reelsLockActive) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.72f),
-            fontSize = 13.sp,
-            fontWeight = if (strictActive || reelsLockActive) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = TextAlign.Center
-        )
+                Spacer(Modifier.height(14.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(com.brainguard.app.ui.theme.NothingColors.Black)
+                        .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, RoundedCornerShape(18.dp))
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                ) {
+                    Text(
+                        text = if (strictApps.isEmpty()) {
+                            "No apps selected yet"
+                        } else {
+                            val names = strictApps.take(2).joinToString(", ") { it.appLabel }
+                            if (strictApps.size > 2) "$names +${strictApps.size - 2} more" else names
+                        },
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .expressivePressScale(strictAppsInteraction, 0.93f)
+                            .clip(CircleShape)
+                            .background(if (strictActive) com.brainguard.app.ui.theme.NothingColors.Surface2 else com.brainguard.app.ui.theme.NothingColors.White)
+                            .clickable(
+                                interactionSource = strictAppsInteraction,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context)
+                                    onOpenAppPicker(AppBucket.STRICT_MODE)
+                                }
+                            )
+                            .padding(horizontal = 13.dp, vertical = 9.dp)
+                    ) {
+                        Icon(
+                            if (strictActive) Icons.Rounded.Add else Icons.Rounded.Apps,
+                            null,
+                            tint = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
+                            color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = "Also block Reels & Shorts",
+                        color = scheme.onSurfaceVariant,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExpressiveSwitch(
+                        checked = settings.strictLockBlockReels,
+                        onCheckedChange = { checked ->
+                            if (!(strictActive && settings.strictLockBlockReels && !checked)) {
+                                onToggleStrictBlockReels(checked)
+                            }
+                        },
+                        enabled = !(strictActive && settings.strictLockBlockReels),
+                        checkedTrackColor = com.brainguard.app.ui.theme.NothingColors.White,
+                        checkedThumbColor = com.brainguard.app.ui.theme.NothingColors.Black
+                    )
+                }
+
+                if (strictActive) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(com.brainguard.app.ui.theme.NothingColors.RedSubtle)
+                            .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Red.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                    ) {
+                        Text(
+                            text = "${BlockEvaluator.formatUnlockCountdown(strictRemaining)} — ${BlockEvaluator.formatStudyMotivation(strictRemaining)}",
+                            color = com.brainguard.app.ui.theme.NothingColors.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Cream3DButton(
+                    text = if (strictActive) {
+                        "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
+                    } else {
+                        "Start Monk Mode"
+                    },
+                    leadingIcon = Icons.Rounded.Lock,
+                    enabled = !strictActive,
+                    strongHaptic = true,
+                    onClick = { showStrictDurationSheet = true }
+                )
+            }
+        }
 
         Spacer(Modifier.height(22.dp))
 
-        // 1. Rules Section — Pixel-style M3E segmented group (2.5dp gap, zero borders)
+        // 2. Rules Section
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -247,7 +406,8 @@ fun BlocksScreen(
                 modifier = Modifier
                     .expressivePressScale(addRuleInteraction, 0.92f)
                     .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh)
+                    .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
+                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
                     .clickable(
                         interactionSource = addRuleInteraction,
                         indication = null,
@@ -281,7 +441,7 @@ fun BlocksScreen(
 
         Spacer(Modifier.height(22.dp))
 
-        // 2. Sleep Window Card (separate nightly app bucket)
+        // 3. Sleep Window Card (separate nightly app bucket)
         SectionHeading(
             text = "Nightly cutoff",
             modifier = Modifier
@@ -289,7 +449,7 @@ fun BlocksScreen(
                 .padding(start = 4.dp, bottom = 10.dp)
         )
 
-        DarkCard(cornerRadius = 26.dp, containerColor = scheme.surfaceContainerLow) {
+        DarkCard(cornerRadius = 26.dp, containerColor = com.brainguard.app.ui.theme.NothingColors.Surface1) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -300,13 +460,14 @@ fun BlocksScreen(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(CircleShape)
-                            .background(scheme.tertiaryContainer)
+                            .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
+                            .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
                     ) {
                         Icon(
                             Icons.Rounded.Bedtime,
                             null,
-                            tint = scheme.tertiary,
-                            modifier = Modifier.size(21.dp)
+                            tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -325,15 +486,15 @@ fun BlocksScreen(
                         )
                         Text(
                             text = "${formatMinuteWindow(settings.sleepWindowStartMinute, settings.sleepWindowEndMinute)} · Every night",
-                            color = if (sleepActiveNow) scheme.tertiary else scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = if (sleepActiveNow) com.brainguard.app.ui.theme.NothingColors.Yellow else scheme.onSurfaceVariant.copy(alpha = 0.7f),
                             fontSize = 12.sp
                         )
                     }
                     ExpressiveSwitch(
                         checked = settings.sleepWindowEnabled,
                         onCheckedChange = onToggleSleepWindow,
-                        checkedTrackColor = scheme.tertiary,
-                        checkedThumbColor = scheme.onTertiary
+                        checkedTrackColor = com.brainguard.app.ui.theme.NothingColors.White,
+                        checkedThumbColor = com.brainguard.app.ui.theme.NothingColors.Black
                     )
                 }
 
@@ -345,7 +506,8 @@ fun BlocksScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.surfaceContainer)
+                        .background(com.brainguard.app.ui.theme.NothingColors.Black)
+                        .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, RoundedCornerShape(18.dp))
                         .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                 ) {
                     Text(
@@ -369,7 +531,7 @@ fun BlocksScreen(
                         modifier = Modifier
                             .expressivePressScale(sleepAppsInteraction, 0.93f)
                             .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh)
+                            .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
                             .clickable(
                                 interactionSource = sleepAppsInteraction,
                                 indication = null,
@@ -392,185 +554,6 @@ fun BlocksScreen(
                 }
             }
         }
-
-        Spacer(Modifier.height(22.dp))
-
-        // 3. Timed Strict Mode Card (separate productivity lock — NO always block!)
-        SectionHeading(
-            text = "Productivity lock",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, bottom = 10.dp)
-        )
-
-        DarkCard(cornerRadius = 26.dp, containerColor = scheme.surfaceContainerLow) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(BrainColors.WarningOrange.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            Icons.Rounded.Shield,
-                            null,
-                            tint = BrainColors.WarningOrange,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Monk Mode",
-                                color = scheme.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = "Monk Mode info",
-                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { performCrispHaptic(context); showStrictInfoSheet = true }
-                            )
-                        }
-                        Text(
-                            text = if (strictActive) {
-                                "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}"
-                            } else {
-                                "Timed lock · 15 min to 2 days · No ending early"
-                            },
-                            color = if (strictActive) BrainColors.WarningOrange else scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.surfaceContainer)
-                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                ) {
-                    Text(
-                        text = if (strictApps.isEmpty()) {
-                            "No apps selected yet"
-                        } else {
-                            val names = strictApps.take(2).joinToString(", ") { it.appLabel }
-                            if (strictApps.size > 2) "$names +${strictApps.size - 2} more" else names
-                        },
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .expressivePressScale(strictAppsInteraction, 0.93f)
-                            .clip(CircleShape)
-                            .background(if (strictActive) BrainColors.WarningOrange.copy(alpha = 0.18f) else scheme.primary)
-                            .clickable(
-                                interactionSource = strictAppsInteraction,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context)
-                                    onOpenAppPicker(AppBucket.STRICT_MODE)
-                                }
-                            )
-                            .padding(horizontal = 13.dp, vertical = 9.dp)
-                    ) {
-                        Icon(
-                            if (strictActive) Icons.Rounded.Add else Icons.Rounded.Apps,
-                            null,
-                            tint = if (strictActive) BrainColors.WarningOrange else scheme.onPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
-                            color = if (strictActive) BrainColors.WarningOrange else scheme.onPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                ) {
-                    Text(
-                        text = "Also block Reels & Shorts",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ExpressiveSwitch(
-                        checked = settings.strictLockBlockReels,
-                        onCheckedChange = { checked ->
-                            if (!(strictActive && settings.strictLockBlockReels && !checked)) {
-                                onToggleStrictBlockReels(checked)
-                            }
-                        },
-                        enabled = !(strictActive && settings.strictLockBlockReels),
-                        checkedTrackColor = BrainColors.WarningOrange,
-                        checkedThumbColor = BrainColors.EspressoInk
-                    )
-                }
-
-                if (strictActive) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(BrainColors.WarningOrange.copy(alpha = 0.14f))
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
-                    ) {
-                        Text(
-                            text = "${BlockEvaluator.formatUnlockCountdown(strictRemaining)} — ${BlockEvaluator.formatStudyMotivation(strictRemaining)}",
-                            color = scheme.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        Cream3DButton(
-            text = if (strictActive) {
-                "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
-            } else {
-                "Start Monk Mode"
-            },
-            leadingIcon = Icons.Rounded.Lock,
-            enabled = !strictActive,
-            strongHaptic = true,
-            onClick = { showStrictDurationSheet = true }
-        )
 
         Spacer(
             Modifier

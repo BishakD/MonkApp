@@ -2,13 +2,14 @@ package com.brainguard.app.ui.screens
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
-import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,55 +25,59 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.FormatSize
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.brainguard.app.BuildConfig
 import com.brainguard.app.data.BlockStyle
 import com.brainguard.app.data.CounterSize
 import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.TrackedPlatform
-import com.brainguard.app.ui.components.ConnectedToggleGroup
-import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
-import com.brainguard.app.ui.components.SectionHeading
-import com.brainguard.app.ui.components.SegmentPosition
+import com.brainguard.app.ui.components.NothingKicker
+import com.brainguard.app.ui.components.NothingSegmentedPill
+import com.brainguard.app.ui.components.NothingSwitch
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
-import com.brainguard.app.ui.theme.BrainColors
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.util.PermissionUtils
 import com.brainguard.app.widget.BrainGuardWidgetReceiver
 
+/**
+ * Gemini-inspired continuous stacked Settings groups on pure #000000 AMOLED black.
+ * Appearance & motion section removed completely (app always runs pure Nothing OS AMOLED).
+ */
 @Composable
 fun SettingsScreen(
     settings: GuardSettings,
@@ -85,36 +90,34 @@ fun SettingsScreen(
     onCycleBlockStyle: (BlockStyle) -> Unit,
     onCycleCooldown: (Int) -> Unit,
     onTogglePlatform: (String, Boolean) -> Unit,
-    onToggleDynamicColor: (Boolean) -> Unit,
-    onToggleCalmerMotion: (Boolean) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onToggleDynamicColor: (Boolean) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onToggleCalmerMotion: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     val backInteraction = remember { MutableInteractionSource() }
-    val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
+            .background(NothingColors.Black)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // Minimal centered Gemini-style top header on pure black
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 18.dp)
+                .padding(top = 8.dp, bottom = 18.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(48.dp)
-                    .expressivePressScale(backInteraction, 0.90f)
+                    .size(44.dp)
+                    .align(Alignment.CenterStart)
+                    .expressivePressScale(backInteraction, 0.92f)
                     .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh)
                     .clickable(
                         interactionSource = backInteraction,
                         indication = null,
@@ -125,14 +128,20 @@ fun SettingsScreen(
                         }
                     )
             ) {
-                Icon(Icons.Rounded.ChevronLeft, "Back", tint = scheme.onSurface)
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(22.dp)
+                )
             }
-            Spacer(Modifier.width(12.dp))
             Text(
                 text = "Settings",
-                color = scheme.onSurface,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.Center)
             )
         }
 
@@ -143,84 +152,83 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(bottom = 14.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(BrainColors.WarningOrange.copy(alpha = 0.14f))
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.Red.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Icon(Icons.Rounded.Lock, null, tint = BrainColors.WarningOrange, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Outlined.Lock, null, tint = NothingColors.Red, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Monk Mode is active — options that could bypass your lock are frozen until the timer ends.",
-                    color = scheme.primary,
+                    text = "Monk Mode is active — bypass options are locked until the timer ends.",
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.White,
                     fontSize = 12.sp
                 )
             }
         }
 
-        // Core preferences segmented group
-        SectionHeading(
+        // Group 1: Counter & limits (continuous stacked card with hairline dividers)
+        NothingKicker(
             text = "Counter & limits",
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
         )
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.FIRST,
-                onClick = onOpenDailyLimit,
-                containerColor = scheme.surfaceContainerLow
+        StackedSettingsGroup {
+            StackedRowItem(
+                icon = Icons.Outlined.Speed,
+                title = "Daily limit",
+                value = if (strictModeActive) "${settings.dailyLimit} (max)" else "${settings.dailyLimit} reels",
+                valueColor = if (strictModeActive) NothingColors.Red else NothingColors.GreyDim,
+                onClick = {
+                    performCrispHaptic(context)
+                    onOpenDailyLimit()
+                }
+            )
+            GroupDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.Speed,
-                    title = "Daily limit",
-                    value = if (strictModeActive) "${settings.dailyLimit} reels (max)" else "${settings.dailyLimit} reels",
-                    valueColor = if (strictModeActive) BrainColors.WarningOrange else scheme.onSurfaceVariant
-                )
-            }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.FormatSize, null, tint = scheme.primary, modifier = Modifier.size(21.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = "Counter pill size",
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = settings.counterSize.label,
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    ConnectedToggleGroup(
-                        options = CounterSize.entries,
-                        selected = settings.counterSize,
-                        labelOf = { size ->
-                            when (size) {
-                                CounterSize.SMALL -> "S"
-                                CounterSize.MEDIUM -> "M"
-                                CounterSize.LARGE -> "L"
-                                CounterSize.HIDDEN -> "Off"
-                            }
-                        },
-                        onSelect = onCycleCounterSize
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.FormatSize, null, tint = NothingColors.White, modifier = Modifier.size(21.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Counter pill size",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = settings.counterSize.label,
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.GreyDim,
+                        fontSize = 11.sp
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                val sizes = CounterSize.entries
+                NothingSegmentedPill(
+                    options = sizes.map {
+                        when (it) {
+                            CounterSize.SMALL -> "S"
+                            CounterSize.MEDIUM -> "M"
+                            CounterSize.LARGE -> "L"
+                            CounterSize.HIDDEN -> "Off"
+                        }
+                    },
+                    selectedIndex = sizes.indexOf(settings.counterSize).coerceAtLeast(0),
+                    onSelect = { idx -> onCycleCounterSize(sizes[idx]) }
+                )
             }
-
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
+            GroupDivider()
+            StackedRowItem(
+                icon = Icons.Outlined.GridView,
+                title = "Add Home widget",
+                value = "Pin",
                 onClick = {
+                    performCrispHaptic(context)
                     runCatching {
                         val awm = AppWidgetManager.getInstance(context)
                         if (awm.isRequestPinAppWidgetSupported) {
@@ -231,268 +239,186 @@ fun SettingsScreen(
                             )
                         }
                     }
-                },
-                containerColor = scheme.surfaceContainerLow
+                }
+            )
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        // Group 2: Blocking behavior (continuous stacked card)
+        NothingKicker(
+            text = "Blocking behavior",
+            modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
+        )
+        StackedSettingsGroup {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .alpha(if (strictModeActive) 0.55f else 1f)
             ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.GridView,
-                    title = "Add Home widget",
-                    value = "Pin"
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (strictModeActive) Icons.Outlined.Lock else Icons.Outlined.Layers,
+                        null,
+                        tint = if (strictModeActive) NothingColors.Red else NothingColors.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Block style",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (strictModeActive) "Locked" else settings.blockStyle.label,
+                        fontFamily = NothingFonts.Mono,
+                        color = if (strictModeActive) NothingColors.Red else NothingColors.GreyDim,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                val styles = BlockStyle.entries
+                val activeStyle = if (strictModeActive) BlockStyle.OVERLAY_AND_BACK else settings.blockStyle
+                NothingSegmentedPill(
+                    options = listOf("Shield+", "Shield", "Bounce"),
+                    selectedIndex = styles.indexOf(activeStyle).coerceAtLeast(0),
+                    onSelect = { idx -> if (!strictModeActive) onCycleBlockStyle(styles[idx]) }
                 )
             }
+            GroupDivider()
+            StackedRowItem(
+                icon = if (strictModeActive) Icons.Outlined.Lock else Icons.Outlined.Timer,
+                title = "Snooze wait pause",
+                value = if (strictModeActive) "Locked" else if (settings.cooldownSeconds == 0) "Off" else "${settings.cooldownSeconds}s",
+                valueColor = if (strictModeActive) NothingColors.Red else NothingColors.GreyDim,
+                enabled = !strictModeActive,
+                onClick = {
+                    performCrispHaptic(context)
+                    val options = listOf(0, 15, 30, 60, 120)
+                    val idx = options.indexOf(settings.cooldownSeconds).takeIf { it >= 0 } ?: 2
+                    onCycleCooldown(options[(idx + 1) % options.size])
+                }
+            )
         }
 
-        Spacer(Modifier.height(20.dp))
-        SectionHeading(
-            text = "Appearance & motion",
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.FIRST,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Rounded.Palette, null, tint = scheme.primary, modifier = Modifier.size(21.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Dynamic color (Material You)",
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (supportsDynamicColor) "Match your Pixel/Android wallpaper palette" else "Requires Android 12+",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    ExpressiveSwitch(
-                        checked = settings.useDynamicColor && supportsDynamicColor,
-                        onCheckedChange = onToggleDynamicColor,
-                        enabled = supportsDynamicColor
-                    )
-                }
-            }
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Rounded.Animation, null, tint = scheme.primary, modifier = Modifier.size(21.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Calmer motion",
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (settings.calmerMotion) "Standard damped springs" else "Bouncy Pixel Expressive springs",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    ExpressiveSwitch(
-                        checked = settings.calmerMotion,
-                        onCheckedChange = onToggleCalmerMotion
-                    )
-                }
-            }
-        }
+        Spacer(Modifier.height(22.dp))
 
-        Spacer(Modifier.height(20.dp))
-        SectionHeading(
-            text = "Blocking behavior",
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
+        // Group 3: Tracked apps (continuous stacked card)
+        NothingKicker(
+            text = "Tracked short-form apps",
+            modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
         )
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.FIRST,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Column(
+        StackedSettingsGroup {
+            TrackedPlatform.entries.forEachIndexed { idx, platform ->
+                val enabled = platform.key in settings.enabledPlatforms
+                val switchLocked = strictModeActive && settings.strictLockBlockReels && enabled
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (strictModeActive) Icons.Rounded.Lock else Icons.Rounded.Layers,
-                            null,
-                            tint = if (strictModeActive) scheme.onSurfaceVariant else scheme.primary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = "Block style",
-                            color = if (strictModeActive) scheme.onSurfaceVariant else scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = if (strictModeActive) "Locked" else settings.blockStyle.label,
-                            color = if (strictModeActive) BrainColors.WarningOrange else scheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    ConnectedToggleGroup(
-                        options = BlockStyle.entries,
-                        selected = if (strictModeActive) BlockStyle.OVERLAY_AND_BACK else settings.blockStyle,
-                        labelOf = { style ->
-                            when (style) {
-                                BlockStyle.OVERLAY_AND_BACK -> "Shield+"
-                                BlockStyle.OVERLAY_ONLY -> "Shield"
-                                BlockStyle.EXIT_ONLY -> "Bounce"
-                            }
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (enabled) NothingColors.Red else NothingColors.Surface3)
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = if (switchLocked) "${platform.displayName} (locked)" else platform.displayName,
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NothingSwitch(
+                        checked = enabled,
+                        onCheckedChange = { checked ->
+                            if (!(switchLocked && !checked)) onTogglePlatform(platform.key, checked)
                         },
-                        enabled = !strictModeActive,
-                        onSelect = onCycleBlockStyle
+                        enabled = !switchLocked
                     )
                 }
-            }
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
-                onClick = {
-                    val options = listOf(0, 15, 30, 60, 120)
-                    val idx = options.indexOf(settings.cooldownSeconds).takeIf { it >= 0 } ?: 2
-                    onCycleCooldown(options[(idx + 1) % options.size])
-                },
-                enabled = !strictModeActive,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                SettingsRowContent(
-                    icon = if (strictModeActive) Icons.Rounded.Lock else Icons.Rounded.Timer,
-                    title = "Snooze wait pause",
-                    value = if (strictModeActive) "Disabled in Monk" else if (settings.cooldownSeconds == 0) "Off" else "${settings.cooldownSeconds}s",
-                    valueColor = if (strictModeActive) BrainColors.WarningOrange else scheme.onSurfaceVariant,
-                    enabled = !strictModeActive
-                )
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-        SectionHeading(
-            text = "Tracked short-form apps",
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            TrackedPlatform.entries.forEachIndexed { idx, platform ->
-                val enabled = platform.key in settings.enabledPlatforms
-                val switchLocked = strictModeActive && settings.strictLockBlockReels && enabled
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.of(TrackedPlatform.entries.size, idx),
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(Color(platform.accentColorHex))
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = if (switchLocked) "${platform.displayName} (locked)" else platform.displayName,
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExpressiveSwitch(
-                            checked = enabled,
-                            onCheckedChange = { checked ->
-                                if (!(switchLocked && !checked)) onTogglePlatform(platform.key, checked)
-                            },
-                            enabled = !switchLocked
-                        )
-                    }
+                if (idx < TrackedPlatform.entries.lastIndex) {
+                    GroupDivider()
                 }
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-        SectionHeading(
+        Spacer(Modifier.height(22.dp))
+
+        // Group 4: System health (continuous stacked card)
+        NothingKicker(
             text = "System health",
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
         )
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.FIRST,
-                onClick = { PermissionUtils.openAccessibilitySettings(context) },
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.Shield,
-                    title = "Accessibility service",
-                    value = if (accessibilityOk) "On" else "Fix",
-                    valueColor = if (accessibilityOk) BrainColors.HealthyGreen else BrainColors.WarningOrange
-                )
-            }
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                onClick = { PermissionUtils.openOverlaySettings(context) },
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.Layers,
-                    title = "Display over other apps",
-                    value = if (overlayOk) "On" else "Fix",
-                    valueColor = if (overlayOk) BrainColors.HealthyGreen else BrainColors.WarningOrange
-                )
-            }
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.MIDDLE,
-                onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) },
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    title = "Unrestricted battery",
-                    value = if (batteryOk) "On" else "Recommended",
-                    valueColor = if (batteryOk) BrainColors.HealthyGreen else BrainColors.WarningOrange
-                )
-            }
-            var uninstallLockOn by remember { mutableStateOf(PermissionUtils.isUninstallLockEnabled(context)) }
-            LaunchedEffect(strictModeActive) {
-                uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
-            }
-            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-            DisposableEffect(lifecycleOwner) {
-                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
-                    }
+        var uninstallLockOn by remember { mutableStateOf(PermissionUtils.isUninstallLockEnabled(context)) }
+        LaunchedEffect(strictModeActive) {
+            uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
+        }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val obs = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
                 }
-                lifecycleOwner.lifecycle.addObserver(obs)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.LAST,
+            lifecycleOwner.lifecycle.addObserver(obs)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        }
+
+        StackedSettingsGroup {
+            StackedRowItem(
+                icon = Icons.Outlined.Shield,
+                title = "Accessibility service",
+                value = if (accessibilityOk) "On" else "Fix",
+                valueColor = if (accessibilityOk) NothingColors.White else NothingColors.Red,
+                onClick = {
+                    performCrispHaptic(context)
+                    PermissionUtils.openAccessibilitySettings(context)
+                }
+            )
+            GroupDivider()
+            StackedRowItem(
+                icon = Icons.Outlined.Layers,
+                title = "Display over other apps",
+                value = if (overlayOk) "On" else "Fix",
+                valueColor = if (overlayOk) NothingColors.White else NothingColors.Red,
+                onClick = {
+                    performCrispHaptic(context)
+                    PermissionUtils.openOverlaySettings(context)
+                }
+            )
+            GroupDivider()
+            StackedRowItem(
+                icon = Icons.Outlined.BatteryChargingFull,
+                title = "Unrestricted battery",
+                value = if (batteryOk) "On" else "Recommended",
+                valueColor = if (batteryOk) NothingColors.White else NothingColors.Yellow,
+                onClick = {
+                    performCrispHaptic(context)
+                    PermissionUtils.requestIgnoreBatteryOptimizations(context)
+                }
+            )
+            GroupDivider()
+            StackedRowItem(
+                icon = Icons.Outlined.Lock,
+                title = "Uninstall lock",
+                value = when {
+                    uninstallLockOn && strictModeActive -> "Locked"
+                    uninstallLockOn -> "On"
+                    else -> "Recommended"
+                },
+                valueColor = if (uninstallLockOn) NothingColors.White else NothingColors.Yellow,
                 enabled = !(strictModeActive && uninstallLockOn),
                 onClick = {
+                    performCrispHaptic(context)
                     if (uninstallLockOn) {
                         if (!strictModeActive) {
                             PermissionUtils.disableUninstallLock(context)
@@ -501,78 +427,102 @@ fun SettingsScreen(
                     } else {
                         PermissionUtils.requestUninstallLock(context)
                     }
-                },
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                SettingsRowContent(
-                    icon = Icons.Rounded.Lock,
-                    title = "Uninstall lock",
-                    value = when {
-                        uninstallLockOn && strictModeActive -> "Locked"
-                        uninstallLockOn -> "On"
-                        else -> "Recommended"
-                    },
-                    valueColor = when {
-                        uninstallLockOn -> BrainColors.HealthyGreen
-                        else -> BrainColors.WarningOrange
-                    },
-                    enabled = !(strictModeActive && uninstallLockOn)
-                )
-            }
+                }
+            )
         }
 
         Spacer(Modifier.height(22.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "Monk App v${BuildConfig.VERSION_NAME} · Local tracking · Optional Friends sync",
-                color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                fontSize = 11.sp
-            )
-        }
+        Text(
+            text = "MONK APP v${BuildConfig.VERSION_NAME}",
+            fontFamily = NothingFonts.Mono,
+            color = NothingColors.TextMuted,
+            fontSize = 10.sp,
+            letterSpacing = 1.4.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
         Spacer(
             Modifier
                 .navigationBarsPadding()
-                .height(30.dp)
+                .height(34.dp)
         )
     }
 }
 
 @Composable
-private fun SettingsRowContent(
+private fun StackedSettingsGroup(
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.Hairline, RoundedCornerShape(24.dp)),
+        content = content
+    )
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 1.dp,
+        color = NothingColors.White.copy(alpha = 0.08f)
+    )
+}
+
+@Composable
+private fun StackedRowItem(
     icon: ImageVector,
     title: String,
-    value: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    enabled: Boolean = true
+    value: String = "",
+    valueColor: Color = NothingColors.GreyDim,
+    enabled: Boolean = true,
+    onClick: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val inter = remember { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(
+                enabled = enabled,
+                interactionSource = inter,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 16.dp)
     ) {
         Icon(
-            icon,
-            null,
-            tint = if (enabled) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.5f),
+            imageVector = icon,
+            contentDescription = null,
+            tint = NothingColors.White,
             modifier = Modifier.size(21.dp)
         )
         Spacer(Modifier.width(14.dp))
         Text(
-            title,
-            color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.5f),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            text = title,
+            fontFamily = NothingFonts.Sans,
+            color = NothingColors.White,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Normal,
             modifier = Modifier.weight(1f)
         )
         if (value.isNotEmpty()) {
-            Text(value, color = valueColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = value,
+                fontFamily = NothingFonts.Mono,
+                color = valueColor,
+                fontSize = 11.5.sp
+            )
             Spacer(Modifier.width(6.dp))
         }
-        Icon(Icons.Rounded.ChevronRight, null, tint = scheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = NothingColors.TextDim,
+            modifier = Modifier.size(19.dp)
+        )
     }
 }

@@ -19,22 +19,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,15 +39,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.data.StreakDayStatus
 import com.brainguard.app.data.StreakSnapshot
-import com.brainguard.app.ui.components.AnimatedReelCount
 import com.brainguard.app.ui.components.CircularStatRing
-import com.brainguard.app.ui.components.DarkCard
 import com.brainguard.app.ui.components.FlameGlyph
-import com.brainguard.app.ui.components.SectionHeading
+import com.brainguard.app.ui.components.NothingCard
+import com.brainguard.app.ui.components.NothingKicker
 import com.brainguard.app.ui.components.expressivePressScale
-import com.brainguard.app.ui.components.rememberHeroBlobShape
 import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.BrainColors
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -62,52 +59,40 @@ fun StreakScreen(
     dailyLimit: Int,
     onBack: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val isDefaultWarm = scheme.primary == BrainColors.CreamTop
-    val cookieShape = rememberHeroBlobShape(softBurst = false)
     val backInteraction = remember { MutableInteractionSource() }
 
     val today = LocalDate.now()
     val yearMonth = YearMonth.from(today)
-    val monthTitle = yearMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault())
+    val monthTitle = yearMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault()).uppercase()
     val firstDay = yearMonth.atDay(1)
-    // Monday-based column offset (0..6)
     val startOffset = firstDay.dayOfWeek.value - 1
     val daysInMonth = yearMonth.lengthOfMonth()
+
+    val saverWord = if (snapshot.freezesLeft == 1) "streak saver" else "streak savers"
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        if (isDefaultWarm) Color(0x55713A00) else scheme.primaryContainer.copy(alpha = 0.28f),
-                        Color.Transparent,
-                        Color.Transparent
-                    )
-                )
-            )
+            .background(NothingColors.Black)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 18.dp)
     ) {
-        // Header
+        // Minimal pure black header
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 18.dp)
+                .padding(top = 8.dp, bottom = 18.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
                     .align(Alignment.CenterStart)
-                    .expressivePressScale(backInteraction, 0.90f)
+                    .expressivePressScale(backInteraction, 0.92f)
                     .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh)
                     .clickable(
                         interactionSource = backInteraction,
                         indication = null,
@@ -119,106 +104,116 @@ fun StreakScreen(
                     )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
+                    imageVector = Icons.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = scheme.onSurface,
-                    modifier = Modifier.size(24.dp)
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
             Text(
                 text = "Streak",
-                color = scheme.onSurface,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.ExtraBold,
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.Center)
             )
         }
 
-        // Large coral-orange-to-red gradient ring with odometer streak count
         CircularStatRing(
             progress = 1f,
             ringBrush = BrainColors.StreakRingBrush,
-            size = 200.dp,
-            strokeWidth = 9.dp
+            size = 196.dp,
+            strokeWidth = 6.dp
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FlameGlyph(size = 34.dp)
+                FlameGlyph(size = 30.dp)
                 Spacer(Modifier.height(2.dp))
-                AnimatedReelCount(
-                    count = snapshot.currentStreak,
-                    color = scheme.onSurface,
-                    fontSize = 56.sp,
-                    fontWeight = FontWeight.Black
+                Text(
+                    text = "${snapshot.currentStreak}",
+                    fontFamily = NothingFonts.DotMatrix,
+                    color = NothingColors.White,
+                    fontSize = 54.sp,
+                    fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "day streak",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
+                    text = "DAY STREAK",
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.GreyDim,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.4.sp
                 )
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         Text(
-            text = "Stay under $dailyLimit to reach day ${snapshot.currentStreak + 1}",
-            color = scheme.onSurfaceVariant,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            text = if (snapshot.todayQualifies) {
+                "Stay under $dailyLimit to reach day ${snapshot.currentStreak + 1}"
+            } else {
+                "Daily limit of $dailyLimit hit today"
+            },
+            fontFamily = NothingFonts.Mono,
+            color = if (snapshot.todayQualifies) NothingColors.GreyDim else NothingColors.Red,
+            fontSize = 11.5.sp,
             textAlign = TextAlign.Center
         )
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(20.dp))
 
-        // Monthly flame calendar card
-        DarkCard(cornerRadius = 28.dp, containerColor = scheme.surfaceContainerLow) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                SectionHeading(
-                    text = monthTitle,
-                    modifier = Modifier.padding(start = 2.dp, bottom = 12.dp)
-                )
+        // Monthly calendar card on pure dark hairline
+        NothingCard(
+            containerColor = NothingColors.Surface1,
+            borderColor = NothingColors.Hairline,
+            contentPadding = 16.dp
+        ) {
+            NothingKicker(
+                text = monthTitle,
+                modifier = Modifier.padding(start = 4.dp, bottom = 12.dp)
+            )
 
-                val totalCells = startOffset + daysInMonth
-                val rows = (totalCells + 6) / 7
-                for (r in 0 until rows) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 5.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        for (c in 0 until 7) {
-                            val cellIndex = r * 7 + c
-                            val dayNum = cellIndex - startOffset + 1
-                            if (dayNum in 1..daysInMonth) {
-                                val date = yearMonth.atDay(dayNum)
-                                val status = snapshot.dayStatuses[date] ?: StreakDayStatus.NONE
-                                val isToday = date == today
-                                CalendarDayCell(
-                                    dayNum = dayNum,
-                                    status = status,
-                                    isToday = isToday,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
+            val totalCells = startOffset + daysInMonth
+            val rows = (totalCells + 6) / 7
+            for (r in 0 until rows) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    for (c in 0 until 7) {
+                        val cellIndex = r * 7 + c
+                        val dayNum = cellIndex - startOffset + 1
+                        if (dayNum in 1..daysInMonth) {
+                            val date = yearMonth.atDay(dayNum)
+                            val status = snapshot.dayStatuses[date] ?: StreakDayStatus.NONE
+                            val isToday = date == today
+                            CalendarDayCell(
+                                dayNum = dayNum,
+                                status = status,
+                                isToday = isToday,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
-        // Freezes & Best split card with Cookie9Sided M3E accent badges
-        DarkCard(cornerRadius = 26.dp, containerColor = scheme.surfaceContainerLow) {
+        // Monthly 2 Streak Savers & Best split card
+        NothingCard(
+            containerColor = NothingColors.Surface1,
+            borderColor = NothingColors.Hairline,
+            contentPadding = 16.dp
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -227,62 +222,56 @@ fun StreakScreen(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(cookieShape)
-                            .background(scheme.surfaceContainerHigh)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(NothingColors.Surface2)
+                            .border(1.dp, NothingColors.Hairline, CircleShape)
                     ) {
-                        FlameGlyph(frozen = true, size = 24.dp)
+                        FlameGlyph(frozen = true, size = 22.dp)
                     }
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "${snapshot.freezesLeft} freezes left",
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "${snapshot.freezesLeft} $saverWord remaining",
+                            fontFamily = NothingFonts.Sans,
+                            color = NothingColors.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Refills every Monday",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
+                            text = "2 / month · Refills 1st",
+                            fontFamily = NothingFonts.Mono,
+                            color = NothingColors.TextDim,
+                            fontSize = 10.sp
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "Best",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = "${snapshot.bestStreak} days",
-                            color = scheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(cookieShape)
-                            .background(scheme.primaryContainer)
-                    ) {
-                        FlameGlyph(frozen = false, size = 22.dp)
-                    }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "BEST",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 1.2.sp
+                    )
+                    Text(
+                        text = "${snapshot.bestStreak}D",
+                        fontFamily = NothingFonts.DotMatrix,
+                        color = NothingColors.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
         Text(
             text = "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
-            color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
-            fontSize = 13.sp,
+            fontFamily = NothingFonts.Mono,
+            color = NothingColors.TextDim,
+            fontSize = 10.5.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 12.dp)
         )
@@ -290,7 +279,7 @@ fun StreakScreen(
         Spacer(
             Modifier
                 .navigationBarsPadding()
-                .height(28.dp)
+                .height(36.dp)
         )
     }
 }
@@ -302,16 +291,25 @@ private fun CalendarDayCell(
     isToday: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(22.dp)) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(18.dp)) {
             when (status) {
-                StreakDayStatus.HIT -> FlameGlyph(frozen = false, size = 19.dp)
-                StreakDayStatus.FROZEN -> FlameGlyph(frozen = true, size = 19.dp)
-                else -> Spacer(Modifier.size(19.dp))
+                StreakDayStatus.HIT -> Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(NothingColors.Red)
+                )
+                StreakDayStatus.FROZEN -> Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(NothingColors.Yellow)
+                )
+                else -> Spacer(Modifier.size(6.dp))
             }
         }
         Spacer(Modifier.height(2.dp))
@@ -322,17 +320,17 @@ private fun CalendarDayCell(
                 .let { m ->
                     if (isToday) {
                         m.clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh)
-                            .border(1.5.dp, scheme.primary, CircleShape)
+                            .background(NothingColors.Surface2)
+                            .border(1.5.dp, NothingColors.White, CircleShape)
                     } else m
                 }
         ) {
             Text(
                 text = "$dayNum",
-                color = if (isToday) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                fontSize = 12.sp,
-                fontWeight = if (isToday) FontWeight.ExtraBold else FontWeight.Medium,
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                fontFamily = NothingFonts.Mono,
+                color = if (isToday) NothingColors.White else NothingColors.TextDim,
+                fontSize = 11.sp,
+                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
             )
         }
     }

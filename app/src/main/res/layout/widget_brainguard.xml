@@ -1,80 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Uses @android:id/background so Android 12-16 launchers natively morph/expand the widget into MainActivity and retract back to this exact widget bounds on close! -->
+<!-- Pure Nothing OS AMOLED dot-matrix widget (zero monk). Keeps @android:id/background for smooth launcher launch/retract morph. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_bg_cream"
-    android:padding="14dp">
+    android:background="@drawable/widget_bg_cream">
 
-    <!-- Top-right Streak Pill -->
-    <LinearLayout
-        android:id="@+id/widget_streak_pill"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:background="@drawable/widget_streak_pill"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingTop="3dp"
-        android:paddingEnd="9dp"
-        android:paddingBottom="3dp">
-
-        <ImageView
-            android:layout_width="12dp"
-            android:layout_height="12dp"
-            android:contentDescription="Streak flame"
-            android:src="@drawable/ic_widget_flame" />
-
-        <TextView
-            android:id="@+id/widget_streak_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:fontFamily="monospace"
-            android:text="0"
-            android:textColor="#FFC700"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Center Monk + Daily Count -->
-    <LinearLayout
+    <ImageView
+        android:id="@+id/widget_dot_canvas"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:paddingTop="6dp">
-
-        <ImageView
-            android:id="@+id/widget_mascot"
-            android:layout_width="50dp"
-            android:layout_height="50dp"
-            android:contentDescription="Monk mascot"
-            android:scaleType="fitCenter"
-            android:src="@drawable/brain_healthy" />
-
-        <TextView
-            android:id="@+id/widget_count"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:fontFamily="monospace"
-            android:fontFeatureSettings="tnum"
-            android:text="0"
-            android:textColor="#FFFFFF"
-            android:textSize="32sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:letterSpacing="0.12"
-            android:text="REELS"
-            android:textColor="#B1B3B3"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-    </LinearLayout>
+        android:contentDescription="Daily reels dot-matrix counter"
+        android:scaleType="fitXY" />
 </FrameLayout>

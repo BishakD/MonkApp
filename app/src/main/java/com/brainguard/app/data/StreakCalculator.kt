@@ -1,33 +1,38 @@
 package com.brainguard.app.data
 
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
+import java.time.YearMonth
 
 /**
- * Pure Kotlin streak engine implementing the exact mechanics seen in BrainPal:
- * - Streak stays lit each day totalReels <= dailyLimit
- * - 2 streak freezes available, refilled every Monday
- * - Automatic freeze applied on missed days while freezes remain
+ * Pure Kotlin streak engine for Monk App:
+ * - Streak stays lit each day strictly UNDER dailyLimit (totalReels < dailyLimit).
+ * - Hitting or exceeding dailyLimit consumes 1 of 2 monthly streak savers (freezes).
+ * - 2 streak savers per calendar month, automatically refilled on the 1st of each month.
+ * - If no streak savers remain, the streak breaks immediately.
  * - Win-back rule: if streak breaks, a day at <= floor(limit / 2) within 3 days restores it!
  */
 object StreakCalculator {
-    const val MAX_WEEKLY_FREEZES = 2
+    const val MAX_MONTHLY_FREEZES = 2
+    const val MAX_WEEKLY_FREEZES = MAX_MONTHLY_FREEZES
     const val WIN_BACK_WINDOW_DAYS = 3
 
-    fun mondayOf(date: LocalDate): LocalDate =
-        date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    fun monthStartOf(date: LocalDate): LocalDate = date.withDayOfMonth(1)
+
+    // Backwards-compatible alias kept for existing callers/tests
+    fun mondayOf(date: LocalDate): LocalDate = monthStartOf(date)
 
     fun effectiveFreezesLeft(
         storedFreezes: Int,
-        lastRefillWeekEpochDay: Long,
+        lastRefillEpochDay: Long,
         today: LocalDate
     ): Pair<Int, Long> {
-        val currentMonday = mondayOf(today).toEpochDay()
-        return if (currentMonday > lastRefillWeekEpochDay) {
-            MAX_WEEKLY_FREEZES to currentMonday
+        val currentMonthStart = monthStartOf(today).toEpochDay()
+        val lastMonth = runCatching { YearMonth.from(LocalDate.ofEpochDay(lastRefillEpochDay)) }.getOrNull()
+        val currentMonth = YearMonth.from(today)
+        return if (lastMonth == null || currentMonth.isAfter(lastMonth)) {
+            MAX_MONTHLY_FREEZES to currentMonthStart
         } else {
-            storedFreezes.coerceIn(0, MAX_WEEKLY_FREEZES) to lastRefillWeekEpochDay
+            storedFreezes.coerceIn(0, MAX_MONTHLY_FREEZES) to currentMonthStart
         }
     }
 
@@ -61,20 +66,32 @@ object StreakCalculator {
             val epoch = cursor.toEpochDay()
             val entry = statsByDay[epoch]
             val isToday = cursor == today
-            val limit = entry?.dailyLimitSnapshot ?: safeLimit
+            val limit = (entry?.dailyLimitSnapshot ?: safeLimit).coerceAtLeast(1)
             val count = entry?.totalReels ?: 0
+            val underLimit = count < limit
 
             if (isToday) {
-                if (count <= limit) {
+                if (underLimit) {
                     statuses[cursor] = StreakDayStatus.HIT
                     if (winBackEligible && count <= winBackTarget) {
-                        // Pending win-back keeps streak lit
                         best = maxOf(best, brokenStreakValue + 1)
                     } else {
                         best = maxOf(best, runningStreak + 1)
                     }
                 } else {
-                    statuses[cursor] = StreakDayStatus.MISSED
+                    // Hit/exceeded daily limit today: auto-save with 1 monthly streak saver if available
+                    if (remainingFreezes > 0 && runningStreak > 0) {
+                        statuses[cursor] = StreakDayStatus.FROZEN
+                        remainingFreezes -= 1
+                    } else {
+                        statuses[cursor] = StreakDayStatus.MISSED
+                        if (runningStreak > 0) {
+                            brokenStreakValue = runningStreak
+                            winBackEligible = true
+                            daysSinceBreak = 1
+                        }
+                        runningStreak = 0
+                    }
                 }
             } else {
                 when {
@@ -82,7 +99,7 @@ object StreakCalculator {
                         statuses[cursor] = StreakDayStatus.FROZEN
                         runningStreak += 1
                     }
-                    count <= limit -> {
+                    underLimit -> {
                         statuses[cursor] = StreakDayStatus.HIT
                         if (winBackEligible && daysSinceBreak <= WIN_BACK_WINDOW_DAYS && count <= winBackTarget) {
                             runningStreak = brokenStreakValue + 1
@@ -128,10 +145,12 @@ object StreakCalculator {
 
         val todayStat = statsByDay[today.toEpochDay()]
         val todayCount = todayStat?.totalReels ?: 0
-        val todayQualifies = todayCount <= safeLimit
+        val todayQualifies = todayCount < safeLimit
+        val todaySaved = statuses[today] == StreakDayStatus.FROZEN
         val displayStreak = when {
             todayQualifies && winBackEligible -> brokenStreakValue + 1
             todayQualifies -> runningStreak + 1
+            todaySaved -> runningStreak + 1
             else -> runningStreak
         }
         val winBackDaysLeft = if (winBackEligible) {

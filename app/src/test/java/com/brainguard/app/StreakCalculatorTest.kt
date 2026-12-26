@@ -12,7 +12,7 @@ import java.time.LocalDate
 class StreakCalculatorTest {
 
     @Test
-    fun streakCountsConsecutiveDaysUnderLimit() {
+    fun streakCountsConsecutiveDaysStrictlyUnderLimit() {
         val today = LocalDate.of(2026, 12, 23)
         val start = today.minusDays(4)
         val days = (0L..4L).map { offset ->
@@ -23,7 +23,7 @@ class StreakCalculatorTest {
             currentDailyLimit = 10,
             setupEpochDay = start.toEpochDay(),
             freezesLeft = 2,
-            lastRefillWeekEpochDay = StreakCalculator.mondayOf(today).toEpochDay(),
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = 0,
             today = today
         )
@@ -34,41 +34,41 @@ class StreakCalculatorTest {
     }
 
     @Test
-    fun missedDaysConsumeFreezeTokensBeforeBreaking() {
+    fun hittingExactDailyLimitConsumesStreakSaverOrBreaks() {
         val today = LocalDate.of(2026, 12, 23)
-        val start = today.minusDays(3)
+        val start = today.minusDays(2)
         val days = listOf(
-            DailyStatEntity(start.toEpochDay(), totalReels = 4, dailyLimitSnapshot = 10),
-            DailyStatEntity(start.plusDays(1).toEpochDay(), totalReels = 25, dailyLimitSnapshot = 10), // freeze 1
-            DailyStatEntity(start.plusDays(2).toEpochDay(), totalReels = 30, dailyLimitSnapshot = 10), // freeze 2
-            DailyStatEntity(today.toEpochDay(), totalReels = 0, dailyLimitSnapshot = 10)
+            DailyStatEntity(start.toEpochDay(), totalReels = 5, dailyLimitSnapshot = 20),
+            DailyStatEntity(start.plusDays(1).toEpochDay(), totalReels = 20, dailyLimitSnapshot = 20), // hit limit -> saver 1
+            DailyStatEntity(today.toEpochDay(), totalReels = 20, dailyLimitSnapshot = 20)              // hit limit today -> saver 2
         )
         val snap = StreakCalculator.calculate(
             allDays = days,
-            currentDailyLimit = 10,
+            currentDailyLimit = 20,
             setupEpochDay = start.toEpochDay(),
             freezesLeft = 2,
-            lastRefillWeekEpochDay = StreakCalculator.mondayOf(today).toEpochDay(),
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = 0,
             today = today
         )
-        assertEquals(4, snap.currentStreak)
+        assertEquals(3, snap.currentStreak)
         assertEquals(0, snap.freezesLeft)
+        assertFalse(snap.todayQualifies)
         assertEquals(StreakDayStatus.FROZEN, snap.dayStatuses[start.plusDays(1)])
-        assertEquals(StreakDayStatus.FROZEN, snap.dayStatuses[start.plusDays(2)])
+        assertEquals(StreakDayStatus.FROZEN, snap.dayStatuses[today])
     }
 
     @Test
-    fun mondayRefillsFreezesBackToTwo() {
-        val lastMonday = LocalDate.of(2026, 12, 14)
-        val nextMonday = LocalDate.of(2026, 12, 21)
-        val (freezes, weekEpoch) = StreakCalculator.effectiveFreezesLeft(
+    fun newMonthRefillsStreakSaversBackToTwo() {
+        val dec = LocalDate.of(2026, 12, 1)
+        val jan = LocalDate.of(2027, 1, 1)
+        val (freezes, refillEpoch) = StreakCalculator.effectiveFreezesLeft(
             storedFreezes = 0,
-            lastRefillWeekEpochDay = lastMonday.toEpochDay(),
-            today = nextMonday
+            lastRefillEpochDay = dec.toEpochDay(),
+            today = jan
         )
         assertEquals(2, freezes)
-        assertEquals(nextMonday.toEpochDay(), weekEpoch)
+        assertEquals(jan.toEpochDay(), refillEpoch)
     }
 
     @Test
@@ -86,7 +86,7 @@ class StreakCalculatorTest {
             currentDailyLimit = 10,
             setupEpochDay = start.toEpochDay(),
             freezesLeft = 0,
-            lastRefillWeekEpochDay = StreakCalculator.mondayOf(today).toEpochDay(),
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = 0,
             today = today
         )

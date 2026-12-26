@@ -446,6 +446,13 @@ private fun BrainGuardRoot(
                                 pillHidden = settings.isPillHidden(),
                                 pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
                                 missingPermissionText = missingBanner,
+                                focusTimerActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
+                                focusStatusLabel = when (pomodoroActive?.status) {
+                                    PomodoroStatus.RUNNING -> "RUNNING"
+                                    PomodoroStatus.PAUSED -> "PAUSED"
+                                    PomodoroStatus.RINGING -> "TIME'S UP"
+                                    else -> "POMODORO"
+                                },
                                 onFixPermissions = {
                                     when {
                                         !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
@@ -459,6 +466,7 @@ private fun BrainGuardRoot(
                                 onOpenStreak = { navigateToSub(SubScreen.STREAK) },
                                 onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
                                 onLockReels = { selectedTab = MainTab.BLOCKS },
+                                onOpenFocus = { selectedTab = MainTab.FOCUS },
                                 onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
                             )
 
