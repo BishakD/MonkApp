@@ -251,15 +251,13 @@ fun BlocksScreen(
                                     .clickable { performCrispHaptic(context); showStrictInfoSheet = true }
                             )
                         }
-                        Text(
-                            text = if (strictActive) {
-                                "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}"
-                            } else {
-                                "Timed lock · 15 min to 2 days · No ending early"
-                            },
-                            color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red else scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
+                        if (strictActive) {
+                            Text(
+                                text = "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}",
+                                color = com.brainguard.app.ui.theme.NothingColors.Red,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
 
@@ -317,33 +315,6 @@ fun BlocksScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                ) {
-                    Text(
-                        text = "Also block Reels & Shorts",
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ExpressiveSwitch(
-                        checked = settings.strictLockBlockReels,
-                        onCheckedChange = { checked ->
-                            if (!(strictActive && settings.strictLockBlockReels && !checked)) {
-                                onToggleStrictBlockReels(checked)
-                            }
-                        },
-                        enabled = !(strictActive && settings.strictLockBlockReels),
-                        checkedTrackColor = com.brainguard.app.ui.theme.NothingColors.White,
-                        checkedThumbColor = com.brainguard.app.ui.theme.NothingColors.Black
-                    )
                 }
 
                 if (strictActive) {

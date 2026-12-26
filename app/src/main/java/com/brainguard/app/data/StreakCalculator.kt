@@ -56,17 +56,23 @@ object StreakCalculator {
 
         var runningStreak = 0
         var best = storedBestStreak
-        var remainingFreezes = availableFreezes
+        var activeMonth = YearMonth.from(startDate)
+        var remainingFreezes = if (activeMonth == YearMonth.from(today)) availableFreezes else MAX_MONTHLY_FREEZES
         var brokenStreakValue = 0
         var daysSinceBreak = 0
         var winBackEligible = false
 
         var cursor = startDate
         while (!cursor.isAfter(today)) {
+            val cursorMonth = YearMonth.from(cursor)
+            if (cursorMonth != activeMonth) {
+                activeMonth = cursorMonth
+                remainingFreezes = if (cursorMonth == YearMonth.from(today)) availableFreezes else MAX_MONTHLY_FREEZES
+            }
             val epoch = cursor.toEpochDay()
             val entry = statsByDay[epoch]
             val isToday = cursor == today
-            val limit = (entry?.dailyLimitSnapshot ?: safeLimit).coerceAtLeast(1)
+            val limit = if (isToday) safeLimit else (entry?.dailyLimitSnapshot ?: safeLimit).coerceAtLeast(1)
             val count = entry?.totalReels ?: 0
             val underLimit = count < limit
 

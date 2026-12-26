@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
@@ -198,9 +196,7 @@ private fun BrainGuardRoot(
         allBucketedApps.filter { it.bucket == AppBucket.SLEEP_WINDOW }
     }
 
-    val tabs = MainTab.entries
     var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
-    val pagerState = rememberPagerState(initialPage = MainTab.TODAY.ordinal) { tabs.size }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
     var bottomNotice by remember { mutableStateOf<String?>(null) }
@@ -212,24 +208,8 @@ private fun BrainGuardRoot(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
-        val pageTab = tabs.getOrElse(pagerState.currentPage) { MainTab.TODAY }
-        if (selectedTab != pageTab) {
-            selectedTab = pageTab
-        }
-    }
-
-    val selectTabAnimated: (MainTab) -> Unit = { tab ->
-        selectedTab = tab
-        scope.launch {
-            pagerState.animateScrollToPage(
-                page = tab.ordinal,
-                animationSpec = tween(
-                    durationMillis = NothingMotion.SLIDE_MS,
-                    easing = NothingMotion.StandardEase
-                )
-            )
-        }
+    val selectTab: (MainTab) -> Unit = remember {
+        { tab -> selectedTab = tab }
     }
 
     LaunchedEffect(openFriendsTrigger) {
@@ -237,7 +217,6 @@ private fun BrainGuardRoot(
             selectedTab = MainTab.FRIENDS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
-            pagerState.scrollToPage(MainTab.FRIENDS.ordinal)
             onConsumedOpenFriends()
         }
     }
@@ -247,7 +226,6 @@ private fun BrainGuardRoot(
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
-            pagerState.scrollToPage(MainTab.FOCUS.ordinal)
             onConsumedOpenFocus()
         }
     }
@@ -278,7 +256,7 @@ private fun BrainGuardRoot(
                 subScreenBackStack = subScreenBackStack.dropLast(1)
             }
             selectedTab != MainTab.TODAY -> {
-                selectTabAnimated(MainTab.TODAY)
+                selectTab(MainTab.TODAY)
             }
         }
     }
@@ -305,12 +283,12 @@ private fun BrainGuardRoot(
     val todayReels = todayStat?.totalReels ?: 0
     val strictModeActive = settings.isStrictLockActive()
 
+    // Pure, deterministic streak calculation derived strictly from Room history (2 savers per calendar month).
+    // Never feeds remainingFreezes back into DataStore, eliminating the double-charge / flipping bug.
     val streakSnapshot = remember(
         allDays,
         settings.dailyLimit,
         settings.setupEpochDay,
-        settings.freezesLeft,
-        settings.lastFreezeRefillWeekEpochDay,
         settings.bestStreak,
         today
     ) {
@@ -318,20 +296,14 @@ private fun BrainGuardRoot(
             allDays = allDays,
             currentDailyLimit = settings.dailyLimit,
             setupEpochDay = settings.setupEpochDay,
-            freezesLeft = settings.freezesLeft,
-            lastRefillWeekEpochDay = settings.lastFreezeRefillWeekEpochDay,
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = settings.bestStreak,
             today = today
         )
     }
 
-    LaunchedEffect(streakSnapshot.bestStreak, streakSnapshot.freezesLeft, streakSnapshot.currentStreak, todayReels, settings.dailyLimit) {
-        val (refilled, weekDay) = StreakCalculator.effectiveFreezesLeft(
-            settings.freezesLeft, settings.lastFreezeRefillWeekEpochDay, today
-        )
-        if (weekDay != settings.lastFreezeRefillWeekEpochDay || streakSnapshot.freezesLeft != settings.freezesLeft) {
-            app.prefs.updateFreezeState(minOf(refilled, streakSnapshot.freezesLeft), weekDay)
-        }
+    LaunchedEffect(streakSnapshot.bestStreak, streakSnapshot.currentStreak, todayReels, settings.dailyLimit) {
         if (streakSnapshot.bestStreak > settings.bestStreak) {
             app.prefs.updateBestStreak(streakSnapshot.bestStreak)
         }
@@ -502,9 +474,6 @@ private fun BrainGuardRoot(
                     var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
                     var navBounds by remember { mutableStateOf(Rect.Zero) }
                     val supportsLiveBlur = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-                    val pagerPositionProvider = remember(pagerState) {
-                        { pagerState.currentPage + pagerState.currentPageOffsetFraction }
-                    }
                     val onNavBoundsChanged = remember {
                         { rect: Rect ->
                             if (rect != navBounds) navBounds = rect
@@ -512,9 +481,22 @@ private fun BrainGuardRoot(
                     }
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        HorizontalPager(
-                            state = pagerState,
-                            beyondViewportPageCount = 1,
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = NothingMotion.CROSSFADE_MS,
+                                        easing = NothingMotion.StandardEase
+                                    )
+                                ) togetherWith fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = NothingMotion.CROSSFADE_MS,
+                                        easing = NothingMotion.StandardEase
+                                    )
+                                )
+                            },
+                            label = "tabTransition",
                             modifier = Modifier
                                 .fillMaxSize()
                                 .onGloballyPositioned { coords ->
@@ -522,7 +504,7 @@ private fun BrainGuardRoot(
                                     if (pos != backdropOrigin) backdropOrigin = pos
                                 }
                                 .drawWithContent {
-                                    // Draw pager directly to screen framebuffer (zero full-screen offscreen layer)
+                                    // Draw active tab directly to screen framebuffer
                                     drawContent()
                                     // Record ONLY the tiny navbar strip at 1/4 resolution for frosted reactive blur
                                     if (supportsLiveBlur && navBounds.width > 1f && navBounds.height > 1f) {
@@ -541,8 +523,8 @@ private fun BrainGuardRoot(
                                         }
                                     }
                                 }
-                        ) { page ->
-                            when (tabs[page]) {
+                        ) { tab ->
+                            when (tab) {
                                 MainTab.TODAY -> TodayScreen(
                                     todayReels = todayReels,
                                     dailyLimit = settings.dailyLimit,
@@ -559,7 +541,7 @@ private fun BrainGuardRoot(
                                         PomodoroStatus.RINGING -> "TIME'S UP"
                                         else -> "POMODORO"
                                     },
-                                    isVisible = selectedTab == MainTab.TODAY,
+                                    isVisible = true,
                                     onFixPermissions = {
                                         when {
                                             !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
@@ -572,8 +554,8 @@ private fun BrainGuardRoot(
                                     },
                                     onOpenStreak = { navigateToSub(SubScreen.STREAK) },
                                     onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
-                                    onLockReels = { selectTabAnimated(MainTab.BLOCKS) },
-                                    onOpenFocus = { selectTabAnimated(MainTab.FOCUS) },
+                                    onLockReels = { selectTab(MainTab.BLOCKS) },
+                                    onOpenFocus = { selectTab(MainTab.FOCUS) },
                                     onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
                                 )
 
@@ -642,11 +624,11 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Frosted reactive bottom navbar pill (samples ONLY 1/4-res navbar strip)
+                        // Frosted reactive bottom navbar pill kept intact (samples 1/4-res navbar strip)
                         BrainBottomNavBar(
                             selectedTab = selectedTab,
-                            onSelect = selectTabAnimated,
-                            pagerPositionProvider = pagerPositionProvider,
+                            onSelect = selectTab,
+                            pagerPositionProvider = null,
                             navStripLayer = navStripLayer,
                             onNavBoundsChanged = onNavBoundsChanged,
                             friendsBadgeCount = incomingFriendCount,

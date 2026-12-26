@@ -95,4 +95,40 @@ class StreakCalculatorTest {
         assertEquals(3, snap.currentStreak)
         assertFalse(snap.dayStatuses[start.plusDays(2)] == StreakDayStatus.HIT)
     }
+
+    @Test
+    fun repeatedCalculationWithMissedDayIsConsistentAndCrossMonthResetsSavers() {
+        val today = LocalDate.of(2026, 12, 26)
+        val novDay = LocalDate.of(2026, 11, 28)
+        val days = listOf(
+            DailyStatEntity(novDay.toEpochDay(), totalReels = 5, dailyLimitSnapshot = 10),
+            DailyStatEntity(novDay.plusDays(1).toEpochDay(), totalReels = 50, dailyLimitSnapshot = 10), // Nov saver 1
+            DailyStatEntity(novDay.plusDays(2).toEpochDay(), totalReels = 50, dailyLimitSnapshot = 10), // Nov saver 2
+            DailyStatEntity(LocalDate.of(2026, 12, 24).toEpochDay(), totalReels = 3, dailyLimitSnapshot = 10),
+            DailyStatEntity(LocalDate.of(2026, 12, 25).toEpochDay(), totalReels = 40, dailyLimitSnapshot = 10), // Dec saver 1 (fresh month!)
+            DailyStatEntity(today.toEpochDay(), totalReels = 0, dailyLimitSnapshot = 10)
+        )
+        val first = StreakCalculator.calculate(
+            allDays = days,
+            currentDailyLimit = 10,
+            setupEpochDay = novDay.toEpochDay(),
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+            storedBestStreak = 0,
+            today = today
+        )
+        val second = StreakCalculator.calculate(
+            allDays = days,
+            currentDailyLimit = 10,
+            setupEpochDay = novDay.toEpochDay(),
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+            storedBestStreak = first.bestStreak,
+            today = today
+        )
+        assertEquals(first.currentStreak, second.currentStreak)
+        assertEquals(first.freezesLeft, second.freezesLeft)
+        assertEquals(1, first.freezesLeft) // Dec had 2 fresh savers, used 1 on Dec 25 -> 1 left
+        assertEquals(StreakDayStatus.FROZEN, first.dayStatuses[LocalDate.of(2026, 12, 25)])
+    }
 }

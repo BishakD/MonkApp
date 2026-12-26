@@ -190,8 +190,8 @@ class FriendsSyncManager(
             allDays = allDays,
             currentDailyLimit = settings.dailyLimit,
             setupEpochDay = settings.setupEpochDay,
-            freezesLeft = settings.freezesLeft,
-            lastRefillWeekEpochDay = settings.lastFreezeRefillWeekEpochDay,
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = settings.bestStreak,
             today = today
         ).currentStreak
