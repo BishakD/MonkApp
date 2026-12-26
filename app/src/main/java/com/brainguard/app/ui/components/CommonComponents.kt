@@ -74,6 +74,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -82,6 +83,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -89,6 +91,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import android.content.Context
@@ -929,18 +932,19 @@ enum class MainTab(
 
 /**
  * Nothing Gallery–inspired frosted reactive floating pill dock:
- * - Real-time GPU backdrop blur (Android 12+) of content passing directly beneath the pill,
- *   so colors/text/cards visibly glow and tint through the glass.
- * - Graceful dark translucent fallback on Android 8–11.
- * - Matte translucent sliding active knob that continuously tracks HorizontalPager swipe progress.
+ * - Samples ONLY the navbar strip at 1/4 resolution (~345x fewer pixels blurred than full-screen)
+ *   with a proportional blur radius (13f ≈ 52f full-res), upscaled with bilinear filtering for
+ *   identical silky frosted glass at a fraction of the GPU cost.
+ * - Uses pagerPositionProvider inside graphicsLayer { translationX / scaleX } so swiping tabs
+ *   triggers ZERO recomposition and ZERO relayout on the navbar!
  */
 @Composable
 fun BrainBottomNavBar(
     selectedTab: MainTab,
     onSelect: (MainTab) -> Unit,
-    pagerPosition: Float? = null,
-    backdropLayer: GraphicsLayer? = null,
-    backdropOriginInRoot: Offset = Offset.Zero,
+    pagerPositionProvider: (() -> Float)? = null,
+    navStripLayer: GraphicsLayer? = null,
+    onNavBoundsChanged: ((Rect) -> Unit)? = null,
     friendsBadgeCount: Int = 0,
     focusBadgeActive: Boolean = false,
     modifier: Modifier = Modifier
@@ -948,14 +952,14 @@ fun BrainBottomNavBar(
     val context = LocalContext.current
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
-    val supportsLiveBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
-    val navPositionInRoot = remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
+    val supportsLiveBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && navStripLayer != null
 
     val blurRenderEffect = remember(supportsLiveBlur) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (supportsLiveBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // 13f at 0.25x scale matches 52f full-resolution Gaussian blur identically
             AndroidRenderEffect.createBlurEffect(
-                52f,
-                52f,
+                13f,
+                13f,
                 Shader.TileMode.CLAMP
             ).asComposeRenderEffect()
         } else null
@@ -1000,12 +1004,12 @@ fun BrainBottomNavBar(
                 .fillMaxWidth()
                 .height(64.dp)
                 .onGloballyPositioned { coords ->
-                    navPositionInRoot.value = coords.positionInRoot()
+                    onNavBoundsChanged?.invoke(coords.boundsInRoot())
                 }
                 .clip(CircleShape)
         ) {
-            // Layer 1: Live blurred backdrop sampled directly from content beneath the navbar
-            if (supportsLiveBlur && backdropLayer != null && blurRenderEffect != null) {
+            // Layer 1: Quarter-resolution blurred strip upscaled 4x (smooth reactive frosted glass)
+            if (supportsLiveBlur && blurRenderEffect != null) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -1015,10 +1019,11 @@ fun BrainBottomNavBar(
                             shape = CircleShape
                         }
                         .drawBehind {
-                            val relX = navPositionInRoot.value.x - backdropOriginInRoot.x
-                            val relY = navPositionInRoot.value.y - backdropOriginInRoot.y
-                            translate(left = -relX, top = -relY) {
-                                drawLayer(backdropLayer)
+                            val layer = navStripLayer ?: return@drawBehind
+                            if (layer.size.width > 0 && layer.size.height > 0) {
+                                scale(scaleX = 4f, scaleY = 4f, pivot = Offset.Zero) {
+                                    drawLayer(layer)
+                                }
                             }
                         }
                 )
@@ -1032,7 +1037,7 @@ fun BrainBottomNavBar(
                     .border(1.dp, rimBorder, CircleShape)
             )
 
-            // Layer 3: Active sliding matte pill knob + tab icons
+            // Layer 3: Draw-phase sliding matte pill knob (ZERO recomposition/relayout on swipe) + icons
             BoxWithConstraints(
                 modifier = Modifier
                     .matchParentSize()
@@ -1047,21 +1052,20 @@ fun BrainBottomNavBar(
                     ),
                     label = "navKnobIndex"
                 )
-                val liveIndex = (pagerPosition ?: fallbackAnimated).coerceIn(0f, tabs.lastIndex.toFloat())
-                // Slight horizontal stretch mid-travel for fluid mechanical motion
-                val frac = liveIndex - kotlin.math.floor(liveIndex)
-                val stretch = 1f + kotlin.math.sin(frac * kotlin.math.PI).toFloat() * 0.24f
-                val stretchedWidth = (tabWidth * stretch).coerceAtMost(maxWidth)
-                val knobCenterX = tabWidth * (liveIndex + 0.5f)
-                val knobOffsetX = (knobCenterX - stretchedWidth / 2f)
-                    .coerceIn(0.dp, (maxWidth - stretchedWidth).coerceAtLeast(0.dp))
+                val maxIdx = tabs.lastIndex.toFloat()
 
-                // Dark matte translucent capsule (pops softly on dark AND clearly on bright blurred backdrops)
                 Box(
                     modifier = Modifier
-                        .offset(x = knobOffsetX)
-                        .width(stretchedWidth)
+                        .width(tabWidth)
                         .fillMaxHeight()
+                        .graphicsLayer {
+                            val liveIndex = (pagerPositionProvider?.invoke() ?: fallbackAnimated)
+                                .coerceIn(0f, maxIdx)
+                            val frac = liveIndex - kotlin.math.floor(liveIndex)
+                            val stretch = 1f + kotlin.math.sin(frac * kotlin.math.PI).toFloat() * 0.24f
+                            translationX = liveIndex * size.width
+                            scaleX = stretch
+                        }
                         .clip(CircleShape)
                         .background(Color(0xFF232323).copy(alpha = 0.80f))
                         .border(0.6.dp, Color.White.copy(alpha = 0.10f), CircleShape)

@@ -73,6 +73,7 @@ fun TodayScreen(
     missingPermissionText: String?,
     focusTimerActive: Boolean = false,
     focusStatusLabel: String = "POMODORO",
+    isVisible: Boolean = true,
     onFixPermissions: () -> Unit,
     onTurnOnCounter: () -> Unit,
     onOpenStreak: () -> Unit,
@@ -267,7 +268,8 @@ fun TodayScreen(
                 InteractiveDotMonk(
                     meditating = monkModeOn,
                     alertMode = overLimit && !monkModeOn,
-                    size = 248.dp
+                    size = 248.dp,
+                    animate = isVisible
                 )
 
                 Spacer(Modifier.height(4.dp))

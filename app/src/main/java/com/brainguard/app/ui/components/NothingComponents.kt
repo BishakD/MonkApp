@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -71,20 +72,43 @@ fun NothingDotSubstrate(
     spacing: Dp = 14.dp,
     dotColor: Color = NothingColors.DotGrid
 ) {
-    Canvas(modifier = modifier) {
-        val step = spacing.toPx()
-        val rad = 1.dp.toPx()
-        if (step <= 0f) return@Canvas
-        var y = step / 2f
-        while (y < size.height) {
-            var x = step / 2f
-            while (x < size.width) {
-                drawCircle(color = dotColor, radius = rad, center = Offset(x, y))
-                x += step
+    Box(
+        modifier = modifier.then(
+            Modifier.drawWithCache {
+                val step = spacing.toPx()
+                val diameter = 2.dp.toPx()
+                val w = size.width
+                val h = size.height
+                val points = if (step > 0f) {
+                    val cols = (w / step).toInt() + 1
+                    val rows = (h / step).toInt() + 1
+                    ArrayList<Offset>(cols * rows).apply {
+                        var y = step / 2f
+                        while (y < h) {
+                            var x = step / 2f
+                            while (x < w) {
+                                add(Offset(x, y))
+                                x += step
+                            }
+                            y += step
+                        }
+                    }
+                } else emptyList()
+
+                onDrawBehind {
+                    if (points.isNotEmpty()) {
+                        drawPoints(
+                            points = points,
+                            pointMode = androidx.compose.ui.graphics.PointMode.Points,
+                            color = dotColor,
+                            strokeWidth = diameter,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    }
+                }
             }
-            y += step
-        }
-    }
+        )
+    )
 }
 
 /** Mechanical stepped LED indicator dot (1s, 4 discrete steps — zero blurry glow). */

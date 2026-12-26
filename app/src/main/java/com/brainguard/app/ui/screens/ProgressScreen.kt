@@ -91,20 +91,25 @@ fun ProgressScreen(
     onOpenStreak: () -> Unit
 ) {
     val context = LocalContext.current
-    val today = LocalDate.now()
+    val today = remember { LocalDate.now() }
     var weekOffset by remember { mutableIntStateOf(0) }
     var showAllDays by remember { mutableStateOf(false) }
 
-    val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val weekStart = baseMonday.plusWeeks(weekOffset.toLong())
-    val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
+    val baseMonday = remember(today) { today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+    val weekStart = remember(baseMonday, weekOffset) { baseMonday.plusWeeks(weekOffset.toLong()) }
+    val weekDays = remember(weekStart) { (0..6).map { weekStart.plusDays(it.toLong()) } }
     val statsByDay = remember(allDays) { allDays.associateBy { it.epochDay } }
 
     // Chronological Mon–Sun counts for the 7-day charts
-    val weekCounts = weekDays.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
-    val weekFutureFlags = weekDays.map { it.isAfter(today) }
-    val elapsedDaysList = weekDays.filter { !it.isAfter(today) }
-    val elapsedCounts = elapsedDaysList.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
+    val weekCounts = remember(weekDays, statsByDay) {
+        weekDays.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
+    }
+    val weekFutureFlags = remember(weekDays, today) {
+        weekDays.map { it.isAfter(today) }
+    }
+    val elapsedCounts = remember(weekDays, today, statsByDay) {
+        weekDays.filter { !it.isAfter(today) }.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
+    }
     val elapsedDays = elapsedCounts.size.coerceAtLeast(1)
 
     val weekTotal = weekCounts.sum()
@@ -114,18 +119,22 @@ fun ProgressScreen(
     val maxScale = maxOf(peakDay, dailyLimit, 10)
 
     // Ordered rows for the collapsible daily panel (Today first when viewing current week)
-    val dailyRows = remember(weekOffset, today, statsByDay) {
+    val dailyRows = remember(weekOffset, today, weekDays) {
         if (weekOffset == 0) {
             (0..6).map { today.minusDays(it.toLong()) }
         } else {
             weekDays.reversed()
         }
     }
-    val rowPeak = dailyRows.maxOfOrNull { statsByDay[it.toEpochDay()]?.totalReels ?: 0 } ?: 0
+    val rowPeak = remember(dailyRows, statsByDay) {
+        dailyRows.maxOfOrNull { statsByDay[it.toEpochDay()]?.totalReels ?: 0 } ?: 0
+    }
     val rowMaxScale = maxOf(rowPeak, dailyLimit, 10)
 
-    val rangeFmt = DateTimeFormatter.ofPattern("MMM d")
-    val rangeText = "${weekStart.format(rangeFmt)} – ${weekStart.plusDays(6).format(rangeFmt)}".uppercase()
+    val rangeFmt = remember { DateTimeFormatter.ofPattern("MMM d") }
+    val rangeText = remember(weekStart, rangeFmt) {
+        "${weekStart.format(rangeFmt)} – ${weekStart.plusDays(6).format(rangeFmt)}".uppercase()
+    }
 
     // Hero display metric: Today on current week, Daily Avg on past weeks (all text monochrome white/grey)
     val heroValue = if (weekOffset == 0) todayReels else weekDailyAvg

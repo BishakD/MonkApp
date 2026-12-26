@@ -50,7 +50,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -59,6 +62,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -494,9 +498,18 @@ private fun BrainGuardRoot(
                 }
 
                 SubScreen.NONE -> {
-                    val backdropLayer = rememberGraphicsLayer()
+                    val navStripLayer = rememberGraphicsLayer()
                     var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
-                    val pagerPosition = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                    var navBounds by remember { mutableStateOf(Rect.Zero) }
+                    val supportsLiveBlur = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+                    val pagerPositionProvider = remember(pagerState) {
+                        { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+                    }
+                    val onNavBoundsChanged = remember {
+                        { rect: Rect ->
+                            if (rect != navBounds) navBounds = rect
+                        }
+                    }
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         HorizontalPager(
@@ -505,13 +518,28 @@ private fun BrainGuardRoot(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .onGloballyPositioned { coords ->
-                                    backdropOrigin = coords.positionInRoot()
+                                    val pos = coords.positionInRoot()
+                                    if (pos != backdropOrigin) backdropOrigin = pos
                                 }
                                 .drawWithContent {
-                                    backdropLayer.record {
-                                        this@drawWithContent.drawContent()
+                                    // Draw pager directly to screen framebuffer (zero full-screen offscreen layer)
+                                    drawContent()
+                                    // Record ONLY the tiny navbar strip at 1/4 resolution for frosted reactive blur
+                                    if (supportsLiveBlur && navBounds.width > 1f && navBounds.height > 1f) {
+                                        val ds = 0.25f
+                                        val wPx = (navBounds.width * ds).toInt().coerceAtLeast(1)
+                                        val hPx = (navBounds.height * ds).toInt().coerceAtLeast(1)
+                                        val relLeft = navBounds.left - backdropOrigin.x
+                                        val relTop = navBounds.top - backdropOrigin.y
+                                        navStripLayer.record(size = IntSize(wPx, hPx)) {
+                                            drawRect(NothingColors.Black)
+                                            scale(scaleX = ds, scaleY = ds, pivot = Offset.Zero) {
+                                                translate(left = -relLeft, top = -relTop) {
+                                                    this@drawWithContent.drawContent()
+                                                }
+                                            }
+                                        }
                                     }
-                                    drawLayer(backdropLayer)
                                 }
                         ) { page ->
                             when (tabs[page]) {
@@ -531,6 +559,7 @@ private fun BrainGuardRoot(
                                         PomodoroStatus.RINGING -> "TIME'S UP"
                                         else -> "POMODORO"
                                     },
+                                    isVisible = selectedTab == MainTab.TODAY,
                                     onFixPermissions = {
                                         when {
                                             !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
@@ -613,13 +642,13 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Frosted reactive bottom navbar pill (samples live pixels from pager underneath)
+                        // Frosted reactive bottom navbar pill (samples ONLY 1/4-res navbar strip)
                         BrainBottomNavBar(
                             selectedTab = selectedTab,
                             onSelect = selectTabAnimated,
-                            pagerPosition = pagerPosition,
-                            backdropLayer = backdropLayer,
-                            backdropOriginInRoot = backdropOrigin,
+                            pagerPositionProvider = pagerPositionProvider,
+                            navStripLayer = navStripLayer,
+                            onNavBoundsChanged = onNavBoundsChanged,
                             friendsBadgeCount = incomingFriendCount,
                             focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
                             modifier = Modifier.align(Alignment.BottomCenter)

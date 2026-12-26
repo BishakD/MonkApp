@@ -69,6 +69,7 @@ fun InteractiveDotMonk(
     meditating: Boolean,
     alertMode: Boolean = false,
     size: Dp = 246.dp,
+    animate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -135,35 +136,48 @@ fun InteractiveDotMonk(
     var rippleTime by remember { mutableStateOf(0f) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    // Gentle idle breathing / levitation + continuous yellow aura emission clock
-    val infinite = rememberInfiniteTransition(label = "dotMonkIdle")
-    val floatOffset by infinite.animateFloat(
-        initialValue = if (meditating) -5f else -1.8f,
-        targetValue = if (meditating) 5f else 1.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (meditating) 2200 else 3000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "monkFloat"
-    )
-    val auraCycle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "monkAuraCycle"
-    )
-    val pulseFrac by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "monkPulse"
-    )
+    // Gentle idle breathing / levitation + continuous yellow aura emission clock.
+    // Paused completely when off-screen so neighboring HorizontalPager pages cost 0 FPS.
+    val floatOffset: Float
+    val auraCycle: Float
+    val pulseFrac: Float
+    if (animate) {
+        val infinite = rememberInfiniteTransition(label = "dotMonkIdle")
+        val f by infinite.animateFloat(
+            initialValue = if (meditating) -5f else -1.8f,
+            targetValue = if (meditating) 5f else 1.8f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (meditating) 2200 else 3000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "monkFloat"
+        )
+        val a by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "monkAuraCycle"
+        )
+        val p by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "monkPulse"
+        )
+        floatOffset = f
+        auraCycle = a
+        pulseFrac = p
+    } else {
+        floatOffset = 0f
+        auraCycle = 0f
+        pulseFrac = 0f
+    }
 
     LaunchedEffect(rippleActive) {
         if (!rippleActive) return@LaunchedEffect
