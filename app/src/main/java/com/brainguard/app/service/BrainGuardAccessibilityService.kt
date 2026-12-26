@@ -448,21 +448,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             lower.startsWith("com.instagram.")
     }
 
-    private fun isLikelySettingsOrInstaller(pkg: String): Boolean {
-        val p = pkg.lowercase()
-        return p.contains("settings") ||
-            p.contains("packageinstaller") ||
-            p.contains("securitycenter") ||
-            p.contains("permissioncontroller") ||
-            p.contains("safecenter") ||
-            p.contains("appmanager") ||
-            p.contains("launcher") ||
-            p.contains("nexuslauncher") ||
-            p.contains("oneplus") ||
-            p.contains("coloros") ||
-            p.contains("miui") ||
-            p.contains("oplus")
-    }
+    private fun isLikelySettingsOrInstaller(pkg: String): Boolean =
+        BlockEvaluator.isSettingsOrInstallerPackage(pkg)
 
     private fun submitShadeVerify() {
         inspectExecutor.execute {
@@ -481,14 +468,17 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private fun submitSettingsGuardCheck(pkg: String) {
         inspectExecutor.execute {
             val root = try { rootInActiveWindow } catch (_: Exception) { null }
+            val topPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
+            // Verify the active top window really is the Settings/Installer screen (never act on a background event)
+            if (topPkg != null && !BlockEvaluator.isSettingsOrInstallerPackage(topPkg)) return@execute
+            val targetPkg = topPkg ?: pkg
             val text = collectLimitedText(root)
-            if (BlockEvaluator.isProtectedSettingsScreen(pkg, text)) {
+            if (BlockEvaluator.isProtectedSettingsScreen(targetPkg, text)) {
                 mainHandler.post {
                     val now = System.currentTimeMillis()
-                    if (now - lastEnforceActionMillis > 500L) {
+                    if (now - lastEnforceActionMillis > 900L) {
                         lastEnforceActionMillis = now
                         performGlobalAction(GLOBAL_ACTION_BACK)
-                        performGlobalAction(GLOBAL_ACTION_HOME)
                     }
                 }
             }

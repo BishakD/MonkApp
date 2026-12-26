@@ -114,6 +114,9 @@ class OverlayController(
     private var countdownRunnable: Runnable? = null
     private var cooldownLeft = 0
     private var cooldownRunnable: Runnable? = null
+    private val audioManager by lazy { context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager }
+    private var activeAudioFocusRequest: android.media.AudioFocusRequest? = null
+    private val legacyAudioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
 
     private fun pillOverlayType(): Int =
         if (useAccessibilityOverlayForPill) {
@@ -1362,6 +1365,7 @@ class OverlayController(
             }
             hideBlockShieldInternal()
             activeDecision = decision
+            requestTransientAudioPause()
 
             // Solid warm obsidian so the blocked app's loading screen cannot peek through
             val root = FrameLayout(context).apply {
@@ -1650,12 +1654,54 @@ class OverlayController(
         cooldownRunnable?.let { handler.removeCallbacks(it) }
         countdownRunnable = null
         cooldownRunnable = null
+        abandonTransientAudioPause()
         blockView?.let { v -> runCatching { windowManager.removeView(v) } }
         blockView = null
         countdownText = null
         motivationText = null
         snoozeBtn = null
         activeDecision = null
+    }
+
+    private fun requestTransientAudioPause() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (activeAudioFocusRequest == null) {
+                    val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(legacyAudioFocusListener)
+                        .build()
+                    activeAudioFocusRequest = req
+                    am.requestAudioFocus(req)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    legacyAudioFocusListener,
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }
+    }
+
+    private fun abandonTransientAudioPause() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                activeAudioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(legacyAudioFocusListener)
+            }
+        }
     }
 
     private fun startCountdownTick() {

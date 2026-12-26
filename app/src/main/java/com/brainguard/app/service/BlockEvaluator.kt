@@ -244,9 +244,10 @@ object BlockEvaluator {
     }
 
     /**
-     * Guards Settings, OEM security centers, package installer, and launcher uninstall dialogs
-     * against disabling BrainGuard's Accessibility service, force-stopping, or uninstalling
-     * ONLY while a timed Strict Mode session is actively running.
+     * Guards ONLY OS Settings, permission controller, security center, and package installer
+     * uninstall/tamper screens while a timed Monk Mode session is running.
+     * Launchers / Home screens / App drawers are deliberately NEVER matched so users can
+     * never get locked out of opening apps or their app drawer.
      */
     fun isProtectedSettingsScreen(
         packageName: String,
@@ -254,20 +255,7 @@ object BlockEvaluator {
         appName: String = "Monk App"
     ): Boolean {
         val pkg = packageName.lowercase()
-        val isSettingsOrInstaller = pkg.contains("settings") ||
-            pkg.contains("packageinstaller") ||
-            pkg.contains("securitycenter") ||
-            pkg.contains("permissioncontroller") ||
-            pkg.contains("safecenter") ||
-            pkg.contains("appmanager") ||
-            pkg.contains("launcher") ||
-            pkg.contains("home") ||
-            pkg.contains("poco") ||
-            pkg.contains("nexuslauncher") ||
-            pkg.contains("oneplus") ||
-            pkg.contains("coloros") ||
-            pkg.contains("miui") ||
-            pkg.contains("oplus")
+        val isSettingsOrInstaller = isSettingsOrInstallerPackage(pkg)
         if (!isSettingsOrInstaller) return false
 
         val text = screenTextJoined.lowercase()
@@ -278,23 +266,42 @@ object BlockEvaluator {
             text.contains("brainguard reel")
         if (!mentionsApp) return false
 
+        // Always allow updating Monk App via the package installer
+        if (pkg.contains("packageinstaller") &&
+            (text.contains("update this app") || text.contains("do you want to update") || text.contains("updating")) &&
+            !text.contains("uninstall")
+        ) {
+            return false
+        }
+
+        // Strict tamper phrases only — never match bare "stop", "delete", "disable", or "app info"
         val sensitiveActions = listOf(
             "uninstall",
-            "delete",
             "deactivate",
             "device admin",
             "admin app",
             "force stop",
             "turn off",
             "accessibility",
-            "disable",
-            "app info",
-            "use brainguard",
             "clear storage",
             "clear data",
             "remove app",
-            "stop"
+            "use brainguard",
+            "use monk app"
         )
         return sensitiveActions.any { text.contains(it) }
+    }
+
+    internal fun isSettingsOrInstallerPackage(packageName: String): Boolean {
+        val p = packageName.lowercase()
+        return p.contains("packageinstaller") ||
+            p.contains("permissioncontroller") ||
+            p.contains("safecenter") ||
+            p.contains("securitycenter") ||
+            p.contains("appmanager") ||
+            p == "com.android.settings" ||
+            p == "com.google.android.settings" ||
+            p.endsWith(".settings") ||
+            p.contains(".settings.")
     }
 }

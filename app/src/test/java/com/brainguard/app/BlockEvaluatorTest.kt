@@ -110,10 +110,18 @@ class BlockEvaluatorTest {
 
     @Test
     fun strictModeDetectsStandardAndOemUninstallScreens() {
-        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.android.settings", "App info BrainGuard Uninstall Force stop"))
-        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.google.android.packageinstaller", "Do you want to uninstall BrainGuard?"))
-        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.miui.securitycenter", "Clear data BrainGuard Stop"))
-        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.google.android.apps.nexuslauncher", "Remove app BrainGuard Uninstall"))
+        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.android.settings", "App info Monk App Uninstall Force stop"))
+        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.google.android.packageinstaller", "Do you want to uninstall Monk App?"))
+        assertTrue(BlockEvaluator.isProtectedSettingsScreen("com.miui.securitycenter", "Clear data BrainGuard Force stop"))
+        // Launchers, home screens, app drawers, and unrelated OEM apps must NEVER trigger BACK lock-out!
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.google.android.apps.nexuslauncher", "Remove app BrainGuard Uninstall"))
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.miui.home", "Monk App Stopwatch"))
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.mi.android.globallauncher", "Monk App Delete"))
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.oneplus.music", "Monk App Stop"))
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.coloros.filemanager", "Monk App Delete"))
+        // Updates in Package Installer must always be allowed even while locked
+        assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.google.android.packageinstaller", "Do you want to update Monk App?"))
+        // Unrelated settings pages and non-settings apps stay unaffected
         assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.android.settings", "Wi-Fi Network & internet"))
         assertFalse(BlockEvaluator.isProtectedSettingsScreen("com.instagram.android", "Uninstall BrainGuard"))
     }
