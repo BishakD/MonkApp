@@ -768,8 +768,18 @@ private fun LeaderboardFriendsContent(
 
         Spacer(Modifier.height(14.dp))
 
-        // Unified Ranked Leaderboard Card (closely matching reference layout in Monk App theme)
-        DarkCard(cornerRadius = 26.dp, containerColor = BrainColors.SurfaceDark.copy(alpha = 0.95f)) {
+        // Unified Ranked Leaderboard Card with subtle outer hairline finish
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color.Black)
+                .border(
+                    1.dp,
+                    com.brainguard.app.ui.theme.NothingColors.HairlineStrong,
+                    RoundedCornerShape(26.dp)
+                )
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 entries.forEachIndexed { idx, entry ->
                     LeaderboardRow(
@@ -787,7 +797,7 @@ private fun LeaderboardFriendsContent(
                     )
                     if (idx < entries.lastIndex || inviteSlotCount > 0) {
                         HorizontalDivider(
-                            color = BrainColors.SurfaceStroke.copy(alpha = 0.5f),
+                            color = com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = 0.10f),
                             thickness = 0.75.dp
                         )
                     }
@@ -802,7 +812,7 @@ private fun LeaderboardFriendsContent(
                     )
                     if (slotIdx < inviteSlotCount - 1) {
                         HorizontalDivider(
-                            color = BrainColors.SurfaceStroke.copy(alpha = 0.45f),
+                            color = com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = 0.09f),
                             thickness = 0.75.dp
                         )
                     }
@@ -858,23 +868,16 @@ private fun LeaderboardRow(
             text = if (entry.isInactive) "–" else "$rank",
             color = when {
                 entry.isInactive -> BrainColors.TextMuted.copy(alpha = 0.45f)
-                entry.isYou -> BrainColors.CreamTop
+                entry.isYou -> Color.White
                 else -> BrainColors.TextMuted
             },
+            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Mono,
             fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(24.dp)
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(28.dp)
         )
 
-        Box(modifier = Modifier.alpha(if (entry.isInactive) 0.45f else 1f)) {
-            FriendMonkAvatar(
-                avatarIndex = avatarIndex,
-                size = 42.dp,
-                highlightRing = entry.isYou
-            )
-        }
-
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(8.dp))
 
         Text(
             text = entry.displayName,
@@ -973,8 +976,6 @@ private fun IncomingRequestStrip(
                 .border(1.dp, BrainColors.CreamTop.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            FriendMonkAvatar(avatarIndex = avatarIndex, size = 38.dp)
-            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = req.profile.displayName.ifBlank { req.profile.username },
@@ -1212,12 +1213,6 @@ private fun AccountPrivacySheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FriendMonkAvatar(
-                    avatarIndex = FriendsRules.avatarIndexFor(profile.id),
-                    size = 48.dp,
-                    highlightRing = true
-                )
-                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         profile.displayName.ifBlank { profile.username },
@@ -1596,16 +1591,9 @@ private fun FriendsToggleRow(
             Text(title, color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = scheme.onSurfaceVariant, fontSize = 11.5.sp)
         }
-        Switch(
+        com.brainguard.app.ui.components.NothingSwitch(
             checked = checked,
-            onCheckedChange = {
-                performCrispHaptic(context)
-                onCheckedChange(it)
-            },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = BrainColors.EspressoInk,
-                checkedTrackColor = scheme.primary
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
@@ -1846,10 +1834,6 @@ private fun FriendDetailSheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.alpha(if (friendInactive) 0.5f else 1f)) {
-                    FriendMonkAvatar(avatarIndex = avatarIndex, size = 56.dp)
-                }
-                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         friend.profile.displayName.ifBlank { friend.profile.username },

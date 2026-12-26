@@ -840,10 +840,11 @@ private fun NothingAddPomodoroDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "NEW TIMER",
-                        fontFamily = NothingFonts.DotMatrix,
+                        text = "New Timer",
+                        fontFamily = NothingFonts.Sans,
                         fontSize = 22.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
                         color = NothingColors.White
                     )
                     val closeInt = remember { MutableInteractionSource() }

@@ -155,16 +155,7 @@ fun BlocksScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        if (isDefaultWarm) Color(0x55713A00) else scheme.primaryContainer.copy(alpha = 0.28f),
-                        Color.Transparent,
-                        Color.Transparent
-                    )
-                )
-            )
+            .background(com.brainguard.app.ui.theme.NothingColors.Black)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
@@ -235,7 +226,7 @@ fun BlocksScreen(
                         Icon(
                             Icons.Rounded.Shield,
                             null,
-                            tint = if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red else com.brainguard.app.ui.theme.NothingColors.White,
+                            tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -376,16 +367,22 @@ fun BlocksScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                Cream3DButton(
+                com.brainguard.app.ui.components.NothingPillButton(
                     text = if (strictActive) {
                         "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
                     } else {
                         "Start Monk Mode"
                     },
-                    leadingIcon = Icons.Rounded.Lock,
+                    style = if (strictActive) {
+                        com.brainguard.app.ui.components.NothingButtonStyle.DESTRUCTIVE_RED
+                    } else {
+                        com.brainguard.app.ui.components.NothingButtonStyle.ESSENTIAL_YELLOW
+                    },
                     enabled = !strictActive,
+                    height = 56.dp,
                     strongHaptic = true,
-                    onClick = { showStrictDurationSheet = true }
+                    onClick = { showStrictDurationSheet = true },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -838,42 +835,13 @@ fun ExpressiveSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
-    checkedTrackColor: Color = MaterialTheme.colorScheme.primary,
-    checkedThumbColor: Color = MaterialTheme.colorScheme.onPrimary
+    @Suppress("UNUSED_PARAMETER") checkedTrackColor: Color = MaterialTheme.colorScheme.primary,
+    @Suppress("UNUSED_PARAMETER") checkedThumbColor: Color = MaterialTheme.colorScheme.onPrimary
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    Switch(
+    com.brainguard.app.ui.components.NothingSwitch(
         checked = checked,
-        onCheckedChange = { next ->
-            performCrispHaptic(context, strong = next)
-            onCheckedChange(next)
-        },
-        enabled = enabled,
-        thumbContent = {
-            if (checked) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = checkedTrackColor,
-                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
-                    tint = scheme.surfaceContainerLow,
-                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                )
-            }
-        },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = checkedThumbColor,
-            checkedTrackColor = checkedTrackColor,
-            uncheckedThumbColor = scheme.onSurfaceVariant.copy(alpha = 0.72f),
-            uncheckedTrackColor = scheme.surfaceContainerHighest,
-            uncheckedBorderColor = Color.Transparent
-        )
+        onCheckedChange = onCheckedChange,
+        enabled = enabled
     )
 }
 
@@ -962,12 +930,13 @@ private fun RuleCardRow(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh)
+                    .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
+                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
             ) {
                 Icon(
                     imageVector = if (rule.type == RuleType.REEL_CAP) Icons.Rounded.Tag else Icons.Rounded.Schedule,
                     contentDescription = null,
-                    tint = scheme.primary,
+                    tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
                     modifier = Modifier.size(20.dp)
                 )
             }

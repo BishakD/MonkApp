@@ -109,11 +109,11 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(8.dp))
 
                 Text(
-                    text = "MONK APP",
-                    fontFamily = NothingFonts.DotMatrix,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 2.sp,
+                    text = "Monk App",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.6).sp,
                     color = NothingColors.White,
                     textAlign = TextAlign.Center
                 )

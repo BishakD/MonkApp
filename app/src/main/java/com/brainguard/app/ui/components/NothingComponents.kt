@@ -377,9 +377,10 @@ fun NothingPillButton(
 }
 
 /**
- * Authentic Nothing OS monochrome switch:
- * OFF = dark pill track + 1dp hairline + hollow white ring thumb.
- * ON  = solid white track + solid black thumb.
+ * Exact reference minimalist pill toggle:
+ * - ON:  solid pure-white pill (#FFFFFF) with a large crisp black circle (#000000) nested on the right.
+ * - OFF: pure dark pill (#141414) with a subtle hairline border and a hollow muted circle on the left.
+ * Zero checkmark or X glyphs inside.
  */
 @Composable
 fun NothingSwitch(
@@ -390,26 +391,26 @@ fun NothingSwitch(
 ) {
     val context = LocalContext.current
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 4.dp,
+        targetValue = if (checked) 23.dp else 4.dp,
         animationSpec = tween(NothingMotion.CROSSFADE_MS, easing = NothingMotion.StandardEase),
         label = "nothingSwitchThumb"
     )
-    val trackColor = if (checked) NothingColors.White else NothingColors.Surface1
-    val trackBorder = if (checked) NothingColors.White else NothingColors.HairlineStrong
+    val trackColor = if (checked) NothingColors.White else Color(0xFF141414)
+    val trackBorder = if (checked) NothingColors.White else Color(0xFF5A5A5A)
 
     Box(
         modifier = modifier
-            .size(width = 48.dp, height = 28.dp)
+            .size(width = 50.dp, height = 30.dp)
             .alpha(if (enabled) 1f else 0.4f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(15.dp))
             .background(trackColor)
-            .border(1.dp, trackBorder, RoundedCornerShape(14.dp))
+            .border(if (checked) 1.dp else 1.5.dp, trackBorder, RoundedCornerShape(15.dp))
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {
-                    performCrispHaptic(context, strong = false)
+                    performCrispHaptic(context, strong = checked.not())
                     onCheckedChange(!checked)
                 }
             )
@@ -418,12 +419,12 @@ fun NothingSwitch(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .offset(x = thumbOffset)
-                .size(20.dp)
+                .size(23.dp)
                 .clip(CircleShape)
                 .background(if (checked) NothingColors.Black else Color.Transparent)
                 .border(
-                    width = if (checked) 0.dp else 2.dp,
-                    color = if (checked) Color.Transparent else NothingColors.GreyDim,
+                    width = if (checked) 0.dp else 1.8.dp,
+                    color = if (checked) Color.Transparent else Color(0xFF8C8C8C),
                     shape = CircleShape
                 )
         )
