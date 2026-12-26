@@ -542,4 +542,74 @@ class ReelDetectorTest {
             )
         )
     }
+
+    @Test
+    fun instagramDmReelsWithReplyBarCountWhileChatsAndStoriesStayExcluded() {
+        assertFalse(ReelDetector.isInstagramHardStoryViewId("com.instagram.android:id/message_composer"))
+        assertTrue(ReelDetector.isInstagramReplyComposerViewId("com.instagram.android:id/message_composer"))
+        assertTrue(ReelDetector.isInstagramReplyComposerViewId("com.instagram.android:id/direct_reply_composer"))
+        assertTrue(ReelDetector.isInstagramHardStoryViewId("com.instagram.android:id/reel_viewer_root"))
+        assertTrue(ReelDetector.isInstagramReelsViewerId("com.instagram.android:id/direct_clips_viewer_container"))
+
+        // DM Reel opened with bottom "Reply to friend" bar + clips_viewer_view_pager -> COUNTS!
+        assertTrue(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = true,
+                foundSecondaryViewerId = false,
+                selectedReelsTab = false,
+                selectedNonReelTab = true,
+                foundNonReelPageMarker = true,
+                foundFullScreenInlineReel = false,
+                foundFullScreenPager = true,
+                classHintMatch = false,
+                foundReplyBarCue = true
+            )
+        )
+        // Single DM Reel opened with bottom "Send message" bar + clips_viewer_video_layout/direct_clips_viewer -> COUNTS!
+        assertTrue(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = false,
+                foundSecondaryViewerId = true,
+                selectedReelsTab = false,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = true,
+                foundFullScreenInlineReel = false,
+                foundFullScreenPager = false,
+                classHintMatch = false,
+                foundReplyBarCue = true
+            )
+        )
+        // Plain Instagram DM chat thread (bottom reply bar, NO clips_viewer_*) -> EXCLUDED!
+        assertFalse(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = false,
+                foundSecondaryViewerId = false,
+                selectedReelsTab = false,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = false,
+                foundFullScreenInlineReel = false,
+                foundFullScreenPager = false,
+                classHintMatch = false,
+                foundReplyBarCue = true
+            )
+        )
+        // Instagram Story with reshared Reel + top progress bar + reply bar -> EXCLUDED!
+        assertFalse(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = true,
+                foundStrictPagerId = true,
+                foundSecondaryViewerId = true,
+                selectedReelsTab = false,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = false,
+                foundFullScreenInlineReel = true,
+                foundFullScreenPager = true,
+                classHintMatch = true,
+                foundReplyBarCue = true
+            )
+        )
+    }
 }

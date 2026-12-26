@@ -53,13 +53,22 @@ object ReelDetector {
         "clips_viewer_media_info",
         "clips_viewer_root",
         "clips_viewer_container",
-        "clips_viewer_clips_layout"
+        "clips_viewer_clips_layout",
+        "direct_clips_viewer"
     )
 
     private val INSTAGRAM_VIEWER_IDS = INSTAGRAM_STRICT_PAGER_IDS + INSTAGRAM_SECONDARY_VIEWER_IDS
 
-    // Instagram Stories viewer IDs ("reel_*" is Stories internally in Instagram Android, whereas Reels is "clips_*")
-    private val INSTAGRAM_STORY_VIEWER_IDS = listOf(
+    // Bottom reply composer IDs shared between Stories, DM chats, and full-screen Instagram DM Reels.
+    // These must NOT abort inspection before checking for clips_viewer_*!
+    private val INSTAGRAM_REPLY_COMPOSER_IDS = listOf(
+        "message_composer",
+        "direct_reply_composer",
+        "reply_bar"
+    )
+
+    // Hard Instagram Stories viewer IDs ("reel_*" is Stories internally in Instagram Android, whereas Reels is "clips_*")
+    private val INSTAGRAM_HARD_STORY_VIEWER_IDS = listOf(
         "reel_viewer",
         "reel_item_",
         "reel_progress",
@@ -77,13 +86,12 @@ object ReelDetector {
         "story_footer",
         "story_reply",
         "story_message",
-        "message_composer",
-        "direct_reply_composer",
-        "reply_bar",
         "highlight_viewer",
         "story_highlight",
         "viewer_progress_bar"
     )
+
+    private val INSTAGRAM_STORY_VIEWER_IDS = INSTAGRAM_HARD_STORY_VIEWER_IDS + INSTAGRAM_REPLY_COMPOSER_IDS
 
     // Secondary IDs that CAN appear on inline suggested reels in the Home feed unless full-screen
     private val INSTAGRAM_INLINE_REEL_IDS = listOf(
@@ -419,6 +427,7 @@ object ReelDetector {
         var foundStrictViewerId = false
         var foundStrictIgPagerId = false
         var foundStoryViewerId = false
+        var foundReplyBarCue = false
         var foundFullScreenInlineReel = false
         var foundHomeFeedMarker = false
         var selectedReelsTab = false
@@ -462,9 +471,14 @@ object ReelDetector {
             var igChildFlags = igAncestorFlags
 
             if (platform == TrackedPlatform.INSTAGRAM) {
-                if (viewId.isNotEmpty() && isInstagramStoryViewId(viewId)) {
-                    foundStoryViewerId = true
-                    return ReelSnapshot(inViewer = false)
+                if (viewId.isNotEmpty()) {
+                    if (isInstagramHardStoryViewId(viewId)) {
+                        foundStoryViewerId = true
+                        return ReelSnapshot(inViewer = false)
+                    }
+                    if (!foundReplyBarCue && isInstagramReplyComposerViewId(viewId)) {
+                        foundReplyBarCue = true
+                    }
                 }
                 val nodeTextLower = node.text?.toString()?.trim()?.lowercase().orEmpty()
                 val nodeDescLower = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
@@ -473,11 +487,9 @@ object ReelDetector {
                 val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
                 node.getBoundsInScreen(rect)
                 if (isEditText || nodeTextLower.isNotEmpty() || nodeDescLower.isNotEmpty() || nodeHintLower.isNotEmpty() || isProgressLike) {
-                    if (isInstagramStoryUiCue(
+                    if (isInstagramHardStoryUiCue(
                             textLower = nodeTextLower,
                             descLower = nodeDescLower,
-                            hintLower = nodeHintLower,
-                            isEditText = isEditText,
                             isProgressLike = isProgressLike,
                             topPx = rect.top,
                             bottomPx = rect.bottom,
@@ -489,6 +501,17 @@ object ReelDetector {
                     ) {
                         foundStoryViewerId = true
                         return ReelSnapshot(inViewer = false)
+                    }
+                    if (!foundReplyBarCue && isInstagramBottomReplyUiCue(
+                            textLower = nodeTextLower,
+                            descLower = nodeDescLower,
+                            hintLower = nodeHintLower,
+                            isEditText = isEditText,
+                            topPx = rect.top,
+                            screenHeightPx = screenHeightPx
+                        )
+                    ) {
+                        foundReplyBarCue = true
                     }
                 }
                 if (igFallbackExclusion != null) {
@@ -655,7 +678,8 @@ object ReelDetector {
                     foundNonReelPageMarker = foundHomeFeedMarker,
                     foundFullScreenInlineReel = foundFullScreenInlineReel,
                     foundFullScreenPager = foundFullScreenPager,
-                    classHintMatch = classHintMatch
+                    classHintMatch = classHintMatch,
+                    foundReplyBarCue = foundReplyBarCue
                 )
             }
             TrackedPlatform.FACEBOOK, TrackedPlatform.SNAPCHAT -> {
@@ -1370,6 +1394,35 @@ object ReelDetector {
         heightPx: Int,
         screenHeightPx: Int,
         screenWidthPx: Int
+    ): Boolean = isInstagramHardStoryUiCue(
+        textLower = textLower,
+        descLower = descLower,
+        isProgressLike = isProgressLike,
+        topPx = topPx,
+        bottomPx = bottomPx,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        screenHeightPx = screenHeightPx,
+        screenWidthPx = screenWidthPx
+    ) || isInstagramBottomReplyUiCue(
+        textLower = textLower,
+        descLower = descLower,
+        hintLower = hintLower,
+        isEditText = isEditText,
+        topPx = topPx,
+        screenHeightPx = screenHeightPx
+    )
+
+    internal fun isInstagramHardStoryUiCue(
+        textLower: String,
+        descLower: String,
+        isProgressLike: Boolean,
+        topPx: Int,
+        bottomPx: Int,
+        widthPx: Int,
+        heightPx: Int,
+        screenHeightPx: Int,
+        screenWidthPx: Int
     ): Boolean {
         if (screenHeightPx <= 0) return false
         val anyGlobalCue = listOf(textLower, descLower).any { s ->
@@ -1391,20 +1444,9 @@ object ReelDetector {
             return true
         }
 
-        // Bottom reply bar ("Send message", "Reply to ...") is exclusive to Stories/DMs, never Reels.
+        // Story-only bottom actions
         if (topPx >= (screenHeightPx * 0.70f).toInt()) {
-            val replyCandidates = listOf(textLower, descLower, hintLower)
-            if (isEditText && replyCandidates.any { it.contains("send message") || it.contains("reply") }) {
-                return true
-            }
-            if (replyCandidates.any {
-                    it == "send message" ||
-                        it.startsWith("send message ") ||
-                        it.startsWith("reply to ") ||
-                        it == "add to your story" ||
-                        it == "share to story"
-                }
-            ) {
+            if (listOf(textLower, descLower).any { it == "add to your story" || it == "share to story" }) {
                 return true
             }
         }
@@ -1427,6 +1469,32 @@ object ReelDetector {
         return false
     }
 
+    internal fun isInstagramBottomReplyUiCue(
+        textLower: String,
+        descLower: String,
+        hintLower: String,
+        isEditText: Boolean,
+        topPx: Int,
+        screenHeightPx: Int
+    ): Boolean {
+        if (screenHeightPx <= 0 || topPx < (screenHeightPx * 0.70f).toInt()) return false
+        val replyCandidates = listOf(textLower, descLower, hintLower)
+        if (isEditText && replyCandidates.any { it.contains("send message") || it.contains("reply") }) {
+            return true
+        }
+        return replyCandidates.any {
+            it == "send message" ||
+                it.startsWith("send message ") ||
+                it.startsWith("reply to ")
+        }
+    }
+
+    internal fun isInstagramHardStoryViewId(viewIdLower: String): Boolean =
+        INSTAGRAM_HARD_STORY_VIEWER_IDS.any { viewIdLower.contains(it) }
+
+    internal fun isInstagramReplyComposerViewId(viewIdLower: String): Boolean =
+        INSTAGRAM_REPLY_COMPOSER_IDS.any { viewIdLower.contains(it) }
+
     internal fun isInstagramStoryViewId(viewIdLower: String): Boolean =
         INSTAGRAM_STORY_VIEWER_IDS.any { viewIdLower.contains(it) }
 
@@ -1442,12 +1510,17 @@ object ReelDetector {
         foundNonReelPageMarker: Boolean,
         foundFullScreenInlineReel: Boolean,
         foundFullScreenPager: Boolean,
-        classHintMatch: Boolean
+        classHintMatch: Boolean,
+        foundReplyBarCue: Boolean = false
     ): Boolean = when {
-        // Instagram Stories uses "reel_viewer_*" internally — never count or show pill on Stories!
+        // Hard Instagram Stories signals ALWAYS win — never count or show pill on Stories!
         foundStoryViewerId -> false
         // Explicit full-screen Reels pager (works when opened from Reels tab, DM, Home, Profile, Audio, or Explore!)
         foundStrictPagerId -> true
+        // Instagram DM Reels viewer: bottom "Reply to..." / "Send message" bar INSIDE clips_viewer_* / direct_clips_viewer (no Story cues!)
+        foundReplyBarCue && (foundSecondaryViewerId || (classHintMatch && foundFullScreenInlineReel)) -> true
+        // Plain DM chat thread or Story without hard cues -> NEVER count!
+        foundReplyBarCue -> false
         // Unambiguously selected Reels bottom tab with no pushed Profile/Audio/Feed/Search page on top
         selectedReelsTab && !selectedNonReelTab && !foundNonReelPageMarker -> true
         // If user is on Home / Profile / Audio / Search / Explore / DM without a full-screen Reels pager, NEVER count!
