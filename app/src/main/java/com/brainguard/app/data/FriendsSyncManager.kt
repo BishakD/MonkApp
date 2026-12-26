@@ -388,7 +388,7 @@ class FriendsSyncManager(
             "Friends & Requests",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Alerts you when a friend sends a request on Monk App"
+            description = "Alerts you when a friend sends a request on NekoNap"
         }
         val nm = context.getSystemService(NotificationManager::class.java)
         nm?.createNotificationChannel(channel)

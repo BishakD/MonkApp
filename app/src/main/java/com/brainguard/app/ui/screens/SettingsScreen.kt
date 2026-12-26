@@ -159,7 +159,7 @@ fun SettingsScreen(
                 Icon(Icons.Outlined.Lock, null, tint = NothingColors.Red, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Monk Mode is active — bypass options are locked until the timer ends.",
+                    text = "Nap Mode is active — bypass options are locked until the timer ends.",
                     fontFamily = NothingFonts.Sans,
                     color = NothingColors.White,
                     fontSize = 12.sp
@@ -446,7 +446,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(22.dp))
         Text(
             text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                "MONK APP v${BuildConfig.VERSION_NAME}",
+                "NEKONAP v${BuildConfig.VERSION_NAME}",
                 digitFontSize = 11.5.sp
             ),
             fontFamily = NothingFonts.Mono,

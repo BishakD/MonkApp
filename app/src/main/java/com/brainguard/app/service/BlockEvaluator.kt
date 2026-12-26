@@ -161,7 +161,7 @@ object BlockEvaluator {
                     blocked = true,
                     isFullApp = blocksApp,
                     reasonTitle = if (blocksApp) "${strictApp!!.appLabel} is locked" else "Reels are locked",
-                    reasonSubtitle = "Monk Mode active",
+                    reasonSubtitle = "Nap Mode active",
                     unlockAtEpochMillis = settings.strictLockUntilMillis,
                     allowCooldownSnooze = false,
                     isStrictActive = true,
@@ -252,7 +252,7 @@ object BlockEvaluator {
     fun isProtectedSettingsScreen(
         packageName: String,
         screenTextJoined: String,
-        appName: String = "Monk App"
+        appName: String = "NekoNap"
     ): Boolean {
         val pkg = packageName.lowercase()
         val isSettingsOrInstaller = isSettingsOrInstallerPackage(pkg)
@@ -260,6 +260,7 @@ object BlockEvaluator {
 
         val text = screenTextJoined.lowercase()
         val mentionsApp = text.contains(appName.lowercase()) ||
+            text.contains("nekonap") ||
             text.contains("monk app") ||
             text.contains("brainguard") ||
             text.contains("com.brainguard.app") ||
@@ -287,6 +288,7 @@ object BlockEvaluator {
             "clear data",
             "remove app",
             "use brainguard",
+            "use nekonap",
             "use monk app"
         )
         return sensitiveActions.any { text.contains(it) }

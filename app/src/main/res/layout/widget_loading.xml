@@ -10,7 +10,7 @@
         android:layout_gravity="center"
         android:fontFamily="monospace"
         android:letterSpacing="0.14"
-        android:text="MONK"
+        android:text="NEKONAP"
         android:textColor="#FFFFFF"
         android:textStyle="bold" />
 </FrameLayout>

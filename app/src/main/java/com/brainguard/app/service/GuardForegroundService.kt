@@ -31,7 +31,7 @@ class GuardForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, BrainGuardApp.CHANNEL_ID)
             .setSmallIcon(R.drawable.brain_pill_icon)
-            .setContentTitle("Monk App Active")
+            .setContentTitle("NekoNap Active")
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)

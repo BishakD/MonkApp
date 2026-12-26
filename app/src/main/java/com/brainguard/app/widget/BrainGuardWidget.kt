@@ -125,7 +125,7 @@ object BrainGuardWidget {
             textSize = 26f
             letterSpacing = 0.14f
         }
-        canvas.drawText("MONK", 76f, 67f, labelPaint)
+        canvas.drawText("NEKONAP", 76f, 67f, labelPaint)
 
         // Top-right yellow streak dot + count in dot-matrix font
         val streakDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -39,7 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.brainguard.app.ui.components.InteractiveDotMonk
+import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.NothingButtonStyle
 import com.brainguard.app.ui.components.NothingDotSubstrate
 import com.brainguard.app.ui.components.NothingKicker
@@ -101,15 +101,16 @@ fun OnboardingScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                InteractiveDotMonk(
-                    meditating = grantedCount == 3,
-                    size = 168.dp
+                InteractiveNekoCat(
+                    lockedIn = grantedCount == 3,
+                    areaHeight = 160.dp,
+                    spriteScaleDp = 4.6.dp
                 )
 
                 Spacer(Modifier.height(8.dp))
 
                 Text(
-                    text = "Monk App",
+                    text = "NekoNap",
                     fontFamily = NothingFonts.Sans,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
@@ -147,7 +148,7 @@ fun OnboardingScreen(
                 OnboardingPermRow(
                     icon = Icons.Rounded.Shield,
                     title = "Accessibility Service",
-                    subtitle = "Counts Reels/Shorts & enforces Monk Mode",
+                    subtitle = "Counts Reels/Shorts & enforces Nap Mode",
                     granted = accessibilityOk,
                     onClick = { PermissionUtils.openAccessibilitySettings(context) }
                 )

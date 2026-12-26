@@ -28,7 +28,7 @@ object PermissionUtils {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, deviceAdminComponent(context))
                 putExtra(
                     DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "Blocks drag-to-uninstall (e.g., MIUI) and accidental removal during Monk Mode. Does not lock or wipe your device."
+                    "Blocks drag-to-uninstall (e.g., MIUI) and accidental removal during Nap Mode. Does not lock or wipe your device."
                 )
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

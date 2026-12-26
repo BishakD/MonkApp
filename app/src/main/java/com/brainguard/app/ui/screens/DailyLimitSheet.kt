@@ -58,7 +58,7 @@ import kotlin.math.abs
  * Full-screen Nothing OS vertical scroll wheel for Daily Cap.
  * Enforces:
  * - Only changeable once every 7 days (with a clear bottom notice showing the next unlock date).
- * - While Monk Mode is active, users can only LOWER their cap (never raise it).
+ * - While Nap Mode is active, users can only LOWER their cap (never raise it).
  */
 @Composable
 fun DailyLimitSheet(
@@ -167,7 +167,7 @@ fun DailyLimitSheet(
                 Icon(Icons.Rounded.Lock, null, tint = NothingColors.Yellow, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Monk Mode on — you can lower your cap, not raise it above $currentLimit.",
+                    text = "Nap Mode on — you can lower your cap, not raise it above $currentLimit.",
                     fontFamily = NothingFonts.Sans,
                     color = NothingColors.White,
                     fontSize = 12.sp,

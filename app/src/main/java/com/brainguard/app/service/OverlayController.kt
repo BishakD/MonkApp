@@ -1064,17 +1064,16 @@ class OverlayController(
             scaleY = 0.88f
         }
 
-        // Non-interactive Nothing OS dot-matrix monk matching the main app
-        val monkDotView = DotMonkOverlayView(
+        // Non-interactive pixel-art NekoNap cat matching the main app
+        val nekoDotView = NekoCatOverlayView(
             context = context,
-            meditating = false,
-            portraitOnly = false,
+            sleeping = false,
+            sunglasses = isAlertTone,
             showBackgroundGrid = true,
-            showAura = false,
-            animated = false,
+            animated = true,
             alertMode = isAlertTone
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(98f), dp(104f)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(118f), dp(96f)).apply {
                 bottomMargin = dp(10f)
             }
         }
@@ -1184,7 +1183,7 @@ class OverlayController(
             ).apply { bottomMargin = if (mode == PillCardMode.INFO_AND_LOCK) dp(18f) else 0 }
         }
 
-        content.addView(monkDotView)
+        content.addView(nekoDotView)
         content.addView(badge)
         content.addView(heroStat)
         content.addView(headline)
@@ -1488,17 +1487,16 @@ class OverlayController(
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             )
 
-            // Non-interactive Nothing OS dot-matrix Monk matching the home screen
-            val monkDotView = DotMonkOverlayView(
+            // Non-interactive pixel-art NekoNap cat wearing cool shades on the blocking shield
+            val nekoDotView = NekoCatOverlayView(
                 context = context,
-                meditating = decision.isStrictActive,
-                portraitOnly = false,
+                sleeping = false,
+                sunglasses = true,
                 showBackgroundGrid = true,
-                showAura = decision.isStrictActive,
                 animated = true,
                 alertMode = false
             ).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(218f), dp(232f)).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(236f), dp(192f)).apply {
                     bottomMargin = dp(20f)
                 }
             }
@@ -1582,7 +1580,7 @@ class OverlayController(
             }
 
             val timerLabel = TextView(context).apply {
-                text = if (decision.isStrictActive) "MONK MODE TIMER" else "UNLOCKS IN"
+                text = if (decision.isStrictActive) "NAP MODE TIMER" else "UNLOCKS IN"
                 setTextColor(Color.parseColor("#80FFFFFF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 typeface = monoBoldFont
@@ -1622,7 +1620,7 @@ class OverlayController(
             }
             motivationText = motivTv
 
-            shell.addView(monkDotView)
+            shell.addView(nekoDotView)
             shell.addView(badgeRow)
             shell.addView(headline)
             shell.addView(accessSub)
@@ -1662,7 +1660,7 @@ class OverlayController(
                 startCooldownTick()
             } else if (decision.isStrictActive) {
                 val strictNote = TextView(context).apply {
-                    text = "MONK MODE LOCKED — NO ENDING EARLY"
+                    text = "NAP MODE LOCKED — NO ENDING EARLY"
                     setTextColor(Color.parseColor("#737373"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                     typeface = monoBoldFont

@@ -69,7 +69,6 @@ import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.RuleScope
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.service.BlockEvaluator
-import com.brainguard.app.ui.components.BrainMascot
 import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.DarkCard
 import com.brainguard.app.ui.components.ExpandingPillGroup
@@ -197,7 +196,7 @@ fun BlocksScreen(
 
         // 1. Monk Mode moved directly to the VERY TOP for instant access (no Monk hero above!)
         SectionHeading(
-            text = "Monk Mode",
+            text = "Nap Mode",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 4.dp, bottom = 10.dp)
@@ -236,7 +235,7 @@ fun BlocksScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Monk Mode",
+                                text = "Nap Mode",
                                 color = scheme.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -244,7 +243,7 @@ fun BlocksScreen(
                             Spacer(Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Info,
-                                contentDescription = "Monk Mode info",
+                                contentDescription = "Nap Mode info",
                                 tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier
                                     .size(18.dp)
@@ -313,7 +312,7 @@ fun BlocksScreen(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                if (strictActive) "Add apps (${strictApps.size})" else "Monk apps (${strictApps.size})",
+                                if (strictActive) "Add apps (${strictApps.size})" else "Nap apps (${strictApps.size})",
                                 digitFontSize = 13.5.sp
                             ),
                             color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
@@ -353,7 +352,7 @@ fun BlocksScreen(
                     text = if (strictActive) {
                         "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
                     } else {
-                        "Start Monk Mode"
+                        "Start Nap Mode"
                     },
                     style = if (strictActive) {
                         com.brainguard.app.ui.components.NothingButtonStyle.DESTRUCTIVE_RED
@@ -575,7 +574,7 @@ fun BlocksScreen(
                         Icon(Icons.Rounded.Close, "Close", tint = scheme.onSurface, modifier = Modifier.size(18.dp))
                     }
                     Text(
-                        text = "Monk Mode",
+                        text = "Nap Mode",
                         color = scheme.onSurface,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -592,7 +591,7 @@ fun BlocksScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, turn off tracking, or uninstall Monk App from Settings.",
+                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, turn off tracking, or uninstall NekoNap from Settings.",
                     color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -636,7 +635,7 @@ fun BlocksScreen(
                     .padding(bottom = 28.dp)
             ) {
                 Text(
-                    text = "Start Monk Mode",
+                    text = "Start Nap Mode",
                     color = scheme.onSurface,
                     fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -934,7 +933,7 @@ private fun RuleCardRow(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (lockedByStrict) "${rule.label} · Locked by Monk Mode"
+                    text = if (lockedByStrict) "${rule.label} · Locked by Nap Mode"
                     else if (rule.type == RuleType.REEL_CAP) "${rule.label} · Reminder overlay"
                     else if (rule.scope == RuleScope.FULL_APPS) "${rule.label} · Reels + Apps"
                     else "${rule.label} · Reels",

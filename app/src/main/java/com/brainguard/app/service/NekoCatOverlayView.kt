@@ -1,0 +1,227 @@
+package com.brainguard.app.service
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.View
+import com.brainguard.app.ui.components.NekoCatData
+import kotlin.math.PI
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Pure Canvas, NON-INTERACTIVE retro pixel-art cat view for system overlays
+ * (daily-limit popup card and full-screen block shield).
+ * Replaces the former Monk dot-matrix view across NekoNap.
+ */
+class NekoCatOverlayView(
+    context: Context,
+    private val sleeping: Boolean = false,
+    private val sunglasses: Boolean = false,
+    private val showBackgroundGrid: Boolean = true,
+    private val animated: Boolean = true,
+    private val alertMode: Boolean = false
+) : View(context) {
+
+    private class Sprite(val width: Int, val height: Int, val pixels: IntArray) {
+        companion object {
+            fun from(lines: List<String>): Sprite {
+                val h = lines.size
+                val w = lines.maxOfOrNull { it.length } ?: 1
+                val arr = IntArray(w * h)
+                for (y in 0 until h) {
+                    val row = lines[y]
+                    for (x in row.indices) {
+                        arr[y * w + x] = NekoCatData.argbFor(row[x])
+                    }
+                }
+                return Sprite(w, h, arr)
+            }
+        }
+    }
+
+    private val idleFrames = listOf(
+        Sprite.from(NekoCatData.IDLE_OPEN),
+        Sprite.from(NekoCatData.IDLE_BREATHE),
+        Sprite.from(NekoCatData.IDLE_BLINK),
+        Sprite.from(NekoCatData.IDLE_EAR)
+    )
+    private val shadesFrames = listOf(
+        Sprite.from(NekoCatData.SHADES_0),
+        Sprite.from(NekoCatData.SHADES_GLINT1),
+        Sprite.from(NekoCatData.SHADES_GLINT2),
+        Sprite.from(NekoCatData.SHADES_GLINT3),
+        Sprite.from(NekoCatData.SHADES_0),
+        Sprite.from(NekoCatData.SHADES_0)
+    )
+    private val sleepFrames = listOf(
+        Sprite.from(NekoCatData.SLEEP_0),
+        Sprite.from(NekoCatData.SLEEP_1),
+        Sprite.from(NekoCatData.SLEEP_2),
+        Sprite.from(NekoCatData.SLEEP_1)
+    )
+    private val zSprite = Sprite.from(NekoCatData.PIXEL_Z)
+
+    private val paint = Paint().apply { style = Paint.Style.FILL }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(18, 255, 255, 255)
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var tick = 0
+    private var running = false
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            tick += 1
+            invalidate()
+            handler.postDelayed(this, 140L) // ~7 fps low-overhead overlay animation
+        }
+    }
+
+    init {
+        isClickable = false
+        isFocusable = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (animated && !running) {
+            running = true
+            handler.post(ticker)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        running = false
+        handler.removeCallbacks(ticker)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val sprite = when {
+            sleeping -> sleepFrames[(tick / 2) % sleepFrames.size]
+            sunglasses -> shadesFrames[tick % shadesFrames.size]
+            else -> idleFrames[(tick / 3) % idleFrames.size]
+        }
+
+        val cell = min(w / sprite.width, h / (sprite.height + 4)).coerceAtLeast(1f)
+        val sw = sprite.width * cell
+        val sh = sprite.height * cell
+        val left = (w - sw) / 2f
+        val top = (h - sh) / 2f + cell * 1.2f
+
+        if (showBackgroundGrid) {
+            val step = cell * 3.0f
+            val r = (cell * 0.22f).coerceAtLeast(1.2f)
+            var gx = (w % step) / 2f
+            while (gx < w) {
+                var gy = (h % step) / 2f
+                while (gy < h) {
+                    canvas.drawCircle(gx, gy, r, gridPaint)
+                    gy += step
+                }
+                gx += step
+            }
+        }
+
+        if (sunglasses || sleeping) {
+            val alpha = ((0.10f + 0.03f * sin(tick * 0.4f).toFloat()) * 255f).toInt().coerceIn(0, 255)
+            glowPaint.color = Color.argb(alpha, 255, 199, 0)
+            canvas.drawCircle(w / 2f, h / 2f + cell, min(w, h) * 0.42f, glowPaint)
+        }
+
+        drawSprite(canvas, sprite, left, top, cell, 1f)
+
+        if (sleeping && animated) {
+            val baseX = left + sw * 0.20f
+            val baseY = top + sh * 0.24f
+            for (i in 0 until 2) {
+                val p = ((tick * 0.08f) + i * 0.5f) % 1f
+                val alpha = (sin(p * PI).toFloat()).coerceIn(0f, 1f) * 0.9f
+                val zCell = cell * (0.55f + p * 0.25f)
+                drawSprite(
+                    canvas,
+                    zSprite,
+                    baseX - p * cell * 2.5f,
+                    baseY - p * cell * 6f,
+                    zCell,
+                    alpha
+                )
+            }
+        }
+
+        if (alertMode) {
+            val redAlpha = if (!animated || (tick / 2) % 2 == 0) 255 else 110
+            paint.color = Color.argb(redAlpha, 215, 25, 33)
+            canvas.drawCircle(left + sw * 0.85f, top + cell * 2f, cell * 1.0f, paint)
+        }
+    }
+
+    private fun drawSprite(
+        canvas: Canvas,
+        sprite: Sprite,
+        left: Float,
+        top: Float,
+        cell: Float,
+        alphaMul: Float
+    ) {
+        val pixels = sprite.pixels
+        val w = sprite.width
+        val h = sprite.height
+        val pad = 0.45f
+        for (y in 0 until h) {
+            val py = top + y * cell
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val argb = pixels[rowOff + x]
+                if (argb != 0) {
+                    val a = (((argb ushr 24) / 255f) * alphaMul * 255f).toInt().coerceIn(0, 255)
+                    paint.color = (a shl 24) or (argb and 0x00FFFFFF)
+                    val px = left + x * cell
+                    canvas.drawRect(px, py, px + cell + pad, py + cell + pad, paint)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Crisp vector "×" close glyph (never uses unicode symbols).
+ */
+class VectorCloseIconView(
+    context: Context,
+    private val strokeColor: Int = Color.WHITE,
+    strokeWidthDp: Float = 2f
+) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = strokeColor
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            strokeWidthDp,
+            resources.displayMetrics
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val half = min(width, height) * 0.22f
+        canvas.drawLine(cx - half, cy - half, cx + half, cy + half, paint)
+        canvas.drawLine(cx + half, cy - half, cx - half, cy + half, paint)
+    }
+}

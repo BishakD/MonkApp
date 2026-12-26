@@ -704,7 +704,7 @@ fun BrainMascot(
             ) { res ->
                 Image(
                     painter = painterResource(res),
-                    contentDescription = "Monk mascot",
+                    contentDescription = "NekoNap mascot",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size)

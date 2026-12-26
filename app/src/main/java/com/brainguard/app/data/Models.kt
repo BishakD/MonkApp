@@ -87,8 +87,8 @@ enum class RuleScope {
  */
 enum class AppBucket(val title: String, val subtitle: String) {
     STRICT_MODE(
-        title = "Monk Mode apps",
-        subtitle = "Locked only while a timed Monk Mode session is running"
+        title = "Nap Mode apps",
+        subtitle = "Locked only while a timed Nap Mode session is running"
     ),
     SLEEP_WINDOW(
         title = "Sleep Window apps",

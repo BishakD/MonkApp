@@ -10,6 +10,6 @@ import android.content.Intent
  */
 class MonkDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "Disable uninstall lock only when Monk Mode is off."
+        return "Disable uninstall lock only when Nap Mode is off."
     }
 }

@@ -45,7 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.brainguard.app.ui.components.InteractiveDotMonk
+import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
 import com.brainguard.app.ui.components.NothingCard
@@ -124,7 +124,7 @@ fun TodayScreen(
                 .padding(horizontal = 18.dp)
                 .padding(top = 10.dp, bottom = 104.dp)
         ) {
-            // Top bar: MONK dot-matrix wordmark + streak pill + settings icon
+            // Top bar: NekoNap wordmark + streak pill + settings icon
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +132,7 @@ fun TodayScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Monk",
+                        text = "NekoNap",
                         fontFamily = NothingFonts.Heading,
                         fontSize = 31.sp,
                         fontWeight = FontWeight.Normal,
@@ -260,15 +260,17 @@ fun TodayScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Interactive Dot-Matrix Monk Hero (tap-only wavy ripple)
+            // Interactive NekoNap Pixel Cat Hero (2D ball-play, sunglasses, sleeps during Focus timer)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                InteractiveDotMonk(
-                    meditating = monkModeOn,
-                    alertMode = overLimit && !monkModeOn,
-                    size = 248.dp,
+                InteractiveNekoCat(
+                    sleeping = focusTimerActive,
+                    lockedIn = monkModeOn && !focusTimerActive,
+                    alertMode = overLimit && !monkModeOn && !focusTimerActive,
+                    areaHeight = 228.dp,
+                    spriteScaleDp = 6.2.dp,
                     animate = isVisible
                 )
 
@@ -291,7 +293,7 @@ fun TodayScreen(
                         Spacer(Modifier.width(7.dp))
                         Text(
                             text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "MONK MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
+                                "NAP MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
                                 digitFontSize = 12.sp
                             ),
                             fontFamily = NothingFonts.Mono,
@@ -305,11 +307,19 @@ fun TodayScreen(
 
                 if (!monkModeOn) {
                     Text(
-                        text = if (overLimit) "LIMIT REACHED · TAP" else "TAP TO INTERACT",
+                        text = when {
+                            focusTimerActive -> "NAPPING · FOCUS ON"
+                            overLimit -> "LIMIT REACHED · TAP"
+                            else -> "TAP TO PLAY"
+                        },
                         fontFamily = NothingFonts.Mono,
                         fontSize = 9.5.sp,
                         letterSpacing = 1.4.sp,
-                        color = if (overLimit) NothingColors.Red else NothingColors.TextMuted
+                        color = when {
+                            focusTimerActive -> NothingColors.Yellow
+                            overLimit -> NothingColors.Red
+                            else -> NothingColors.TextMuted
+                        }
                     )
                 }
 
@@ -376,7 +386,7 @@ fun TodayScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Monk Mode",
+                                text = "Nap Mode",
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,

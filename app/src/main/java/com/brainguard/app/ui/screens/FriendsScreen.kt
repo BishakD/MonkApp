@@ -105,7 +105,7 @@ import com.brainguard.app.data.FriendsDashboard
 import com.brainguard.app.data.FriendsRules
 import com.brainguard.app.data.LeaderboardEntry
 import com.brainguard.app.data.PendingRequestData
-import com.brainguard.app.ui.components.BrainMascot
+import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.ConnectedToggleGroup
 import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.DarkCard
@@ -317,7 +317,7 @@ fun FriendsScreen(
                             recoveryKeyToShow = recoveryKey
                             app.friendsSyncManager.startIfSignedIn()
                             app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
-                            showStatus("Welcome to Monk Friends! Save your recovery key.")
+                            showStatus("Welcome to NekoNap Friends! Save your recovery key.")
                         },
                         onSignedIn = {
                             app.friendsSyncManager.startIfSignedIn()
@@ -391,7 +391,7 @@ fun FriendsScreen(
             outgoingRequests = cachedDashboard?.outgoingRequests.orEmpty(),
             onDismiss = { showInviteSheet = false },
             onCopyCode = { code ->
-                copyToClipboard(context, "Monk Friend Code", FriendsRules.formatFriendCode(code))
+                copyToClipboard(context, "NekoNap Friend Code", FriendsRules.formatFriendCode(code))
                 showStatus("Copied friend code ${FriendsRules.formatFriendCode(code)}")
             },
             onShareCode = { code ->
@@ -400,7 +400,7 @@ fun FriendsScreen(
                     type = "text/plain"
                     putExtra(
                         Intent.EXTRA_TEXT,
-                        "Join me on Monk App and let's see who scrolls fewer reels! Add my friend code: $formatted"
+                        "Join me on NekoNap and let's see who scrolls fewer reels! Add my friend code: $formatted"
                     )
                 }
                 context.startActivity(Intent.createChooser(shareIntent, "Share friend code"))
@@ -452,7 +452,7 @@ fun FriendsScreen(
                 showDisplayNameDialog = true
             },
             onCopyCode = { code ->
-                copyToClipboard(context, "Monk Friend Code", FriendsRules.formatFriendCode(code))
+                copyToClipboard(context, "NekoNap Friend Code", FriendsRules.formatFriendCode(code))
                 showStatus("Copied friend code ${FriendsRules.formatFriendCode(code)}")
             },
             onToggleAutoAccept = { enabled ->
@@ -511,7 +511,7 @@ fun FriendsScreen(
             recoveryKey = key,
             onCopy = {
                 performCrispHaptic(context)
-                copyToClipboard(context, "Monk Recovery Key", key)
+                copyToClipboard(context, "NekoNap Recovery Key", key)
             },
             onDismiss = { recoveryKeyToShow = null }
         )
@@ -1361,10 +1361,10 @@ private fun SignedOutAuthContent(
     var localHint by remember { mutableStateOf<String?>(null) }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        BrainMascot(
-            drawableRes = R.drawable.brain_healthy,
-            size = 124.dp,
-            showSparkles = true
+        InteractiveNekoCat(
+            forceShades = true,
+            areaHeight = 128.dp,
+            spriteScaleDp = 3.8.dp
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -1619,7 +1619,7 @@ private fun RecoveryKeyDialog(
         text = {
             Column {
                 Text(
-                    "Since Monk App does not use email or phone login, this key is shown ONLY ONCE and is the sole way to reset a forgotten password.",
+                    "Since NekoNap does not use email or phone login, this key is shown ONLY ONCE and is the sole way to reset a forgotten password.",
                     color = BrainColors.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -2017,32 +2017,6 @@ private val PUNCHY_AVATAR_COLORS = listOf(
     Color(0xFF00B8D4), // Bright Cyan
     Color(0xFFFF2E88)  // Hot Magenta
 )
-
-/**
- * Punchy solid-color circular avatar framed by a crisp white circular border
- * that pops starkly against the pure #000000 AMOLED Friends background.
- */
-@Composable
-private fun FriendMonkAvatar(
-    avatarIndex: Int,
-    size: Dp,
-    highlightRing: Boolean = false
-) {
-    val bgColor = PUNCHY_AVATAR_COLORS[
-        ((avatarIndex % PUNCHY_AVATAR_COLORS.size) + PUNCHY_AVATAR_COLORS.size) % PUNCHY_AVATAR_COLORS.size
-    ]
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(bgColor)
-            .border(
-                width = if (highlightRing) 2.5.dp else 2.dp,
-                color = Color.White,
-                shape = CircleShape
-            )
-    )
-}
 
 @Composable
 private fun monkFieldColors() = OutlinedTextFieldDefaults.colors(
