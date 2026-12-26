@@ -17,7 +17,12 @@ enum class TrackedPlatform(
     YOUTUBE(
         key = "youtube",
         displayName = "YouTube Shorts",
-        packageNames = listOf("com.google.android.youtube"),
+        packageNames = listOf(
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
+            "app.rvx.android.youtube",
+            "app.morphe.android.youtube"
+        ),
         accentColorHex = 0xFFFF0033
     ),
     FACEBOOK(

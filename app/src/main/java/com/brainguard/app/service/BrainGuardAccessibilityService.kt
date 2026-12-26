@@ -98,6 +98,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var systemShadeOpen: Boolean = false
 
     private var inspectRunnable: Runnable? = null
+    private var youtubeRetryRunnable: Runnable? = null
+    private var youtubeRetryCount: Int = 0
+    @Volatile private var youtubeEventNeedsRetry: Boolean = false
     private var dwellRunnable: Runnable? = null
     private var limitReminderShownForLimit: Int = -1
 
@@ -420,6 +423,13 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         pendingInspectPlatform = platform
         pendingInspectPkg = pkg
         pendingInspectClassName = effectiveClass
+        if (platform == TrackedPlatform.YOUTUBE) {
+            cancelYouTubeRetry()
+            youtubeRetryCount = 0
+            youtubeEventNeedsRetry = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                isVerticalScroll ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        }
         val delayMs = when {
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
             isVerticalScroll -> 0L
@@ -577,12 +587,22 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         val dm = resources.displayMetrics
+        var screenHeightPx = dm.heightPixels
+        var screenWidthPx = dm.widthPixels
+        if (platform == TrackedPlatform.YOUTUBE && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            val bounds = wm?.currentWindowMetrics?.bounds
+            if (bounds != null && bounds.height() > 0 && bounds.width() > 0) {
+                screenHeightPx = bounds.height()
+                screenWidthPx = bounds.width()
+            }
+        }
         val snapshot = ReelDetector.inspect(
             platform = platform,
             root = root,
             className = clsName,
-            screenHeightPx = dm.heightPixels,
-            screenWidthPx = dm.widthPixels,
+            screenHeightPx = screenHeightPx,
+            screenWidthPx = screenWidthPx,
             packageName = pkg
         )
         val scrollIdxSnap = pendingScrollIndex
@@ -648,6 +668,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             trackerFor(platform).onViewerClosed()
             inReelViewerNow = false
             pendingScrollIndex = null
+            if (platform == TrackedPlatform.YOUTUBE && youtubeEventNeedsRetry) {
+                scheduleYouTubeRetry()
+            }
             return
         }
 
@@ -677,6 +700,18 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             overlayController.hidePill()
         }
 
+        if (platform == TrackedPlatform.YOUTUBE) {
+            val ytNeedsMore = !snapshot.isSettled ||
+                (snapshot.tokens.isEmpty() && snapshot.pagerIndex == null && scrollIdxSnap == null)
+            if (ytNeedsMore) {
+                scheduleYouTubeRetry()
+            } else {
+                cancelYouTubeRetry()
+                youtubeRetryCount = 0
+                youtubeEventNeedsRetry = false
+            }
+        }
+
         if (snapshot.isSettled && !snapshot.isExcludedItem) {
             scheduleDwellCommit()
         } else {
@@ -685,9 +720,29 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun scheduleYouTubeRetry() {
+        if (youtubeRetryCount >= 2 || youtubeRetryRunnable != null) return
+        val delayMs = if (youtubeRetryCount == 0) 180L else 380L
+        youtubeRetryCount++
+        val r = Runnable {
+            youtubeRetryRunnable = null
+            if (activeTrackedPlatform == TrackedPlatform.YOUTUBE && !systemShadeOpen) {
+                dispatchBackgroundInspect()
+            }
+        }
+        youtubeRetryRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelYouTubeRetry() {
+        youtubeRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        youtubeRetryRunnable = null
+    }
+
     private fun cancelPendingInspect() {
         inspectRunnable?.let { mainHandler.removeCallbacks(it) }
         inspectRunnable = null
+        cancelYouTubeRetry()
         inspectDirty.set(false)
     }
 

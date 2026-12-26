@@ -35,11 +35,11 @@ enum class DetectionConfidence {
 object ReelDetector {
     private const val MAX_NODES = 520
     private const val INSTAGRAM_MAX_NODES = 760
-    private const val YOUTUBE_MAX_NODES = 900
+    private const val YOUTUBE_MAX_NODES = 1200
     private const val PAGE_SUBTREE_MAX_NODES = 180
-    private const val YOUTUBE_PAGE_SUBTREE_MAX_NODES = 260
+    private const val YOUTUBE_PAGE_SUBTREE_MAX_NODES = 340
     private const val SETTLED_COVERAGE_THRESHOLD = 0.85f
-    private const val YOUTUBE_SETTLED_COVERAGE_THRESHOLD = 0.65f
+    private const val YOUTUBE_SETTLED_COVERAGE_THRESHOLD = 0.58f
 
     // Strict full-screen Reels pager IDs on Instagram (only these override non-reel page markers!)
     private val INSTAGRAM_STRICT_PAGER_IDS = listOf(
@@ -245,21 +245,30 @@ object ReelDetector {
     private val YOUTUBE_STRONG_CONTAINER_IDS = listOf(
         "reel_player_page_container",
         "reel_watch_fragment_root",
+        "reel_watch_fragment",
         "shorts_player",
+        "shorts_player_view",
         "reel_watch_player",
         "reel_player_overlay",
-        "shorts_watch"
+        "reel_player_overlay_container",
+        "reel_player_page",
+        "shorts_watch",
+        "shorts_watch_page",
+        "reel_vod_player"
     )
 
     private val YOUTUBE_SIZED_CONTAINER_IDS = listOf(
         "reel_recycler",
         "shorts_container",
-        "reel_container"
+        "reel_container",
+        "shorts_feed",
+        "shorts_surface"
     )
 
     private val YOUTUBE_SHORT_IDS = YOUTUBE_STRONG_CONTAINER_IDS + YOUTUBE_SIZED_CONTAINER_IDS + listOf(
         "reel_progress_bar",
         "reel_pivot_button",
+        "shorts_pivot_button",
         "reel_player_underlay",
         "reel_time_bar",
         "reel_right_action_bar",
@@ -272,7 +281,8 @@ object ReelDetector {
         "reel_channel_bar",
         "reel_sound_metadata",
         "reel_player_header",
-        "reel_scrim"
+        "reel_scrim",
+        "reel_navigation"
     )
 
     private val YOUTUBE_FINGERPRINT_IDS = listOf(
@@ -288,11 +298,11 @@ object ReelDetector {
         "reel_audio"
     )
 
+    // Exclude floaty_bar_controls so a minimized regular video behind Shorts never disables Shorts detection.
     private val YOUTUBE_WATCH_PAGE_IDS = listOf(
         "watch_while_time_bar",
         "fullscreen_button",
-        "player_collapse_button",
-        "floaty_bar_controls"
+        "player_collapse_button"
     )
 
     private val YOUTUBE_STOP_WORDS = setOf(
@@ -867,6 +877,7 @@ object ReelDetector {
         var selectedNonShortsTab = false
         var foundFullScreenPager = false
         var rightRailActionCount = 0
+        val rightRailSeen = HashSet<String>()
         var pagerIndex: Int? = null
         var bestPagerNode: AccessibilityNodeInfo? = null
         val bestPagerRect = Rect()
@@ -879,7 +890,9 @@ object ReelDetector {
         val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.72f).toInt() else 0
         val rightRailLeftCutoff = if (screenWidthPx > 0) (screenWidthPx * 0.65f).toInt() else 0
         val rightRailTopCutoff = (screenHeightPx * 0.25f).toInt()
-        val bottomChromeCutoff = (screenHeightPx * 0.94f).toInt()
+        val bottomChromeCutoff = (screenHeightPx * 0.96f).toInt()
+        val screenBottomLimit = screenHeightPx + 120
+        val watchUpperBottomLimit = (screenHeightPx * 0.65f).toInt()
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -900,14 +913,18 @@ object ReelDetector {
             val textLower = rawText.lowercase()
             val descLower = rawDesc.lowercase()
 
-            // Exclude standard 16:9 horizontal YouTube watch page
+            // Exclude standard 16:9 horizontal YouTube watch page (require upper-player bounds so miniplayer/bottom controls never poison Shorts)
             if (!isStandardWatchPage) {
                 val watchIdHit = viewId.isNotEmpty() && YOUTUBE_WATCH_PAGE_IDS.any { viewId.contains(it) }
                 val watchLabelHit = textLower == "enter fullscreen" || descLower == "enter fullscreen" ||
                     descLower == "exit fullscreen" || descLower == "minimize player" ||
-                    descLower == "collapse player" || descLower.startsWith("autoplay is ") ||
-                    textLower == "up next"
-                if (watchIdHit || watchLabelHit) {
+                    descLower == "collapse player" || descLower.startsWith("autoplay is ")
+                if (watchIdHit) {
+                    node.getBoundsInScreen(rect)
+                    if (rect.width() > 0 && rect.height() > 0 && rect.bottom <= watchUpperBottomLimit) {
+                        isStandardWatchPage = true
+                    }
+                } else if (watchLabelHit) {
                     isStandardWatchPage = true
                 }
             }
@@ -929,7 +946,7 @@ object ReelDetector {
                 }
             }
 
-            // Detect YouTube bottom navigation tab selection (was previously missing!)
+            // Detect YouTube bottom navigation tab selection
             if (node.isSelected) {
                 if (descLower == "shorts" || descLower.startsWith("shorts ") || textLower == "shorts" ||
                     viewId.contains("pivot_bar_shorts") || viewId.contains("shorts_tab")
@@ -946,29 +963,36 @@ object ReelDetector {
                 }
             }
 
-            // Right vertical action rail detection (fallback when YouTube Litho hides resource IDs)
+            // Deduplicated right vertical action rail detection (fallback when YouTube Litho hides resource IDs)
             if (rightRailLeftCutoff > 0 && (descLower.isNotEmpty() || textLower.isNotEmpty())) {
                 val cue = descLower.ifEmpty { textLower }
-                val isShortRailAction = cue.startsWith("like") ||
-                    cue.startsWith("dislike") ||
-                    cue.contains("comment") ||
-                    cue.startsWith("share") ||
-                    cue.contains("remix") ||
-                    cue.contains("use this sound") ||
-                    cue.contains("more actions") ||
-                    cue.contains("pivot")
-                if (isShortRailAction) {
+                val actionKey = when {
+                    cue.startsWith("dislike") -> "dislike"
+                    cue.startsWith("like") || cue.endsWith(" likes") || cue.endsWith(" like") -> "like"
+                    cue == "comment" || cue == "comments" || cue.contains("comment") -> "comment"
+                    cue.startsWith("share") -> "share"
+                    cue.contains("remix") -> "remix"
+                    cue.contains("use this sound") || cue == "sound" -> "sound"
+                    cue.contains("more actions") || cue.contains("pivot") -> "more"
+                    else -> null
+                }
+                if (actionKey != null && actionKey !in rightRailSeen) {
                     node.getBoundsInScreen(rect)
-                    if (rect.left >= rightRailLeftCutoff && rect.top >= rightRailTopCutoff && rect.bottom <= screenHeightPx) {
+                    if (rect.left >= rightRailLeftCutoff && rect.top >= rightRailTopCutoff && rect.bottom <= screenBottomLimit) {
+                        rightRailSeen.add(actionKey)
                         rightRailActionCount++
                     }
                 }
             }
 
-            // Skip comments RecyclerView so scrolling comments doesn't become the active Shorts pager
-            val isCommentsContainer = viewId.contains("comment") || viewId.contains("engagement_panel") ||
-                descLower.contains("comments")
+            // Skip comments RecyclerView so scrolling comments doesn't become the active Shorts pager,
+            // but never skip an explicit Shorts pager ID.
             val isExplicitPagerId = viewId.contains("reel_recycler") || viewId.contains("shorts_pager")
+            val isCommentsContainer = !isExplicitPagerId && (
+                viewId.contains("comment") ||
+                    viewId.contains("engagement_panel") ||
+                    descLower == "comments"
+                )
             if (!isCommentsContainer && (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview"))) {
                 node.getBoundsInScreen(rect)
                 if (rect.height() >= minPagerHeight && rect.width() >= minPagerWidth && rect.width() > 0) {
@@ -1006,18 +1030,18 @@ object ReelDetector {
                 val isPriorityNode = viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }
                 val hasAtHandle = rawText.contains("@") || rawDesc.contains("@")
                 node.getBoundsInScreen(rect)
-                if (rect.bottom > 0 && rect.top < screenHeightPx) {
+                if (rect.bottom > 0 && rect.top < screenBottomLimit) {
                     if (isPriorityNode || hasAtHandle) {
                         if (rawText.length in 2..160) priorityParts.add(rawText)
                         if (rawDesc.length in 2..160) priorityParts.add(rawDesc)
-                    } else if (rect.top >= 0 && rect.top < bottomChromeCutoff) {
+                    } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenBottomLimit) {
                         if (rawText.length in 3..140) fallbackParts.add(rawText)
                         if (rawDesc.length in 4..140) fallbackParts.add(rawDesc)
                     }
                 }
             }
 
-            val count = node.childCount.coerceAtMost(40)
+            val count = node.childCount.coerceAtMost(50)
             for (i in 0 until count) {
                 node.getChild(i)?.let { queue.add(it) }
             }
@@ -1050,7 +1074,7 @@ object ReelDetector {
         var coverage = 1f
 
         val dominant = bestPagerNode?.let { pager ->
-            findDominantPage(pager, bestPagerRect, screenHeightPx)
+            findDominantPage(pager, bestPagerRect, screenBottomLimit)
         }
         if (dominant != null) {
             coverage = dominant.coverage
@@ -1076,7 +1100,7 @@ object ReelDetector {
             val pageFallback = LinkedHashSet<String>()
             collectYouTubePageTokens(
                 pageRoot = dominant.node,
-                screenHeightPx = screenHeightPx,
+                screenHeightPx = screenBottomLimit,
                 bottomChromeCutoff = bottomChromeCutoff,
                 priorityOut = pagePriority,
                 fallbackOut = pageFallback
@@ -1131,11 +1155,15 @@ object ReelDetector {
         foundFullScreenPager: Boolean,
         classHintMatch: Boolean
     ): Boolean = when {
-        isStandardWatchPage -> false
+        // Explicit Shorts container or selected Shorts tab always wins over lingering watch/miniplayer cues
         hasStrongShortsContainer -> true
         selectedShortsTab && !selectedNonShortsTab -> true
-        selectedNonShortsTab -> false
+        // Standard 16:9 watch page (when neither strong Shorts container nor Shorts tab is active)
+        isStandardWatchPage -> false
+        // Shorts chrome IDs or dense 4-button vertical Shorts rail work even when opened from Home/Search
         hasShortsChromeId -> true
+        rightRailActionCount >= 4 && foundFullScreenPager -> true
+        selectedNonShortsTab -> false
         rightRailActionCount >= 3 && foundFullScreenPager -> true
         classHintMatch && (foundFullScreenPager || rightRailActionCount >= 2) -> true
         else -> false
@@ -1174,7 +1202,7 @@ object ReelDetector {
                     if (desc.length in 4..140) fallbackOut.add(desc)
                 }
             }
-            val n = node.childCount.coerceAtMost(32)
+            val n = node.childCount.coerceAtMost(40)
             for (i in 0 until n) {
                 node.getChild(i)?.let { queue.add(it) }
             }

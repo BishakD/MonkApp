@@ -612,4 +612,73 @@ class ReelDetectorTest {
             )
         )
     }
+
+    @Test
+    fun youtubeVariantsAndLingeringWatchPageAndHomeLaunchWork() {
+        // ReVanced / RVX / Morphe YouTube packages resolve to YOUTUBE
+        assertEquals(
+            com.brainguard.app.data.TrackedPlatform.YOUTUBE,
+            com.brainguard.app.data.TrackedPlatform.fromPackage("app.revanced.android.youtube")
+        )
+        assertEquals(
+            com.brainguard.app.data.TrackedPlatform.YOUTUBE,
+            com.brainguard.app.data.TrackedPlatform.fromPackage("app.rvx.android.youtube")
+        )
+        assertEquals(
+            com.brainguard.app.data.TrackedPlatform.YOUTUBE,
+            com.brainguard.app.data.TrackedPlatform.fromPackage("app.morphe.android.youtube")
+        )
+
+        // Minimized regular video lingering behind Shorts container or Shorts tab must NOT kill counting
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = true,
+                hasStrongShortsContainer = true,
+                selectedShortsTab = false,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = false,
+                rightRailActionCount = 0,
+                foundFullScreenPager = false,
+                classHintMatch = false
+            )
+        )
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = true,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = true,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = false,
+                rightRailActionCount = 0,
+                foundFullScreenPager = false,
+                classHintMatch = false
+            )
+        )
+
+        // Short launched from Home/Search while old tab stays selected -> counts via chrome ID or 4-action rail
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = true,
+                hasShortsChromeId = true,
+                rightRailActionCount = 0,
+                foundFullScreenPager = false,
+                classHintMatch = false
+            )
+        )
+        assertTrue(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = true,
+                hasShortsChromeId = false,
+                rightRailActionCount = 4,
+                foundFullScreenPager = true,
+                classHintMatch = false
+            )
+        )
+    }
 }
