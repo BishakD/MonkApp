@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,9 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -79,15 +80,13 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
-import kotlin.math.cos
-import kotlin.math.sin
 
 @Composable
 fun ProgressScreen(
     todayReels: Int,
     dailyLimit: Int,
     allDays: List<DailyStatEntity>,
-    weeklyPlatformCounts: List<PlatformCountEntity>,
+    todayPlatformCounts: List<PlatformCountEntity>,
     streakSnapshot: StreakSnapshot,
     onOpenStreak: () -> Unit
 ) {
@@ -101,8 +100,9 @@ fun ProgressScreen(
     val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
     val statsByDay = remember(allDays) { allDays.associateBy { it.epochDay } }
 
-    // Chronological Mon–Sun counts for the 7-day dot-matrix widget
+    // Chronological Mon–Sun counts for the 7-day charts
     val weekCounts = weekDays.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
+    val weekFutureFlags = weekDays.map { it.isAfter(today) }
     val elapsedDaysList = weekDays.filter { !it.isAfter(today) }
     val elapsedCounts = elapsedDaysList.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
     val elapsedDays = elapsedCounts.size.coerceAtLeast(1)
@@ -111,8 +111,6 @@ fun ProgressScreen(
     val weekDailyAvg = elapsedCounts.sum() / elapsedDays
     val peakDay = elapsedCounts.maxOrNull() ?: 0
     val minDay = elapsedCounts.minOrNull() ?: 0
-    val daysOverCap = elapsedCounts.count { it > dailyLimit }
-    val daysUnderCap = elapsedCounts.count { it <= dailyLimit }
     val maxScale = maxOf(peakDay, dailyLimit, 10)
 
     // Ordered rows for the collapsible daily panel (Today first when viewing current week)
@@ -129,7 +127,7 @@ fun ProgressScreen(
     val rangeFmt = DateTimeFormatter.ofPattern("MMM d")
     val rangeText = "${weekStart.format(rangeFmt)} – ${weekStart.plusDays(6).format(rangeFmt)}".uppercase()
 
-    // Hero display metric: Today on current week, Daily Avg on past weeks
+    // Hero display metric: Today on current week, Daily Avg on past weeks (all text monochrome white/grey)
     val heroValue = if (weekOffset == 0) todayReels else weekDailyAvg
     val heroOverLimit = heroValue > dailyLimit
     val heroStatus = when {
@@ -138,12 +136,22 @@ fun ProgressScreen(
         else -> "Within limit"
     }
 
-    // Platform totals for last 7 days
-    val igTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.INSTAGRAM.key }.sumOf { it.count }
-    val ytTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.YOUTUBE.key }.sumOf { it.count }
-    val fbTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.FACEBOOK.key }.sumOf { it.count }
-    val platMax = maxOf(igTotal, ytTotal, fbTotal, 1)
-    val platformBudget = (dailyLimit * elapsedDays).coerceAtLeast(1)
+    // Daily platform totals (resets automatically every day at midnight), sorted descending
+    val dailyPlatforms = remember(todayPlatformCounts) {
+        val byKey = todayPlatformCounts.groupBy { it.platformKey }
+            .mapValues { (_, list) -> list.sumOf { it.count } }
+        val base = listOf(
+            "INSTAGRAM" to (byKey[TrackedPlatform.INSTAGRAM.key] ?: 0),
+            "YOUTUBE SHORTS" to (byKey[TrackedPlatform.YOUTUBE.key] ?: 0),
+            "FACEBOOK / DM" to (byKey[TrackedPlatform.FACEBOOK.key] ?: 0)
+        )
+        val extras = listOf(
+            "SNAPCHAT" to (byKey[TrackedPlatform.SNAPCHAT.key] ?: 0),
+            "TIKTOK" to (byKey[TrackedPlatform.TIKTOK.key] ?: 0)
+        ).filter { it.second > 0 }
+        (base + extras).sortedByDescending { it.second }
+    }
+    val platMax = maxOf(dailyPlatforms.maxOfOrNull { it.second } ?: 0, 1)
 
     Box(
         modifier = Modifier
@@ -250,7 +258,7 @@ fun ProgressScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Weather-inspired Hero Summary Row
+            // Weather-inspired Hero Summary Row (strictly white/grey text)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -265,7 +273,7 @@ fun ProgressScreen(
                         fontSize = 62.sp,
                         lineHeight = 58.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (heroOverLimit) NothingColors.Red else NothingColors.White,
+                        color = NothingColors.White,
                         maxLines = 1
                     )
                     Spacer(Modifier.width(6.dp))
@@ -275,7 +283,7 @@ fun ProgressScreen(
                         fontSize = 24.sp,
                         lineHeight = 28.sp,
                         fontWeight = FontWeight.Normal,
-                        color = if (heroOverLimit) NothingColors.Red.copy(alpha = 0.85f) else NothingColors.GreyDim,
+                        color = NothingColors.GreyDim,
                         modifier = Modifier.padding(bottom = 7.dp)
                     )
                 }
@@ -289,7 +297,7 @@ fun ProgressScreen(
                         fontFamily = NothingFonts.Sans,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (heroOverLimit) NothingColors.Red else NothingColors.GreyDim
+                        color = NothingColors.GreyDim
                     )
                     Spacer(Modifier.height(4.dp))
                     Row(
@@ -300,7 +308,7 @@ fun ProgressScreen(
                             Icon(
                                 imageVector = Icons.Rounded.ArrowDownward,
                                 contentDescription = "Lowest day",
-                                tint = if (minDay > dailyLimit) NothingColors.Red else NothingColors.GreyDim,
+                                tint = NothingColors.GreyDim,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(2.dp))
@@ -308,14 +316,14 @@ fun ProgressScreen(
                                 text = "$minDay",
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 12.sp,
-                                color = if (minDay > dailyLimit) NothingColors.Red else NothingColors.White
+                                color = NothingColors.White
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = "Peak day",
-                                tint = if (peakDay > dailyLimit) NothingColors.Red else NothingColors.White,
+                                contentDescription = "Highest day",
+                                tint = NothingColors.White,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(2.dp))
@@ -323,8 +331,7 @@ fun ProgressScreen(
                                 text = "$peakDay",
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 12.sp,
-                                fontWeight = if (peakDay > dailyLimit) FontWeight.Bold else FontWeight.Normal,
-                                color = if (peakDay > dailyLimit) NothingColors.Red else NothingColors.White
+                                color = NothingColors.White
                             )
                         }
                     }
@@ -333,7 +340,7 @@ fun ProgressScreen(
 
             Spacer(Modifier.height(16.dp))
 
-            // Weather-style Continuous Stacked Daily Range Card + Expandable "Show more"
+            // Continuous Stacked Daily Range Card + Expandable "Show more"
             val topPanelShape = RoundedCornerShape(
                 topStart = 22.dp,
                 topEnd = 22.dp,
@@ -437,13 +444,11 @@ fun ProgressScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Bento Row 1: Giant Inverted Solid White CIRCLE + Concentric Dome Card
+            // Bento Row 1: Giant Inverted Solid White CIRCLE (Today) + Daily Average Line Chart
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Solid white inverted circle (mirrors Weather REALFEEL circle)
-                val todayOver = todayReels > dailyLimit
                 val todayInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -462,12 +467,12 @@ fun ProgressScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = if (todayOver) "OVER CAP" else "TODAY",
+                            text = "TODAY",
                             fontFamily = NothingFonts.Mono,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.6.sp,
-                            color = if (todayOver) NothingColors.Red else Color(0x99000000)
+                            color = Color(0x99000000)
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -476,7 +481,7 @@ fun ProgressScreen(
                             fontSize = 48.sp,
                             lineHeight = 48.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (todayOver) NothingColors.Red else NothingColors.Black,
+                            color = NothingColors.Black,
                             maxLines = 1
                         )
                         Spacer(Modifier.height(4.dp))
@@ -485,47 +490,44 @@ fun ProgressScreen(
                             fontFamily = NothingFonts.Mono,
                             fontSize = 9.5.sp,
                             letterSpacing = 1.0.sp,
-                            color = if (todayOver) NothingColors.Red.copy(alpha = 0.85f) else Color(0x88000000)
+                            color = Color(0x88000000)
                         )
                     }
                 }
 
-                // Concentric Dome Wireframe Card (mirrors Weather UV Index card)
-                val avgOver = weekDailyAvg > dailyLimit
+                // Daily avg card with matching average-line-over-7-days chart
                 BentoShapeCard(
                     title = "Daily avg",
-                    subtitle = "$weekDailyAvg · ${if (avgOver) "Over" else if (weekDailyAvg == 0) "Clean" else "Steady"}",
-                    alertRed = avgOver,
+                    subtitle = "$weekDailyAvg / day",
                     shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1f)
                 ) {
-                    ConcentricDomeGauge(
-                        value = weekDailyAvg,
+                    DailyAverageLineChart(
+                        values = weekCounts,
+                        isFutureFlags = weekFutureFlags,
+                        average = weekDailyAvg,
                         limit = dailyLimit,
                         maxScale = maxScale,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(top = 8.dp)
+                            .padding(top = 12.dp, bottom = 2.dp)
                     )
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Bento Row 2: Dot-Matrix Grid Card + Geometric Wedge Cone Card
+            // Bento Row 2: Weekly Matrix + Streak (repositioned into Peak day's slot)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Dot-Matrix Density Card (mirrors Weather Air Quality card)
-                val weekOver = weekDailyAvg > dailyLimit
                 BentoShapeCard(
                     title = "Weekly matrix",
-                    subtitle = "$weekTotal · ${if (weekOver) "High" else "Calm"}",
-                    alertRed = weekOver,
+                    subtitle = "$weekTotal total",
                     shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -535,58 +537,26 @@ fun ProgressScreen(
                         values = weekCounts,
                         labels = weekDays.map { it.dayOfWeek.name.take(1) },
                         isTodayFlags = weekDays.map { it == today },
-                        isFutureFlags = weekDays.map { it.isAfter(today) },
+                        isFutureFlags = weekFutureFlags,
                         limit = dailyLimit,
                         maxScale = maxScale,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(top = 8.dp)
+                            .padding(top = 10.dp)
                     )
                 }
 
-                // Geometric Wedge / Radar Cone Card (mirrors Weather Visibility card)
-                val peakOver = peakDay > dailyLimit
-                BentoShapeCard(
-                    title = "Peak day",
-                    subtitle = "$peakDay · ${if (peakOver) "Over" else "Safe"}",
-                    alertRed = peakOver,
-                    shape = RoundedCornerShape(26.dp),
+                // Repositioned Streak card (square rounded card matching Weekly matrix)
+                val streakInt = remember { MutableInteractionSource() }
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1f)
-                ) {
-                    WedgeRadarGauge(
-                        value = peakDay,
-                        limit = dailyLimit,
-                        maxScale = maxScale,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(top = 8.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Bento Row 3: Stadium Pill Streak Card + Squircle Under-Cap Card
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Stadium / Pill-cornered Streak tile
-                val streakInt = remember { MutableInteractionSource() }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(114.dp)
                         .expressivePressScale(streakInt, 0.96f)
-                        .clip(RoundedCornerShape(36.dp))
+                        .clip(RoundedCornerShape(26.dp))
                         .background(NothingColors.Surface1)
-                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(36.dp))
+                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(26.dp))
                         .clickable(
                             interactionSource = streakInt,
                             indication = null,
@@ -595,106 +565,75 @@ fun ProgressScreen(
                                 onOpenStreak()
                             }
                         )
-                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                        .padding(14.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Streak",
-                                fontFamily = NothingFonts.Sans,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = NothingColors.White
-                            )
-                            if (streakSnapshot.currentStreak > 0) {
-                                Spacer(Modifier.width(6.dp))
-                                NothingSteppedDot(
-                                    color = NothingColors.Yellow,
-                                    size = 6.dp,
-                                    pulsing = false
-                                )
-                            }
-                        }
-                        Column {
-                            Text(
-                                text = "${streakSnapshot.currentStreak}d",
-                                fontFamily = NothingFonts.DotMatrix,
-                                fontSize = 30.sp,
-                                lineHeight = 30.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = NothingColors.White,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "BEST ${streakSnapshot.bestStreak}D",
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 9.sp,
-                                letterSpacing = 0.9.sp,
-                                color = NothingColors.TextDim
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Streak",
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NothingColors.White
+                        )
+                        if (streakSnapshot.currentStreak > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            NothingSteppedDot(
+                                color = NothingColors.Yellow,
+                                size = 6.dp,
+                                pulsing = false
                             )
                         }
                     }
-
-                    // Minimalist circular ring accent for Streak
-                    StreakArcMini(
-                        current = streakSnapshot.currentStreak,
-                        best = streakSnapshot.bestStreak,
-                        modifier = Modifier.size(38.dp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Best ${streakSnapshot.bestStreak}d",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 10.5.sp,
+                        color = NothingColors.TextDim
                     )
-                }
-
-                // Squircle Days-Under-Cap tile
-                val allMissed = daysUnderCap == 0 && daysOverCap > 0
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(114.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(NothingColors.Surface1)
-                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxSize()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = 6.dp)
                     ) {
-                        Text(
-                            text = "Cap pace",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (allMissed) NothingColors.Red else NothingColors.White
+                        StreakRingGauge(
+                            current = streakSnapshot.currentStreak,
+                            best = streakSnapshot.bestStreak,
+                            modifier = Modifier.size(86.dp)
                         )
-                        Column {
-                            Text(
-                                text = "$daysUnderCap/$elapsedDays",
-                                fontFamily = NothingFonts.DotMatrix,
-                                fontSize = 30.sp,
-                                lineHeight = 30.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (allMissed) NothingColors.Red else NothingColors.White,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (daysOverCap > 0) "$daysOverCap OVER CAP" else "ALL CLEAN",
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 9.sp,
-                                letterSpacing = 0.9.sp,
-                                color = if (daysOverCap > 0) NothingColors.Red else NothingColors.TextDim
-                            )
-                        }
+                        Text(
+                            text = "${streakSnapshot.currentStreak}d",
+                            fontFamily = NothingFonts.DotMatrix,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NothingColors.White,
+                            maxLines = 1
+                        )
                     }
                 }
             }
 
             Spacer(Modifier.height(16.dp))
-            NothingKicker(
-                text = "By Platform (Last 7 Days)",
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
+
+            // Daily platform breakdown (moved up, resets daily at midnight)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                NothingKicker(text = "By Platform · Today")
+                Text(
+                    text = "RESETS DAILY",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.0.sp,
+                    color = NothingColors.TextMuted
+                )
+            }
             Spacer(Modifier.height(8.dp))
 
             val platShape = RoundedCornerShape(22.dp)
@@ -706,30 +645,19 @@ fun ProgressScreen(
                     .border(1.dp, NothingColors.Hairline, platShape)
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                PlatformMeterRow(
-                    label = "INSTAGRAM",
-                    count = igTotal,
-                    maxCount = platMax,
-                    overBudget = igTotal > platformBudget
-                )
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = NothingColors.Hairline)
-                Spacer(Modifier.height(12.dp))
-                PlatformMeterRow(
-                    label = "YOUTUBE SHORTS",
-                    count = ytTotal,
-                    maxCount = platMax,
-                    overBudget = ytTotal > platformBudget
-                )
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = NothingColors.Hairline)
-                Spacer(Modifier.height(12.dp))
-                PlatformMeterRow(
-                    label = "FACEBOOK / DM",
-                    count = fbTotal,
-                    maxCount = platMax,
-                    overBudget = fbTotal > platformBudget
-                )
+                dailyPlatforms.forEachIndexed { idx, (label, count) ->
+                    PlatformMeterRow(
+                        label = label,
+                        count = count,
+                        maxCount = platMax,
+                        overLimit = count > dailyLimit
+                    )
+                    if (idx < dailyPlatforms.lastIndex) {
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = NothingColors.Hairline)
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
             }
         }
     }
@@ -749,12 +677,7 @@ private fun DailyRangeRow(
     isToday: Boolean
 ) {
     val over = count > limit
-    val primaryInk = when {
-        over -> NothingColors.Red
-        isToday -> NothingColors.White
-        else -> NothingColors.GreyDim
-    }
-    val valueInk = if (over) NothingColors.Red else NothingColors.White
+    val primaryInk = if (isToday) NothingColors.White else NothingColors.GreyDim
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -764,14 +687,14 @@ private fun DailyRangeRow(
             text = label,
             fontFamily = NothingFonts.Sans,
             fontSize = 14.sp,
-            fontWeight = if (isToday || over) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
             color = primaryInk,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.width(56.dp)
         )
 
-        // Mini dot-matrix status glyph (calm vs over-limit)
+        // Mini dot-matrix status glyph (graphic cue only)
         MiniDayDotGlyph(
             over = over,
             active = count > 0,
@@ -784,15 +707,15 @@ private fun DailyRangeRow(
             text = "$count",
             fontFamily = NothingFonts.Mono,
             fontSize = 12.5.sp,
-            fontWeight = if (over || isToday) FontWeight.Bold else FontWeight.Normal,
-            color = valueInk,
+            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+            color = NothingColors.White,
             textAlign = TextAlign.End,
             modifier = Modifier.width(30.dp)
         )
 
         Spacer(Modifier.width(10.dp))
 
-        // Range bar with vertical red limit tick (Weather range-bar aesthetic)
+        // Range bar with vertical red limit tick & red over-cap bar continuation
         Canvas(
             modifier = Modifier
                 .weight(1f)
@@ -804,7 +727,6 @@ private fun DailyRangeRow(
             val limitX = (limit.toFloat() / safeMax).coerceIn(0.05f, 0.98f) * size.width
             val valX = (count.toFloat() / safeMax).coerceIn(0f, 1f) * size.width
 
-            // Full track
             drawLine(
                 color = NothingColors.White.copy(alpha = 0.14f),
                 start = Offset(0f, cy),
@@ -813,11 +735,10 @@ private fun DailyRangeRow(
                 cap = StrokeCap.Round
             )
 
-            // Filled portion up to limit
             if (valX > 0f) {
                 val safeEnd = minOf(valX, limitX)
                 drawLine(
-                    color = if (over) NothingColors.White else NothingColors.White.copy(alpha = 0.85f),
+                    color = NothingColors.White.copy(alpha = 0.88f),
                     start = Offset(0f, cy),
                     end = Offset(safeEnd, cy),
                     strokeWidth = trackH + 0.5.dp.toPx(),
@@ -825,7 +746,6 @@ private fun DailyRangeRow(
                 )
             }
 
-            // Over-limit extension in signal red
             if (over && valX > limitX) {
                 drawLine(
                     color = NothingColors.Red,
@@ -836,7 +756,6 @@ private fun DailyRangeRow(
                 )
             }
 
-            // Vertical red daily-limit tick marker
             drawLine(
                 color = NothingColors.Red,
                 start = Offset(limitX, cy - 5.dp.toPx()),
@@ -852,7 +771,7 @@ private fun DailyRangeRow(
             text = "$limit",
             fontFamily = NothingFonts.Mono,
             fontSize = 12.sp,
-            color = if (over) NothingColors.Red else NothingColors.TextDim,
+            color = NothingColors.TextDim,
             textAlign = TextAlign.End,
             modifier = Modifier.width(30.dp)
         )
@@ -914,7 +833,6 @@ private fun MiniDayDotGlyph(
 private fun BentoShapeCard(
     title: String,
     subtitle: String,
-    alertRed: Boolean,
     shape: RoundedCornerShape,
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
@@ -931,7 +849,7 @@ private fun BentoShapeCard(
             fontFamily = NothingFonts.Sans,
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
-            color = if (alertRed) NothingColors.Red else NothingColors.White,
+            color = NothingColors.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -940,7 +858,7 @@ private fun BentoShapeCard(
             text = subtitle,
             fontFamily = NothingFonts.Mono,
             fontSize = 10.5.sp,
-            color = if (alertRed) NothingColors.Red else NothingColors.TextDim,
+            color = NothingColors.TextDim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -948,46 +866,85 @@ private fun BentoShapeCard(
     }
 }
 
-/** Concentric elliptical dome rings inspired by Nothing Weather UV Index card. */
+/**
+ * Clean Nothing OS Daily Average chart:
+ * 7 vertical hairline day bars with a bold horizontal dashed line marking the daily average
+ * (and a subtle red dotted cap line for context).
+ */
 @Composable
-private fun ConcentricDomeGauge(
-    value: Int,
+private fun DailyAverageLineChart(
+    values: List<Int>,
+    isFutureFlags: List<Boolean>,
+    average: Int,
     limit: Int,
     maxScale: Int,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val rings = 6
+        val cols = values.size.coerceAtLeast(1)
         val safeMax = maxScale.coerceAtLeast(1).toFloat()
-        val fillFrac = (value.toFloat() / safeMax).coerceIn(0f, 1f)
-        val litCount = if (value <= 0) 1 else (fillFrac * rings).toInt().coerceIn(1, rings)
-        val over = value > limit
+        val padTop = 6.dp.toPx()
+        val padBottom = 6.dp.toPx()
+        val plotH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+        val colW = size.width / cols
+        val barW = (colW * 0.28f).coerceIn(3.dp.toPx(), 7.dp.toPx())
 
-        val cx = size.width / 2f
-        val maxW = size.width * 0.78f
-        val maxH = size.height * 0.88f
-        val baseY = size.height * 0.94f
+        // Baseline
+        val baseY = padTop + plotH
+        drawLine(
+            color = NothingColors.White.copy(alpha = 0.14f),
+            start = Offset(0f, baseY),
+            end = Offset(size.width, baseY),
+            strokeWidth = 1.dp.toPx()
+        )
 
-        for (i in 0 until rings) {
-            val t = (i + 1).toFloat() / rings.toFloat()
-            val rw = maxW * (0.58f + 0.42f * t)
-            val rh = maxH * (0.20f + 0.80f * t)
-            val top = baseY - rh
-            val isBase = i == 0
-            val isLit = i < litCount
-            val strokeColor = when {
-                isLit && over && i == litCount - 1 -> NothingColors.Red
-                isBase -> NothingColors.White
-                isLit -> NothingColors.White.copy(alpha = 0.58f - i * 0.05f)
-                else -> NothingColors.White.copy(alpha = 0.16f)
+        // Subtle red daily cap reference line
+        val limitY = baseY - (limit.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
+        drawLine(
+            color = NothingColors.Red.copy(alpha = 0.65f),
+            start = Offset(0f, limitY),
+            end = Offset(size.width, limitY),
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+        )
+
+        // 7 subtle vertical day bars
+        for (i in 0 until cols) {
+            val isFuture = isFutureFlags.getOrElse(i) { false }
+            val v = if (isFuture) 0 else values[i]
+            val h = (v.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
+            val left = i * colW + (colW - barW) / 2f
+            if (h > 1.dp.toPx()) {
+                drawRoundRect(
+                    color = NothingColors.White.copy(alpha = 0.24f),
+                    topLeft = Offset(left, baseY - h),
+                    size = Size(barW, h),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                )
+            } else {
+                drawCircle(
+                    color = NothingColors.White.copy(alpha = if (isFuture) 0.06f else 0.18f),
+                    radius = barW * 0.42f,
+                    center = Offset(left + barW / 2f, baseY - barW * 0.7f)
+                )
             }
-            drawOval(
-                color = strokeColor,
-                topLeft = Offset(cx - rw / 2f, top),
-                size = Size(rw, rh),
-                style = Stroke(width = if (isBase || (over && i == litCount - 1)) 1.8.dp.toPx() else 1.dp.toPx())
-            )
         }
+
+        // Bold white horizontal dashed average line across the week + endpoint dot
+        val avgY = baseY - (average.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
+        drawLine(
+            color = NothingColors.White,
+            start = Offset(0f, avgY),
+            end = Offset(size.width - 5.dp.toPx(), avgY),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+        )
+        drawCircle(
+            color = NothingColors.White,
+            radius = 3.5.dp.toPx(),
+            center = Offset(size.width - 3.5.dp.toPx(), avgY)
+        )
     }
 }
 
@@ -1042,18 +999,13 @@ private fun CompactDotMatrixGrid(
         Spacer(Modifier.height(4.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
             values.indices.forEach { idx ->
-                val over = values[idx] > limit && !isFutureFlags[idx]
                 val isToday = isTodayFlags[idx]
                 Text(
                     text = labels[idx],
                     fontFamily = NothingFonts.Mono,
                     fontSize = 9.sp,
-                    fontWeight = if (isToday || over) FontWeight.Bold else FontWeight.Normal,
-                    color = when {
-                        over -> NothingColors.Red
-                        isToday -> NothingColors.White
-                        else -> NothingColors.TextDim
-                    },
+                    fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isToday) NothingColors.White else NothingColors.TextDim,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )
@@ -1062,90 +1014,19 @@ private fun CompactDotMatrixGrid(
     }
 }
 
-/** Geometric horizontal wedge cone with crisp red limit arc inspired by Weather Visibility card. */
 @Composable
-private fun WedgeRadarGauge(
-    value: Int,
-    limit: Int,
-    maxScale: Int,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val safeMax = maxScale.coerceAtLeast(1).toFloat()
-        val apexX = size.width * 0.06f
-        val apexY = size.height * 0.56f
-        val reach = size.width * 0.88f
-        val spreadDeg = 18.5f
-        val spreadRad = Math.toRadians(spreadDeg.toDouble())
-
-        // Outer top and bottom cone lines
-        val endTop = Offset(
-            apexX + (cos(-spreadRad) * reach).toFloat(),
-            apexY + (sin(-spreadRad) * reach).toFloat()
-        )
-        val endBot = Offset(
-            apexX + (cos(spreadRad) * reach).toFloat(),
-            apexY + (sin(spreadRad) * reach).toFloat()
-        )
-        drawLine(NothingColors.White.copy(alpha = 0.8f), Offset(apexX, apexY), endTop, strokeWidth = 1.2.dp.toPx())
-        drawLine(NothingColors.White.copy(alpha = 0.8f), Offset(apexX, apexY), endBot, strokeWidth = 1.2.dp.toPx())
-
-        // 4 curved distance arcs
-        val arcFracs = listOf(0.28f, 0.50f, 0.72f, 0.94f)
-        arcFracs.forEach { f ->
-            val r = reach * f
-            drawArc(
-                color = NothingColors.White.copy(alpha = 0.35f),
-                startAngle = -spreadDeg,
-                sweepAngle = spreadDeg * 2f,
-                useCenter = false,
-                topLeft = Offset(apexX - r, apexY - r),
-                size = Size(r * 2f, r * 2f),
-                style = Stroke(width = 1.dp.toPx())
-            )
-        }
-
-        // Single crisp Signal Red daily-limit threshold arc
-        val limitFrac = (limit.toFloat() / safeMax).coerceIn(0.18f, 0.92f)
-        val limitR = reach * limitFrac
-        drawArc(
-            color = NothingColors.Red,
-            startAngle = -spreadDeg,
-            sweepAngle = spreadDeg * 2f,
-            useCenter = false,
-            topLeft = Offset(apexX - limitR, apexY - limitR),
-            size = Size(limitR * 2f, limitR * 2f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        )
-
-        // Active Peak marker wedge arc
-        val valFrac = (value.toFloat() / safeMax).coerceIn(0.06f, 0.98f)
-        val valR = reach * valFrac
-        val dotAngle = 0.0
-        drawCircle(
-            color = if (value > limit) NothingColors.Red else NothingColors.White,
-            radius = 3.5.dp.toPx(),
-            center = Offset(
-                apexX + (cos(dotAngle) * valR).toFloat(),
-                apexY + (sin(dotAngle) * valR).toFloat()
-            )
-        )
-    }
-}
-
-@Composable
-private fun StreakArcMini(
+private fun StreakRingGauge(
     current: Int,
     best: Int,
     modifier: Modifier = Modifier
 ) {
     val frac = if (best <= 0) 0f else (current.toFloat() / best.toFloat()).coerceIn(0f, 1f)
     Canvas(modifier = modifier) {
-        val stroke = 3.dp.toPx()
+        val stroke = 4.dp.toPx()
         val inset = stroke / 2f
         val arcSize = Size(size.width - stroke, size.height - stroke)
         drawArc(
-            color = NothingColors.White.copy(alpha = 0.14f),
+            color = NothingColors.White.copy(alpha = 0.12f),
             startAngle = -90f,
             sweepAngle = 360f,
             useCenter = false,
@@ -1157,7 +1038,7 @@ private fun StreakArcMini(
             drawArc(
                 color = NothingColors.Yellow,
                 startAngle = -90f,
-                sweepAngle = (frac * 360f).coerceAtLeast(24f),
+                sweepAngle = (frac * 360f).coerceAtLeast(28f),
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
@@ -1172,7 +1053,7 @@ private fun PlatformMeterRow(
     label: String,
     count: Int,
     maxCount: Int,
-    overBudget: Boolean
+    overLimit: Boolean
 ) {
     val frac = (count.toFloat() / maxCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1186,15 +1067,11 @@ private fun PlatformMeterRow(
                 fontFamily = NothingFonts.Mono,
                 fontSize = 10.5.sp,
                 letterSpacing = 1.2.sp,
-                color = if (overBudget) NothingColors.Red else NothingColors.White
+                color = NothingColors.White
             )
             NothingBracketBadge(
                 text = "$count",
-                color = when {
-                    overBudget -> NothingColors.Red
-                    count > 0 -> NothingColors.White
-                    else -> NothingColors.TextDim
-                }
+                color = if (count > 0) NothingColors.White else NothingColors.TextDim
             )
         }
         Spacer(Modifier.height(7.dp))
@@ -1210,7 +1087,7 @@ private fun PlatformMeterRow(
                     .fillMaxWidth(frac)
                     .height(3.dp)
                     .clip(CircleShape)
-                    .background(if (overBudget) NothingColors.Red else NothingColors.White)
+                    .background(if (overLimit) NothingColors.Red else NothingColors.White)
             )
         }
     }

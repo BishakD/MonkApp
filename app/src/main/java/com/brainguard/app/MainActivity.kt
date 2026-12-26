@@ -180,10 +180,10 @@ private fun BrainGuardRoot(
     val incomingFriendCount by app.friendsSyncManager.incomingRequestCount.collectAsState()
     val pomodoroActive by app.pomodoroManager.activeState.collectAsState()
     val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
-    val weeklyPlatformFlow = remember(today) {
-        app.dao.observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
+    val todayPlatformFlow = remember(today) {
+        app.dao.observePlatformCountsForDay(today.toEpochDay())
     }
-    val weeklyPlatformCounts by weeklyPlatformFlow.collectAsState(initial = emptyList())
+    val todayPlatformCounts by todayPlatformFlow.collectAsState(initial = emptyList())
     val rules by app.dao.observeRules().collectAsState(initial = emptyList())
     val allBucketedApps by app.dao.observeBlockedApps().collectAsState(initial = emptyList())
 
@@ -552,7 +552,7 @@ private fun BrainGuardRoot(
                                     todayReels = todayReels,
                                     dailyLimit = settings.dailyLimit,
                                     allDays = allDays,
-                                    weeklyPlatformCounts = weeklyPlatformCounts,
+                                    todayPlatformCounts = todayPlatformCounts,
                                     streakSnapshot = streakSnapshot,
                                     onOpenStreak = { navigateToSub(SubScreen.STREAK) }
                                 )
