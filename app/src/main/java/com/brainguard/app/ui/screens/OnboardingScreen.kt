@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
@@ -58,6 +60,7 @@ fun OnboardingScreen(
     val scheme = MaterialTheme.colorScheme
     val isDefaultWarm = scheme.primary == BrainColors.CreamTop
     val grantedCount = listOf(accessibilityOk, overlayOk, batteryOk).count { it }
+    val scrollState = rememberScrollState()
 
     Box(
         modifier = Modifier
@@ -79,88 +82,98 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
         ) {
-            Spacer(Modifier.height(22.dp))
-            BrainMascot(
-                drawableRes = R.drawable.brain_healthy,
-                size = 160.dp,
-                showShadow = true,
-                showSparkles = true
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "Welcome to Monk App",
-                color = scheme.onSurface,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Count every reel, block Reels & full apps, and keep your streak — free with zero ads. Sign in only if you want Friends.",
-                color = scheme.onSurfaceVariant,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-            ExpressiveWaveProgress(
-                progress = grantedCount / 3f,
-                color = if (grantedCount == 3) BrainColors.HealthyGreen else scheme.primary,
-                trackColor = scheme.surfaceContainerHighest,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "$grantedCount of 3 setup steps enabled",
-                color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Spacer(Modifier.height(18.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                PermissionStepRow(
-                    position = SegmentPosition.FIRST,
-                    icon = Icons.Rounded.Shield,
-                    title = "Accessibility service",
-                    subtitle = "Detects Reels/Shorts & enforces blocks",
-                    granted = accessibilityOk,
-                    onClick = { PermissionUtils.openAccessibilitySettings(context) }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(top = 18.dp, bottom = 12.dp)
+            ) {
+                Spacer(Modifier.height(10.dp))
+                BrainMascot(
+                    drawableRes = R.drawable.brain_healthy,
+                    size = 148.dp,
+                    showShadow = true,
+                    showSparkles = true
                 )
-                PermissionStepRow(
-                    position = SegmentPosition.MIDDLE,
-                    icon = Icons.Rounded.Layers,
-                    title = "Display over other apps",
-                    subtitle = "Shows the live counter pill & lock shield",
-                    granted = overlayOk,
-                    onClick = { PermissionUtils.openOverlaySettings(context) }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Welcome to Monk App",
+                    color = scheme.onSurface,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
                 )
-                PermissionStepRow(
-                    position = SegmentPosition.LAST,
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    title = "Unrestricted battery",
-                    subtitle = "Prevents Android killing tracking overnight",
-                    granted = batteryOk,
-                    onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Count every reel, block Reels & full apps, and keep your streak — free with zero ads. Sign in only if you want Friends.",
+                    color = scheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center
                 )
+
+                Spacer(Modifier.height(18.dp))
+
+                ExpressiveWaveProgress(
+                    progress = grantedCount / 3f,
+                    color = if (grantedCount == 3) BrainColors.HealthyGreen else scheme.primary,
+                    trackColor = scheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "$grantedCount of 3 setup steps enabled",
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Spacer(Modifier.height(16.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    PermissionStepRow(
+                        position = SegmentPosition.FIRST,
+                        icon = Icons.Rounded.Shield,
+                        title = "Accessibility service",
+                        subtitle = "Detects Reels/Shorts & enforces blocks",
+                        granted = accessibilityOk,
+                        onClick = { PermissionUtils.openAccessibilitySettings(context) }
+                    )
+                    PermissionStepRow(
+                        position = SegmentPosition.MIDDLE,
+                        icon = Icons.Rounded.Layers,
+                        title = "Display over other apps",
+                        subtitle = "Shows the live counter pill & lock shield",
+                        granted = overlayOk,
+                        onClick = { PermissionUtils.openOverlaySettings(context) }
+                    )
+                    PermissionStepRow(
+                        position = SegmentPosition.LAST,
+                        icon = Icons.Rounded.BatteryChargingFull,
+                        title = "Unrestricted battery",
+                        subtitle = "Prevents Android killing tracking overnight",
+                        granted = batteryOk,
+                        onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) }
+                    )
+                }
             }
 
-            Spacer(Modifier.weight(1f))
-
-            Cream3DButton(
-                text = if (accessibilityOk && overlayOk) "Start tracking" else "Continue to app",
-                onClick = onDone
-            )
-            Spacer(
-                Modifier
-                    .navigationBarsPadding()
-                    .height(12.dp)
-            )
+            // Pinned CTA always stays clearly above 3-button or gesture navigation bars
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 18.dp)
+            ) {
+                Cream3DButton(
+                    text = if (accessibilityOk && overlayOk) "Start tracking" else "Continue to app",
+                    onClick = onDone
+                )
+            }
         }
     }
 }
