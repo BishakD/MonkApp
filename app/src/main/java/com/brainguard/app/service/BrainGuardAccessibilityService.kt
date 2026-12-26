@@ -582,7 +582,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             root = root,
             className = clsName,
             screenHeightPx = dm.heightPixels,
-            screenWidthPx = dm.widthPixels
+            screenWidthPx = dm.widthPixels,
+            packageName = pkg
         )
         val scrollIdxSnap = pendingScrollIndex
         val now = System.currentTimeMillis()

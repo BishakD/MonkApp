@@ -23,7 +23,12 @@ enum class TrackedPlatform(
     FACEBOOK(
         key = "facebook",
         displayName = "Facebook Reels",
-        packageNames = listOf("com.facebook.katana", "com.facebook.lite"),
+        packageNames = listOf(
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.facebook.orca",
+            "com.facebook.mlite"
+        ),
         accentColorHex = 0xFF1877F2
     ),
     SNAPCHAT(

@@ -311,6 +311,33 @@ object ReelDetector {
         "reels_player"
     )
 
+    private val MESSENGER_PACKAGES = setOf(
+        "com.facebook.orca",
+        "com.facebook.mlite"
+    )
+
+    private val MESSENGER_REEL_IDS = FACEBOOK_REEL_IDS + listOf(
+        "fb_reels",
+        "reel_player_page_container",
+        "reels_video_container",
+        "clips_viewer_view_pager",
+        "clips_viewer_pager",
+        "clips_viewer_video_layout"
+    )
+
+    private val MESSENGER_CHAT_OR_STORY_IDS = listOf(
+        "montage",
+        "story_viewer",
+        "stories_viewer",
+        "thread_list",
+        "inbox_",
+        "rtc_",
+        "call_controls",
+        "message_composer",
+        "composer_edit_text",
+        "row_thread_"
+    )
+
     private val SNAPCHAT_SPOTLIGHT_IDS = listOf(
         "spotlight",
         "opera_view",
@@ -340,10 +367,14 @@ object ReelDetector {
         root: AccessibilityNodeInfo?,
         className: String?,
         screenHeightPx: Int,
-        screenWidthPx: Int = 0
+        screenWidthPx: Int = 0,
+        packageName: String? = null
     ): ReelSnapshot {
         if (platform == TrackedPlatform.YOUTUBE) {
             return inspectYouTubeShorts(root, className, screenHeightPx, screenWidthPx)
+        }
+        if (platform == TrackedPlatform.FACEBOOK && packageName != null && isMessengerPackage(packageName)) {
+            return inspectMessengerReel(root, className, screenHeightPx, screenWidthPx)
         }
         val cls = className.orEmpty().lowercase()
         if (platform == TrackedPlatform.INSTAGRAM && isInstagramStoryClass(cls)) {
@@ -1811,6 +1842,336 @@ object ReelDetector {
             }
         }
         return result
+    }
+
+    internal fun isMessengerPackage(packageName: String): Boolean =
+        packageName.lowercase() in MESSENGER_PACKAGES
+
+    /**
+     * Dedicated detector for Reels opened directly inside Facebook Messenger (com.facebook.orca /
+     * com.facebook.mlite), including single shared Reels opened from a chat thread.
+     * Strictly excludes normal Messenger chats, inbox, voice/video calls, and Stories (montage).
+     */
+    private fun inspectMessengerReel(
+        root: AccessibilityNodeInfo?,
+        className: String?,
+        screenHeightPx: Int,
+        screenWidthPx: Int
+    ): ReelSnapshot {
+        if (screenWidthPx > 0 && screenHeightPx > 0 && screenWidthPx > screenHeightPx) {
+            return ReelSnapshot(inViewer = false)
+        }
+        val cls = className.orEmpty().lowercase()
+        val classHintMatch = cls.contains("reelsviewer") ||
+            cls.contains("fbshorts") ||
+            cls.contains("shortformvideo") ||
+            cls.contains("reelsactivity") ||
+            cls.contains("clipsviewer")
+
+        if (cls.contains("montage") || cls.contains("storyviewer") || cls.contains("storiesviewer") ||
+            cls.contains("incall") || cls.contains("callactivity")
+        ) {
+            return ReelSnapshot(inViewer = false)
+        }
+        if (root == null) {
+            return if (classHintMatch) {
+                ReelSnapshot(inViewer = true, confidence = DetectionConfidence.MEDIUM)
+            } else {
+                ReelSnapshot(inViewer = false)
+            }
+        }
+
+        var isChatOrStory = false
+        var selectedMessengerTab = false
+        var hasStrongViewerId = false
+        var hasFullScreenMediaSurface = false
+        var hasExplicitReelCue = false
+        var hasFollowOrAudioCue = false
+        var rightRailActionCount = 0
+        var pagerIndex: Int? = null
+        var bestPagerNode: AccessibilityNodeInfo? = null
+        val bestPagerRect = Rect()
+        var bestPagerPriority = 0
+        val fallbackParts = LinkedHashSet<String>()
+        val rightRailSeen = HashSet<String>()
+        val rect = Rect()
+
+        val minMediaHeight = (screenHeightPx * 0.70f).toInt().coerceAtLeast(450)
+        val minMediaWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
+        val rightRailLeftCutoff = if (screenWidthPx > 0) (screenWidthPx * 0.65f).toInt() else 0
+        val rightRailTopCutoff = (screenHeightPx * 0.25f).toInt()
+        val bottomChromeCutoff = (screenHeightPx * 0.94f).toInt()
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_NODES) {
+            val node = queue.removeFirst()
+            visited++
+            if (node !== root && !node.isVisibleToUser) continue
+
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val nodeClass = node.className?.toString()?.lowercase().orEmpty()
+            val rawText = node.text?.toString()?.trim().orEmpty()
+            val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            val rawHint = node.hintText?.toString()?.trim().orEmpty()
+            val textLower = rawText.lowercase()
+            val descLower = rawDesc.lowercase()
+            val hintLower = rawHint.lowercase()
+            node.getBoundsInScreen(rect)
+
+            // Reject Messenger chats, inbox, calls, and Stories (montage)
+            if (viewId.isNotEmpty() && MESSENGER_CHAT_OR_STORY_IDS.any { viewId.contains(it) }) {
+                isChatOrStory = true
+                return ReelSnapshot(inViewer = false)
+            }
+            val isEditText = nodeClass.contains("edittext")
+            if (isEditText && rect.top >= (screenHeightPx * 0.70f).toInt()) {
+                val cues = listOf(textLower, descLower, hintLower)
+                if (cues.any {
+                        it == "aa" ||
+                            it == "message" ||
+                            it == "message..." ||
+                            it.startsWith("type a message") ||
+                            it.startsWith("write a message") ||
+                            it.startsWith("send message") ||
+                            it.startsWith("send a message") ||
+                            it.startsWith("reply")
+                    }
+                ) {
+                    isChatOrStory = true
+                    return ReelSnapshot(inViewer = false)
+                }
+            }
+            val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
+            if (isProgressLike && screenWidthPx > 0 &&
+                rect.top >= 0 && rect.bottom <= (screenHeightPx * 0.16f).toInt() &&
+                rect.width() >= (screenWidthPx * 0.55f).toInt() &&
+                rect.height() in 1..(screenHeightPx * 0.05f).toInt()
+            ) {
+                isChatOrStory = true
+                return ReelSnapshot(inViewer = false)
+            }
+            if (listOf(textLower, descLower).any {
+                    it.contains("pause story") ||
+                        it.contains("next story") ||
+                        it.contains("previous story") ||
+                        it.contains("mute story") ||
+                        it == "your story" ||
+                        it == "add to your story" ||
+                        it == "share to story"
+                }
+            ) {
+                isChatOrStory = true
+                return ReelSnapshot(inViewer = false)
+            }
+
+            if (node.isSelected) {
+                val tabCue = descLower.ifEmpty { textLower }
+                if (tabCue == "chats" || tabCue == "people" || tabCue == "stories" ||
+                    tabCue == "calls" || tabCue == "marketplace"
+                ) {
+                    selectedMessengerTab = true
+                }
+            }
+
+            // Strong Meta Reels viewer resource IDs
+            if (!hasStrongViewerId && viewId.isNotEmpty() && MESSENGER_REEL_IDS.any { viewId.contains(it) }) {
+                if (rect.height() >= (screenHeightPx * 0.50f).toInt().coerceAtLeast(350) ||
+                    viewId.contains("clips_viewer_view_pager") ||
+                    viewId.contains("clips_viewer_pager") ||
+                    viewId.contains("reel_player_page_container")
+                ) {
+                    hasStrongViewerId = true
+                }
+            }
+
+            // Full-screen media surface / pager detection
+            val isPagerClass = nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")
+            val isMediaSurface = isPagerClass ||
+                nodeClass.contains("webview") ||
+                nodeClass.contains("surfaceview") ||
+                nodeClass.contains("textureview") ||
+                nodeClass.contains("videoview")
+            if (isMediaSurface && rect.height() >= minMediaHeight && rect.width() >= minMediaWidth && rect.width() > 0) {
+                hasFullScreenMediaSurface = true
+                if (isPagerClass) {
+                    val priority = if (nodeClass.contains("viewpager")) 2 else 1
+                    if (priority > bestPagerPriority) {
+                        bestPagerPriority = priority
+                        bestPagerNode = node
+                        bestPagerRect.set(rect)
+                    }
+                }
+                if (pagerIndex == null) {
+                    node.collectionItemInfo?.let { item ->
+                        if (item.rowIndex >= 0) pagerIndex = item.rowIndex
+                    }
+                }
+            }
+
+            // Explicit Reels cues & right-rail actions (covers WebView / obfuscated single-Reel viewers)
+            for (cue in listOf(textLower, descLower)) {
+                if (cue.isEmpty()) continue
+                if (!hasExplicitReelCue && (
+                        cue == "reel" ||
+                            cue == "reels" ||
+                            cue.contains("open in facebook") ||
+                            cue.contains("open in instagram") ||
+                            cue.contains("watch on facebook") ||
+                            cue.contains("watch on instagram") ||
+                            cue.contains("view on instagram") ||
+                            cue.contains("view on facebook") ||
+                            cue.contains("watch more reels") ||
+                            cue.contains("see more reels") ||
+                            cue.contains("original audio")
+                        )
+                ) {
+                    hasExplicitReelCue = true
+                }
+                if (!hasFollowOrAudioCue && (
+                        cue == "follow" ||
+                            cue == "follow back" ||
+                            cue == "original audio" ||
+                            cue.startsWith("audio by ") ||
+                            cue.contains("use audio")
+                        )
+                ) {
+                    hasFollowOrAudioCue = true
+                }
+                if (rightRailLeftCutoff > 0 &&
+                    rect.left >= rightRailLeftCutoff &&
+                    rect.top >= rightRailTopCutoff &&
+                    rect.bottom <= screenHeightPx
+                ) {
+                    val actionKey = when {
+                        cue.startsWith("like") -> "like"
+                        cue.startsWith("react") -> "react"
+                        cue.contains("comment") -> "comment"
+                        cue.startsWith("share") -> "share"
+                        cue.startsWith("send") -> "send"
+                        cue.contains("remix") -> "remix"
+                        cue == "save" || cue.startsWith("save ") -> "save"
+                        cue == "follow" -> "follow"
+                        cue.contains("more options") || cue.contains("more actions") -> "more"
+                        else -> null
+                    }
+                    if (actionKey != null && rightRailSeen.add(actionKey)) {
+                        rightRailActionCount++
+                    }
+                }
+            }
+
+            if ((rawText.isNotEmpty() || rawDesc.isNotEmpty()) &&
+                rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx
+            ) {
+                if (rawText.length in 3..120) fallbackParts.add(rawText)
+                if (rawDesc.length in 4..120) fallbackParts.add(rawDesc)
+            }
+
+            val count = node.childCount.coerceAtMost(24)
+            for (i in 0 until count) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+
+        val inViewer = shouldCountAsMessengerReel(
+            isChatOrStory = isChatOrStory,
+            selectedMessengerTab = selectedMessengerTab,
+            hasStrongViewerId = hasStrongViewerId,
+            classHintMatch = classHintMatch,
+            hasFullScreenMediaSurface = hasFullScreenMediaSurface,
+            hasExplicitReelCue = hasExplicitReelCue,
+            rightRailActionCount = rightRailActionCount,
+            hasFollowOrAudioCue = hasFollowOrAudioCue
+        )
+        if (!inViewer) return ReelSnapshot(inViewer = false)
+
+        val confidence = if (hasStrongViewerId || (hasFullScreenMediaSurface && rightRailActionCount >= 3)) {
+            DetectionConfidence.HIGH
+        } else {
+            DetectionConfidence.MEDIUM
+        }
+
+        var resolvedIndex = pagerIndex
+        var fromPager = false
+        var resolvedFallback = fallbackParts
+        var coverage = 1f
+
+        val dominant = bestPagerNode?.let { pager ->
+            findDominantPage(pager, bestPagerRect, screenHeightPx)
+        }
+        if (dominant != null) {
+            coverage = dominant.coverage
+            if (coverage < SETTLED_COVERAGE_THRESHOLD) {
+                return ReelSnapshot(
+                    inViewer = true,
+                    fingerprintHash = null,
+                    pagerIndex = null,
+                    tokens = emptySet(),
+                    confidence = confidence,
+                    isSettled = false,
+                    pagerCoverage = coverage,
+                    pagerIndexFromPager = false
+                )
+            }
+            dominant.node.collectionItemInfo?.let { item ->
+                if (item.rowIndex >= 0) {
+                    resolvedIndex = item.rowIndex
+                    fromPager = true
+                }
+            }
+            val pagePriority = LinkedHashSet<String>()
+            val pageFallback = LinkedHashSet<String>()
+            collectPageTokens(
+                pageRoot = dominant.node,
+                fingerprintIds = emptyList(),
+                screenHeightPx = screenHeightPx,
+                bottomChromeCutoff = bottomChromeCutoff,
+                priorityOut = pagePriority,
+                fallbackOut = pageFallback
+            )
+            if (pageFallback.isNotEmpty()) {
+                resolvedFallback = pageFallback
+            }
+        }
+
+        val tokens = extractStableTokens(resolvedFallback)
+        val hashInput = buildString {
+            if (tokens.isNotEmpty()) append(tokens.sorted().joinToString("|"))
+            if (resolvedIndex != null) append("#fbm=").append(resolvedIndex)
+        }
+        val hash = if (hashInput.isNotBlank()) sha256Short(hashInput) else null
+
+        return ReelSnapshot(
+            inViewer = true,
+            fingerprintHash = hash,
+            pagerIndex = resolvedIndex,
+            tokens = tokens,
+            confidence = confidence,
+            isSettled = true,
+            pagerCoverage = coverage,
+            pagerIndexFromPager = fromPager
+        )
+    }
+
+    internal fun shouldCountAsMessengerReel(
+        isChatOrStory: Boolean,
+        selectedMessengerTab: Boolean,
+        hasStrongViewerId: Boolean,
+        classHintMatch: Boolean,
+        hasFullScreenMediaSurface: Boolean,
+        hasExplicitReelCue: Boolean,
+        rightRailActionCount: Int,
+        hasFollowOrAudioCue: Boolean
+    ): Boolean = when {
+        isChatOrStory -> false
+        selectedMessengerTab -> false
+        hasStrongViewerId -> true
+        classHintMatch && hasFullScreenMediaSurface -> true
+        hasFullScreenMediaSurface && rightRailActionCount >= 3 -> true
+        hasFullScreenMediaSurface && hasExplicitReelCue && (hasFollowOrAudioCue || rightRailActionCount >= 1) -> true
+        else -> false
     }
 
     private fun sha256Short(input: String): String {

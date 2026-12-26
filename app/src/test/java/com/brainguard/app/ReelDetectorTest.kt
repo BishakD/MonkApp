@@ -1,6 +1,7 @@
 package com.brainguard.app
 
 import com.brainguard.app.service.ReelDetector
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -461,6 +462,83 @@ class ReelDetectorTest {
                 activeEpoch = dec26,
                 systemTodayEpoch = dec26,
                 inFlightWrites = 0
+            )
+        )
+    }
+
+    @Test
+    fun messengerReelsDecisionCountsSharedReelsAndExcludesChatsAndStories() {
+        assertTrue(ReelDetector.isMessengerPackage("com.facebook.orca"))
+        assertTrue(ReelDetector.isMessengerPackage("com.facebook.mlite"))
+        assertFalse(ReelDetector.isMessengerPackage("com.facebook.katana"))
+        assertEquals(
+            com.brainguard.app.data.TrackedPlatform.FACEBOOK,
+            com.brainguard.app.data.TrackedPlatform.fromPackage("com.facebook.orca")
+        )
+
+        // Normal chat thread with a Reel link preview -> excluded
+        assertFalse(
+            ReelDetector.shouldCountAsMessengerReel(
+                isChatOrStory = true,
+                selectedMessengerTab = false,
+                hasStrongViewerId = false,
+                classHintMatch = false,
+                hasFullScreenMediaSurface = true,
+                hasExplicitReelCue = true,
+                rightRailActionCount = 0,
+                hasFollowOrAudioCue = false
+            )
+        )
+        // Messenger Inbox / Chats tab -> excluded
+        assertFalse(
+            ReelDetector.shouldCountAsMessengerReel(
+                isChatOrStory = false,
+                selectedMessengerTab = true,
+                hasStrongViewerId = false,
+                classHintMatch = false,
+                hasFullScreenMediaSurface = true,
+                hasExplicitReelCue = false,
+                rightRailActionCount = 0,
+                hasFollowOrAudioCue = false
+            )
+        )
+        // Single shared Reel opened inside Messenger WebView/overlay ("Open in Instagram" + Follow) -> counts!
+        assertTrue(
+            ReelDetector.shouldCountAsMessengerReel(
+                isChatOrStory = false,
+                selectedMessengerTab = false,
+                hasStrongViewerId = false,
+                classHintMatch = false,
+                hasFullScreenMediaSurface = true,
+                hasExplicitReelCue = true,
+                rightRailActionCount = 1,
+                hasFollowOrAudioCue = true
+            )
+        )
+        // Native Meta Reels player with right-rail Like/Comment/Share -> counts!
+        assertTrue(
+            ReelDetector.shouldCountAsMessengerReel(
+                isChatOrStory = false,
+                selectedMessengerTab = false,
+                hasStrongViewerId = false,
+                classHintMatch = false,
+                hasFullScreenMediaSurface = true,
+                hasExplicitReelCue = false,
+                rightRailActionCount = 3,
+                hasFollowOrAudioCue = false
+            )
+        )
+        // Plain shared video without Reel cues -> excluded
+        assertFalse(
+            ReelDetector.shouldCountAsMessengerReel(
+                isChatOrStory = false,
+                selectedMessengerTab = false,
+                hasStrongViewerId = false,
+                classHintMatch = false,
+                hasFullScreenMediaSurface = true,
+                hasExplicitReelCue = false,
+                rightRailActionCount = 1,
+                hasFollowOrAudioCue = false
             )
         )
     }
