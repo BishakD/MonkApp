@@ -367,4 +367,101 @@ class ReelDetectorTest {
             )
         )
     }
+
+    @Test
+    fun instagramNonReelPagesAndStaleViewerIdsNeverCount() {
+        // Broad "clips_viewer" non-pager widgets must not match as full-screen Reels viewer IDs
+        assertFalse(ReelDetector.isInstagramReelsViewerId("com.instagram.android:id/clips_viewer_entry_point"))
+        assertTrue(ReelDetector.isInstagramReelsViewerId("com.instagram.android:id/clips_viewer_view_pager"))
+
+        // Home feed inline reel / audio tap / profile page -> rejected
+        assertFalse(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = false,
+                foundSecondaryViewerId = true,
+                selectedReelsTab = false,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = true,
+                foundFullScreenInlineReel = true,
+                foundFullScreenPager = true,
+                classHintMatch = true
+            )
+        )
+        // Profile or Audio page pushed over selected Reels tab -> rejected
+        assertFalse(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = false,
+                foundSecondaryViewerId = false,
+                selectedReelsTab = true,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = true,
+                foundFullScreenInlineReel = false,
+                foundFullScreenPager = false,
+                classHintMatch = false
+            )
+        )
+        // Full-screen Reels pager opened from Home / Profile / Audio / DM -> counts!
+        assertTrue(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = false,
+                foundStrictPagerId = true,
+                foundSecondaryViewerId = false,
+                selectedReelsTab = false,
+                selectedNonReelTab = true,
+                foundNonReelPageMarker = true,
+                foundFullScreenInlineReel = false,
+                foundFullScreenPager = true,
+                classHintMatch = false
+            )
+        )
+        // Stories still excluded even if pager exists
+        assertFalse(
+            ReelDetector.shouldCountAsInstagramReel(
+                foundStoryViewerId = true,
+                foundStrictPagerId = true,
+                foundSecondaryViewerId = true,
+                selectedReelsTab = true,
+                selectedNonReelTab = false,
+                foundNonReelPageMarker = false,
+                foundFullScreenInlineReel = true,
+                foundFullScreenPager = true,
+                classHintMatch = true
+            )
+        )
+    }
+
+    @Test
+    fun staleDayObserverEmissionAndInFlightWritesAreRejected() {
+        val dec25 = 20812L
+        val dec26 = 20813L
+        // Exact bug from screenshot: Dec 25 DB emission arriving after midnight rollover to Dec 26
+        assertFalse(
+            com.brainguard.app.service.BrainGuardAccessibilityService.shouldAcceptObservedDayCount(
+                emittedEpoch = dec25,
+                activeEpoch = dec26,
+                systemTodayEpoch = dec26,
+                inFlightWrites = 0
+            )
+        )
+        // Emission while DB write is in flight must not roll optimistic count back
+        assertFalse(
+            com.brainguard.app.service.BrainGuardAccessibilityService.shouldAcceptObservedDayCount(
+                emittedEpoch = dec26,
+                activeEpoch = dec26,
+                systemTodayEpoch = dec26,
+                inFlightWrites = 1
+            )
+        )
+        // Current-day idle emission is accepted
+        assertTrue(
+            com.brainguard.app.service.BrainGuardAccessibilityService.shouldAcceptObservedDayCount(
+                emittedEpoch = dec26,
+                activeEpoch = dec26,
+                systemTodayEpoch = dec26,
+                inFlightWrites = 0
+            )
+        )
+    }
 }

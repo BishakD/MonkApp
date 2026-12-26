@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -41,6 +42,33 @@ interface BrainGuardDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlatformCount(entity: PlatformCountEntity)
+
+    @Transaction
+    suspend fun incrementDayAndPlatform(
+        epochDay: Long,
+        platformKey: String,
+        delta: Int,
+        dailyLimitSnapshot: Int
+    ): Int {
+        val currentTotal = getDay(epochDay)?.totalReels ?: 0
+        val newTotal = currentTotal + delta
+        upsertDay(
+            DailyStatEntity(
+                epochDay = epochDay,
+                totalReels = newTotal,
+                dailyLimitSnapshot = dailyLimitSnapshot
+            )
+        )
+        val prevPlat = getPlatformCount(epochDay, platformKey)?.count ?: 0
+        upsertPlatformCount(
+            PlatformCountEntity(
+                epochDay = epochDay,
+                platformKey = platformKey,
+                count = prevPlat + delta
+            )
+        )
+        return newTotal
+    }
 
     // Block rules
     @Query("SELECT * FROM block_rules ORDER BY id ASC")

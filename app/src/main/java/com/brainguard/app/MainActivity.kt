@@ -124,14 +124,15 @@ private fun BrainGuardRoot(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val today = LocalDate.now()
+    var today by remember { mutableStateOf(LocalDate.now()) }
 
     val settings by app.prefs.settingsFlow.collectAsState(initial = GuardSettings())
     val incomingFriendCount by app.friendsSyncManager.incomingRequestCount.collectAsState()
     val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
-    val weeklyPlatformCounts by app.dao
-        .observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
-        .collectAsState(initial = emptyList())
+    val weeklyPlatformFlow = remember(today) {
+        app.dao.observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
+    }
+    val weeklyPlatformCounts by weeklyPlatformFlow.collectAsState(initial = emptyList())
     val rules by app.dao.observeRules().collectAsState(initial = emptyList())
     val allBucketedApps by app.dao.observeBlockedApps().collectAsState(initial = emptyList())
 
@@ -194,6 +195,7 @@ private fun BrainGuardRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                today = LocalDate.now()
                 accessibilityOk = PermissionUtils.isAccessibilityEnabled(context)
                 overlayOk = PermissionUtils.canDrawOverlays(context)
                 batteryOk = PermissionUtils.isIgnoringBatteryOptimizations(context)
@@ -213,7 +215,8 @@ private fun BrainGuardRoot(
         settings.setupEpochDay,
         settings.freezesLeft,
         settings.lastFreezeRefillWeekEpochDay,
-        settings.bestStreak
+        settings.bestStreak,
+        today
     ) {
         StreakCalculator.calculate(
             allDays = allDays,

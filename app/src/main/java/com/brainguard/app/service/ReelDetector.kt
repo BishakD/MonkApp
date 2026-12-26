@@ -41,14 +41,22 @@ object ReelDetector {
     private const val SETTLED_COVERAGE_THRESHOLD = 0.85f
     private const val YOUTUBE_SETTLED_COVERAGE_THRESHOLD = 0.65f
 
-    // Strict full-screen Reels viewer IDs on Instagram (never present as Home-feed chrome or Stories!)
-    private val INSTAGRAM_VIEWER_IDS = listOf(
+    // Strict full-screen Reels pager IDs on Instagram (only these override non-reel page markers!)
+    private val INSTAGRAM_STRICT_PAGER_IDS = listOf(
         "clips_viewer_view_pager",
-        "clips_viewer_pager",
+        "clips_viewer_pager"
+    )
+
+    // Secondary Reels viewer layout IDs (must be near-fullscreen and never override Home/Profile/Audio!)
+    private val INSTAGRAM_SECONDARY_VIEWER_IDS = listOf(
         "clips_viewer_video_layout",
         "clips_viewer_media_info",
-        "clips_viewer"
+        "clips_viewer_root",
+        "clips_viewer_container",
+        "clips_viewer_clips_layout"
     )
+
+    private val INSTAGRAM_VIEWER_IDS = INSTAGRAM_STRICT_PAGER_IDS + INSTAGRAM_SECONDARY_VIEWER_IDS
 
     // Instagram Stories viewer IDs ("reel_*" is Stories internally in Instagram Android, whereas Reels is "clips_*")
     private val INSTAGRAM_STORY_VIEWER_IDS = listOf(
@@ -86,14 +94,30 @@ object ReelDetector {
         "clips_media_info"
     )
 
-    // Strictly Home-feed / non-Reels-tab markers (used to eliminate background Home counting)
+    // Non-Reels-viewer Instagram surfaces (Home feed, Profile, Audio page, Search/Explore, DMs)
     private val INSTAGRAM_HOME_FEED_IDS = listOf(
         "row_feed_photo_profile_name",
         "row_feed_profile_header",
+        "row_feed_",
+        "feed_list",
         "feed_action_bar",
         "refreshable_feed",
         "stories_tray",
-        "reel_tray_container"
+        "reel_tray_container",
+        "profile_header",
+        "row_profile_header",
+        "profile_tabs",
+        "profile_tab_layout",
+        "profile_bio",
+        "audio_page_",
+        "clips_audio_page",
+        "music_page_",
+        "audio_browser",
+        "action_bar_search_edit_text",
+        "direct_thread",
+        "row_thread_",
+        "explore_grid",
+        "clips_grid_item"
     )
 
     private val INSTAGRAM_FINGERPRINT_IDS = listOf(
@@ -362,6 +386,7 @@ object ReelDetector {
         }
 
         var foundStrictViewerId = false
+        var foundStrictIgPagerId = false
         var foundStoryViewerId = false
         var foundFullScreenInlineReel = false
         var foundHomeFeedMarker = false
@@ -379,6 +404,8 @@ object ReelDetector {
         val igFallbackExclusion = if (platform == TrackedPlatform.INSTAGRAM) InstagramExclusionState() else null
         val rect = Rect()
         val minPagerHeight = (screenHeightPx * 0.65f).toInt().coerceAtLeast(420)
+        val minInlineReelHeight = (screenHeightPx * 0.80f).toInt().coerceAtLeast(520)
+        val minSecondaryViewerHeight = (screenHeightPx * 0.72f).toInt().coerceAtLeast(460)
         val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
         val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
 
@@ -452,18 +479,26 @@ object ReelDetector {
                         foundHomeFeedMarker = true
                     }
                     if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
-                        if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
+                        if (rect.height() >= minInlineReelHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
                             foundFullScreenInlineReel = true
                         }
+                    }
+                    if (!foundStrictIgPagerId && INSTAGRAM_STRICT_PAGER_IDS.any { viewId.contains(it) }) {
+                        foundStrictIgPagerId = true
                     }
                 }
             }
 
-            if (!foundStrictViewerId && viewId.isNotEmpty() && strictViewerIds.any { viewId.contains(it) }) {
+            if (platform == TrackedPlatform.INSTAGRAM) {
+                if (!foundStrictViewerId && viewId.isNotEmpty() &&
+                    INSTAGRAM_SECONDARY_VIEWER_IDS.any { viewId.contains(it) } &&
+                    rect.height() >= minSecondaryViewerHeight
+                ) {
+                    foundStrictViewerId = true
+                }
+            } else if (!foundStrictViewerId && viewId.isNotEmpty() && strictViewerIds.any { viewId.contains(it) }) {
                 node.getBoundsInScreen(rect)
                 if (rect.height() >= (screenHeightPx * 0.55f).toInt().coerceAtLeast(350) ||
-                    viewId.contains("clips_viewer_view_pager") ||
-                    viewId.contains("clips_viewer_pager") ||
                     viewId.contains("reel_player_page_container")
                 ) {
                     foundStrictViewerId = true
@@ -580,20 +615,17 @@ object ReelDetector {
                 foundStrictViewerId || (classHintMatch && foundFullScreenPager)
             }
             TrackedPlatform.INSTAGRAM -> {
-                when {
-                    // Instagram Stories uses "reel_viewer_*" internally — never count or show pill on Stories!
-                    foundStoryViewerId -> false
-                    // Explicit full-screen Reels viewer (works when opened from Reels tab, DM, Home, or Explore!)
-                    foundStrictViewerId -> true
-                    // Unambiguously selected Reels bottom tab (never Home/Search/Profile!)
-                    selectedReelsTab && !selectedNonReelTab -> true
-                    // If user is explicitly on Home / Search / Profile / DM without a viewer root, NEVER count!
-                    selectedNonReelTab || foundHomeFeedMarker -> false
-                    // Otherwise require full-screen inline clips pager OR viewer Activity
-                    foundFullScreenInlineReel && foundFullScreenPager -> true
-                    classHintMatch -> true
-                    else -> false
-                }
+                shouldCountAsInstagramReel(
+                    foundStoryViewerId = foundStoryViewerId,
+                    foundStrictPagerId = foundStrictIgPagerId,
+                    foundSecondaryViewerId = foundStrictViewerId,
+                    selectedReelsTab = selectedReelsTab,
+                    selectedNonReelTab = selectedNonReelTab,
+                    foundNonReelPageMarker = foundHomeFeedMarker,
+                    foundFullScreenInlineReel = foundFullScreenInlineReel,
+                    foundFullScreenPager = foundFullScreenPager,
+                    classHintMatch = classHintMatch
+                )
             }
             TrackedPlatform.FACEBOOK, TrackedPlatform.SNAPCHAT -> {
                 when {
@@ -620,7 +652,7 @@ object ReelDetector {
         }
 
         val confidence = when {
-            foundStrictViewerId -> DetectionConfidence.HIGH
+            foundStrictIgPagerId || foundStrictViewerId -> DetectionConfidence.HIGH
             selectedReelsTab || foundFullScreenInlineReel || classHintMatch -> DetectionConfidence.MEDIUM
             else -> DetectionConfidence.MEDIUM
         }
@@ -1369,6 +1401,33 @@ object ReelDetector {
 
     internal fun isInstagramReelsViewerId(viewIdLower: String): Boolean =
         !isInstagramStoryViewId(viewIdLower) && INSTAGRAM_VIEWER_IDS.any { viewIdLower.contains(it) }
+
+    internal fun shouldCountAsInstagramReel(
+        foundStoryViewerId: Boolean,
+        foundStrictPagerId: Boolean,
+        foundSecondaryViewerId: Boolean,
+        selectedReelsTab: Boolean,
+        selectedNonReelTab: Boolean,
+        foundNonReelPageMarker: Boolean,
+        foundFullScreenInlineReel: Boolean,
+        foundFullScreenPager: Boolean,
+        classHintMatch: Boolean
+    ): Boolean = when {
+        // Instagram Stories uses "reel_viewer_*" internally — never count or show pill on Stories!
+        foundStoryViewerId -> false
+        // Explicit full-screen Reels pager (works when opened from Reels tab, DM, Home, Profile, Audio, or Explore!)
+        foundStrictPagerId -> true
+        // Unambiguously selected Reels bottom tab with no pushed Profile/Audio/Feed/Search page on top
+        selectedReelsTab && !selectedNonReelTab && !foundNonReelPageMarker -> true
+        // If user is on Home / Profile / Audio / Search / Explore / DM without a full-screen Reels pager, NEVER count!
+        selectedNonReelTab || foundNonReelPageMarker -> false
+        // Secondary viewer layout containers (already required >= 72% height)
+        foundSecondaryViewerId -> true
+        // Otherwise require near-fullscreen inline clips (>= 80% height) + pager OR viewer Activity
+        foundFullScreenInlineReel && foundFullScreenPager -> true
+        classHintMatch -> true
+        else -> false
+    }
 
     private const val IG_FLAG_WIDE_CLICKABLE_BTN = 1
     private const val IG_FLAG_SMALL_CLICKABLE_BTN = 2

@@ -1,29 +1,37 @@
 package com.brainguard.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BlockStyle
 import com.brainguard.app.data.BlockedAppEntity
-import com.brainguard.app.data.DailyStatEntity
 import com.brainguard.app.data.GuardSettings
-import com.brainguard.app.data.PlatformCountEntity
 import com.brainguard.app.data.TrackedPlatform
 import com.brainguard.app.widget.BrainGuardWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * High-performance AccessibilityService where ALL AccessibilityNodeInfo tree walks run on a
@@ -62,6 +70,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
     @Volatile private var todayReels: Int = 0
     @Volatile private var currentEpochDay: Long = LocalDate.now().toEpochDay()
+    private val dayEpochFlow = MutableStateFlow(currentEpochDay)
+    private val inFlightDbWrites = AtomicInteger(0)
+    private var dateChangeReceiverRegistered = false
+    private val dateChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            mainHandler.post { ensureCurrentDay() }
+        }
+    }
 
     private var lastEnforceActionMillis: Long = 0L
     private var lastBlockedPackage: String = ""
@@ -85,10 +101,29 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private var dwellRunnable: Runnable? = null
     private var limitReminderShownForLimit: Int = -1
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
         val app = application as BrainGuardApp
+
+        ensureCurrentDay()
+        if (!dateChangeReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_DATE_CHANGED)
+                    addAction(Intent.ACTION_TIME_CHANGED)
+                    addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                }
+                ContextCompat.registerReceiver(
+                    this,
+                    dateChangeReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                dateChangeReceiverRegistered = true
+            }
+        }
 
         overlayController = OverlayController(
             context = this,
@@ -166,11 +201,49 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             app.dao.observeBlockedApps().collectLatest { blockedApps = it }
         }
         serviceScope.launch {
-            app.dao.observeDay(LocalDate.now().toEpochDay()).collectLatest { stat ->
-                currentEpochDay = LocalDate.now().toEpochDay()
-                todayReels = stat?.totalReels ?: 0
-            }
+            dayEpochFlow
+                .flatMapLatest { epoch ->
+                    app.dao.observeDay(epoch).map { stat -> epoch to (stat?.totalReels ?: 0) }
+                }
+                .collectLatest { (observedEpoch, dbTotal) ->
+                    val systemToday = LocalDate.now().toEpochDay()
+                    if (systemToday != currentEpochDay) {
+                        mainHandler.post { ensureCurrentDay(systemToday) }
+                        return@collectLatest
+                    }
+                    if (shouldAcceptObservedDayCount(
+                            emittedEpoch = observedEpoch,
+                            activeEpoch = currentEpochDay,
+                            systemTodayEpoch = systemToday,
+                            inFlightWrites = inFlightDbWrites.get()
+                        )
+                    ) {
+                        todayReels = dbTotal
+                    }
+                }
         }
+    }
+
+    @Synchronized
+    private fun ensureCurrentDay(todayEpoch: Long = LocalDate.now().toEpochDay()): Boolean {
+        if (todayEpoch == currentEpochDay) {
+            if (dayEpochFlow.value != todayEpoch) {
+                dayEpochFlow.value = todayEpoch
+            }
+            return false
+        }
+        currentEpochDay = todayEpoch
+        dayEpochFlow.value = todayEpoch
+        todayReels = 0
+        limitReminderShownForLimit = -1
+        pendingScrollIndex = null
+        inReelViewerNow = false
+        lastScreenClassName = null
+        cancelPendingInspect()
+        cancelDwellTimer()
+        reelTracker.resetAll()
+        youtubeTracker.resetAll()
+        return true
     }
 
     private fun dismissOverlaysNow() {
@@ -194,18 +267,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         val nowMillis = System.currentTimeMillis()
 
-        // Midnight rollover
-        val todayEpoch = LocalDate.now().toEpochDay()
-        if (todayEpoch != currentEpochDay) {
-            currentEpochDay = todayEpoch
-            todayReels = 0
-            limitReminderShownForLimit = -1
-            pendingScrollIndex = null
-            inReelViewerNow = false
-            lastScreenClassName = null
-            reelTracker.resetAll()
-            youtubeTracker.resetAll()
-        }
+        // Midnight / clock / timezone rollover (re-subscribes observeDay to the new day!)
+        ensureCurrentDay(LocalDate.now().toEpochDay())
 
         // Ignore our own overlay window events so shields/pills never self-dismiss in a loop
         if (pkg == packageName) {
@@ -302,6 +365,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         if (activeTrackedPlatform != platform) {
+            cancelDwellTimer()
+            reelTracker.onViewerClosed()
+            youtubeTracker.onViewerClosed()
             activeTrackedPlatform = platform
             inReelViewerNow = false
             pendingScrollIndex = null
@@ -543,6 +609,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (systemShadeOpen) {
             systemShadeOpen = false
         }
+        if (ensureCurrentDay(LocalDate.now().toEpochDay())) {
+            overlayController.hidePill()
+            overlayController.hideLimitReminder()
+            return
+        }
 
         // Check Reels-only blocking (Strict Mode, 1-hour quick Reels lock, Sleep Window, Schedules)
         val decision = BlockEvaluator.evaluate(
@@ -624,12 +695,16 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
     private fun scheduleDwellCommit() {
         dwellRunnable?.let { mainHandler.removeCallbacks(it) }
-        val delayMs = if (activeTrackedPlatform == TrackedPlatform.YOUTUBE) 115L else 140L
+        val activePlatform = activeTrackedPlatform ?: return
+        val delayMs = if (activePlatform == TrackedPlatform.YOUTUBE) 115L else 140L
         val r = Runnable {
             dwellRunnable = null
             if (systemShadeOpen) return@Runnable
+            if (ensureCurrentDay(LocalDate.now().toEpochDay())) return@Runnable
+            val currentPlatform = activeTrackedPlatform ?: return@Runnable
+            if (currentPlatform != activePlatform) return@Runnable
             val now = System.currentTimeMillis()
-            val committedPlatformKey = reelTracker.onDwellTick(now) ?: youtubeTracker.onDwellTick(now)
+            val committedPlatformKey = trackerFor(currentPlatform).onDwellTick(now)
             if (committedPlatformKey != null) {
                 TrackedPlatform.fromKey(committedPlatformKey)?.let { p ->
                     recordNewReels(p, 1)
@@ -647,6 +722,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
     private fun recordNewReels(platform: TrackedPlatform, delta: Int) {
         if (delta <= 0) return
+        val epoch = LocalDate.now().toEpochDay()
+        ensureCurrentDay(epoch)
         val prevTotal = todayReels
         val newTotal = prevTotal + delta
         todayReels = newTotal
@@ -676,25 +753,27 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         val app = application as BrainGuardApp
-        val epoch = currentEpochDay
         val limitSnap = settings.dailyLimit
+        inFlightDbWrites.incrementAndGet()
         serviceScope.launch {
-            app.dao.upsertDay(
-                DailyStatEntity(
-                    epochDay = epoch,
-                    totalReels = newTotal,
-                    dailyLimitSnapshot = limitSnap
-                )
-            )
-            val prevPlat = app.dao.getPlatformCount(epoch, platform.key)?.count ?: 0
-            app.dao.upsertPlatformCount(
-                PlatformCountEntity(
+            var committedTotal: Int? = null
+            try {
+                committedTotal = app.dao.incrementDayAndPlatform(
                     epochDay = epoch,
                     platformKey = platform.key,
-                    count = prevPlat + delta
+                    delta = delta,
+                    dailyLimitSnapshot = limitSnap
                 )
-            )
-            runCatching { BrainGuardWidget.refreshAll(applicationContext) }
+                runCatching { BrainGuardWidget.refreshAll(applicationContext) }
+            } finally {
+                if (inFlightDbWrites.decrementAndGet() == 0 &&
+                    committedTotal != null &&
+                    epoch == currentEpochDay &&
+                    epoch == LocalDate.now().toEpochDay()
+                ) {
+                    todayReels = committedTotal
+                }
+            }
         }
     }
 
@@ -729,6 +808,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         if (instanceRef?.get() === this) instanceRef = null
+        if (dateChangeReceiverRegistered) {
+            runCatching { unregisterReceiver(dateChangeReceiver) }
+            dateChangeReceiverRegistered = false
+        }
         cancelPendingInspect()
         cancelDwellTimer()
         inspectExecutor.shutdownNow()
@@ -743,5 +826,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         fun dismissOverlays() {
             instanceRef?.get()?.dismissOverlaysNow()
         }
+
+        internal fun shouldAcceptObservedDayCount(
+            emittedEpoch: Long,
+            activeEpoch: Long,
+            systemTodayEpoch: Long,
+            inFlightWrites: Int
+        ): Boolean = emittedEpoch == activeEpoch &&
+            emittedEpoch == systemTodayEpoch &&
+            inFlightWrites == 0
     }
 }
