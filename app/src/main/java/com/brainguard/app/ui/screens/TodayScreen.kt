@@ -260,15 +260,15 @@ fun TodayScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Interactive NekoNap Pixel Cat Hero (2D ball-play, sunglasses, sleeps during Focus timer)
+            // Interactive NekoNap Pixel Cat Hero (tap-only calm poses; sleeps during Nap Mode)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 InteractiveNekoCat(
-                    sleeping = focusTimerActive,
-                    lockedIn = monkModeOn && !focusTimerActive,
-                    alertMode = overLimit && !monkModeOn && !focusTimerActive,
+                    sleeping = monkModeOn,
+                    lockedIn = false,
+                    alertMode = overLimit && !monkModeOn,
                     areaHeight = 228.dp,
                     spriteScaleDp = 6.2.dp,
                     animate = isVisible
@@ -307,19 +307,11 @@ fun TodayScreen(
 
                 if (!monkModeOn) {
                     Text(
-                        text = when {
-                            focusTimerActive -> "NAPPING · FOCUS ON"
-                            overLimit -> "LIMIT REACHED · TAP"
-                            else -> "TAP"
-                        },
+                        text = if (overLimit) "LIMIT REACHED · TAP" else "TAP",
                         fontFamily = NothingFonts.Mono,
                         fontSize = 9.5.sp,
                         letterSpacing = 1.4.sp,
-                        color = when {
-                            focusTimerActive -> NothingColors.Yellow
-                            overLimit -> NothingColors.Red
-                            else -> NothingColors.TextMuted
-                        }
+                        color = if (overLimit) NothingColors.Red else NothingColors.TextMuted
                     )
                 }
 

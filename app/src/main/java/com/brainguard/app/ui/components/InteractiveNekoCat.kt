@@ -197,16 +197,6 @@ fun InteractiveNekoCat(
             val cell = spriteScaleDp.toPx().coerceAtLeast(2f)
             val floorY = size.height - 22.dp.toPx()
 
-            // Subtle ambient yellow glow only when napping (Focus timer) or locked in (Nap Mode)
-            if (sleeping || lockedIn) {
-                val pulse = 0.08f + 0.03f * sin(tick * 0.45f).toFloat()
-                drawCircle(
-                    color = Color(0xFFFFC700).copy(alpha = pulse),
-                    radius = size.minDimension * 0.42f,
-                    center = Offset(size.width / 2f, floorY - cell * 10f)
-                )
-            }
-
             val sprite = when {
                 sleeping -> SLEEP_FRAMES[tick % SLEEP_FRAMES.size]
                 activePose == CatPose.SUNGLASSES -> SHADES_FRAMES[tick % SHADES_FRAMES.size]

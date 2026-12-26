@@ -71,7 +71,6 @@ class NekoCatOverlayView(
         style = Paint.Style.FILL
         color = Color.argb(18, 255, 255, 255)
     }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     private val handler = Handler(Looper.getMainLooper())
     private var tick = 0
@@ -134,12 +133,6 @@ class NekoCatOverlayView(
                 }
                 gx += step
             }
-        }
-
-        if (sunglasses || sleeping) {
-            val alpha = ((0.10f + 0.03f * sin(tick * 0.4f).toFloat()) * 255f).toInt().coerceIn(0, 255)
-            glowPaint.color = Color.argb(alpha, 255, 199, 0)
-            canvas.drawCircle(w / 2f, h / 2f + cell, min(w, h) * 0.42f, glowPaint)
         }
 
         drawSprite(canvas, sprite, left, top, cell, 1f)
