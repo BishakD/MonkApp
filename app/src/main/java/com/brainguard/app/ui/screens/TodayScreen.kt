@@ -310,7 +310,7 @@ fun TodayScreen(
                         text = when {
                             focusTimerActive -> "NAPPING · FOCUS ON"
                             overLimit -> "LIMIT REACHED · TAP"
-                            else -> "TAP TO PLAY"
+                            else -> "TAP"
                         },
                         fontFamily = NothingFonts.Mono,
                         fontSize = 9.5.sp,

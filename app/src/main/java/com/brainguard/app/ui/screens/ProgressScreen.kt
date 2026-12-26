@@ -30,8 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -112,10 +110,8 @@ fun ProgressScreen(
     }
     val elapsedDays = elapsedCounts.size.coerceAtLeast(1)
 
-    val weekTotal = weekCounts.sum()
     val weekDailyAvg = elapsedCounts.sum() / elapsedDays
     val peakDay = elapsedCounts.maxOrNull() ?: 0
-    val minDay = elapsedCounts.minOrNull() ?: 0
     val maxScale = maxOf(peakDay, dailyLimit, 10)
 
     // Ordered rows for the collapsible daily panel (Today first when viewing current week)
@@ -138,12 +134,6 @@ fun ProgressScreen(
 
     // Hero display metric: Today on current week, Daily Avg on past weeks (all text monochrome white/grey)
     val heroValue = if (weekOffset == 0) todayReels else weekDailyAvg
-    val heroOverLimit = heroValue > dailyLimit
-    val heroStatus = when {
-        heroOverLimit -> "Over daily limit"
-        heroValue == 0 -> if (weekOffset == 0) "Clean so far" else "Quiet week"
-        else -> "Within limit"
-    }
 
     // Daily platform totals (resets automatically every day at midnight), sorted descending
     val dailyPlatforms = remember(todayPlatformCounts) {
@@ -272,8 +262,7 @@ fun ProgressScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.Bottom
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -295,57 +284,6 @@ fun ProgressScreen(
                         color = NothingColors.GreyDim,
                         modifier = Modifier.padding(bottom = 7.dp)
                     )
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                ) {
-                    Text(
-                        text = heroStatus,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = NothingColors.GreyDim
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = "Lowest day",
-                                tint = NothingColors.GreyDim,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Text(
-                                text = "$minDay",
-                                fontFamily = NothingFonts.DotMatrix,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = NothingColors.White
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = "Highest day",
-                                tint = NothingColors.White,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Text(
-                                text = "$peakDay",
-                                fontFamily = NothingFonts.DotMatrix,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = NothingColors.White
-                            )
-                        }
-                    }
                 }
             }
 
@@ -541,7 +479,7 @@ fun ProgressScreen(
             ) {
                 BentoShapeCard(
                     title = "Weekly matrix",
-                    subtitle = "$weekTotal total",
+                    subtitle = "",
                     shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -557,13 +495,13 @@ fun ProgressScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(top = 10.dp)
+                            .padding(top = 12.dp)
                     )
                 }
 
-                // Repositioned Streak card (square rounded card matching Weekly matrix)
+                // Repositioned Streak card (square rounded card with centered yellow ring)
                 val streakInt = remember { MutableInteractionSource() }
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1f)
@@ -581,7 +519,10 @@ fun ProgressScreen(
                         )
                         .padding(14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
                         Text(
                             text = "Streak",
                             fontFamily = NothingFonts.Sans,
@@ -598,32 +539,22 @@ fun ProgressScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                            "Best ${streakSnapshot.bestStreak}d",
-                            digitFontSize = 12.sp
-                        ),
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 10.5.sp,
-                        color = NothingColors.TextDim
-                    )
+
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(top = 6.dp)
+                            .align(Alignment.Center)
+                            .padding(top = 12.dp)
                     ) {
                         StreakRingGauge(
                             current = streakSnapshot.currentStreak,
                             best = streakSnapshot.bestStreak,
-                            modifier = Modifier.size(86.dp)
+                            modifier = Modifier.size(92.dp)
                         )
                         Text(
                             text = "${streakSnapshot.currentStreak}d",
                             fontFamily = NothingFonts.DotMatrix,
-                            fontSize = 26.sp,
+                            fontSize = 28.sp,
                             fontWeight = FontWeight.Medium,
                             color = NothingColors.White,
                             maxLines = 1
@@ -870,15 +801,17 @@ private fun BentoShapeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            fontFamily = NothingFonts.Mono,
-            fontSize = 10.5.sp,
-            color = NothingColors.TextDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (subtitle.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                fontFamily = NothingFonts.Mono,
+                fontSize = 10.5.sp,
+                color = NothingColors.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         content()
     }
 }

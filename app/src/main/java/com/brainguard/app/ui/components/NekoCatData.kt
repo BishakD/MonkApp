@@ -2,8 +2,8 @@ package com.brainguard.app.ui.components
 
 /**
  * Original retro pixel-art tabby cat sprite grids for NekoNap (28×22 master grid).
- * Rendered crisply with zero anti-aliasing blur in both Compose ([InteractiveNekoCat])
- * and system overlay Views ([NekoCatOverlayView]).
+ * Includes four calm tap-selectable poses (Idle, Sunglasses, Cozy Loaf, Belly Grooming)
+ * plus Sleeping for active Focus timers.
  */
 object NekoCatData {
     const val COLS = 28
@@ -14,16 +14,16 @@ object NekoCatData {
         'k' -> 0xFF3A1E10.toInt() // Warm dark cocoa outline
         'd' -> 0xFF0A0908.toInt() // Deep black shades / eyes
         'f' -> 0xFF404248.toInt() // Subtle graphite sunglasses frame
-        'g' -> 0xFFFFFFFF.toInt() // White lens glint / whiskers
+        'g' -> 0xFFFFFFFF.toInt() // White lens glint / whiskers / eye highlight
         'o' -> 0xFFEC8634.toInt() // Main orange tabby fur
         'l' -> 0xFFF8AE66.toInt() // Warm belly / cheek highlight
         's' -> 0xFFBC561A.toInt() // Tabby stripes / shade
         'b' -> 0xFF7E3814.toInt() // Paw marks
-        'p' -> 0xFFF498B4.toInt() // Pink nose / inner ear
-        'r' -> 0xFFD71921.toInt() // Nothing signal-red yarn ball
-        'h' -> 0xFFFF7076.toInt() // Yarn ball highlight
-        'w' -> 0xFFFFD6D8.toInt() // Yarn sheen wrap
-        'y' -> 0xFFFFC700.toInt() // Nothing yellow sparkle / nap Z
+        'p' -> 0xFFF498B4.toInt() // Pink nose / tongue / toe beans / inner ear
+        'r' -> 0xFFD71921.toInt() // Nothing signal red (heart)
+        'h' -> 0xFFFF7076.toInt() // Soft red highlight
+        'w' -> 0xFFFFD6D8.toInt() // Gentle belly scratch sparkle
+        'y' -> 0xFFFFC700.toInt() // Nothing yellow (nap Z)
         else -> 0x00000000
     }
 
@@ -227,6 +227,231 @@ object NekoCatData {
         "............................",
     )
 
+    val LOAF_OPEN: List<String> = listOf(
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "........kk........kk........",
+        ".......ksok......kosk.......",
+        ".......kopkkkkkkkkopk.......",
+        ".......koooosllsooook.......",
+        "......kooooooooooooook......",
+        ".....koooodoooooodooook.....",
+        ".....kooooooooooooooook.....",
+        "....kooooooooppooooooook....",
+        "....kssooooodoodooooossk....",
+        "....koooooollllllooooook....",
+        "....kssoooolllllloooossk....",
+        "....kooooooolllloooooook....",
+        "....kooookllkookllkooookk...",
+        ".....koookllkookllkoookosk..",
+        ".....kkkkkkkkkkkkkkkkkkkk...",
+        "............................",
+    )
+
+    val LOAF_HALF: List<String> = listOf(
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "........kk........kk........",
+        ".......ksok......kosk.......",
+        ".......kopkkkkkkkkopk.......",
+        ".......koooosllsooook.......",
+        "......kooooooooooooook......",
+        ".....kooooooooooooooook.....",
+        ".....kooooddooooddooook.....",
+        "....kooooooooppooooooook....",
+        "....kssooooodoodooooossk....",
+        "....koooooollllllooooook....",
+        "....kssoooolllllloooossk....",
+        "....kooooooolllloooooook....",
+        "....kooookllkookllkooookk...",
+        ".....koookllkookllkoookosk..",
+        ".....kkkkkkkkkkkkkkkkkkkk...",
+        "............................",
+    )
+
+    val LOAF_BLINK: List<String> = listOf(
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "........kk........kk........",
+        ".......ksok......kosk.......",
+        ".......kopkkkkkkkkopk.......",
+        ".......koooosllsooook.......",
+        "......kooooooooooooook......",
+        ".....kooooooooooooooook.....",
+        "....koooodddoooodddooook....",
+        "....kssooooooppoooooossk....",
+        "....kooooooldlldlooooook....",
+        "....kssoooolllllloooossk....",
+        "....kooooooolllloooooook....",
+        "....kooookllkookllkooookk...",
+        ".....koookllkookllkoookosk..",
+        ".....kkkkkkkkkkkkkkkkkkkk...",
+        "............................",
+    )
+
+    val LOAF_TAIL: List<String> = listOf(
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "........kk........kk........",
+        ".......ksok......kosk.......",
+        ".......kopkkkkkkkkopk.......",
+        ".......koooosllsooook.......",
+        "......kooooooooooooook......",
+        ".....koooodoooooodooook.....",
+        "....kooooooooooooooooook....",
+        "....kssooooooppoooooossk....",
+        "....kooooooldlldlooooook....",
+        "....kssoooolllllloooossk....",
+        "....kooooooolllloooooookk...",
+        "....kooookllkookllkooooksk..",
+        ".....koookllkookllkoooko....",
+        ".....kkkkkkkkkkkkkkkkkkkk...",
+        "............................",
+    )
+
+    val GROOM_LICK_0: List<String> = listOf(
+        "............................",
+        "............................",
+        ".....................kkk....",
+        "....................kpppk...",
+        ".......kk....kk.....kopok...",
+        "......kpokkkkopk...koosk....",
+        "......kooososook...kook.....",
+        "......koooooooook.kook......",
+        "......koooooooook.kosk......",
+        "......kooddooddokkook.......",
+        ".......kooooooookokok.......",
+        ".......kkoooppokoook........",
+        "......kookkkkpkoooook.......",
+        "......kssoollpllloook.......",
+        "......kooollllllllssk.......",
+        "......kssollllllllook.......",
+        "......kooollllllllok........",
+        "..kkkkkoooollllllook........",
+        ".kosoookoookookoook.........",
+        ".kkkkkkkkkkkllkkklk.........",
+        "...........kkkkkkkkk........",
+        "............................",
+    )
+
+    val GROOM_LICK_1: List<String> = listOf(
+        "............................",
+        "............................",
+        ".....................kkk....",
+        "....................kpppk...",
+        "....................kopok...",
+        ".......kk....kk....koosk....",
+        "......kpokkkkopk...kook.....",
+        "......kooososook..kook......",
+        "......koooooooook.kosk......",
+        "......koooooooookkook.......",
+        "......kooddooddokokok.......",
+        ".......kooooooookook........",
+        "......kokoooppokooook.......",
+        "......ksskkkpkklloook.......",
+        "......kooollllllllssk.......",
+        "......kssollllllllook.......",
+        "......kooollllllllok........",
+        "..kkkkkoooollllllook........",
+        ".kosoookoookookoook.........",
+        ".kkkkkkkkkkkllkkklk.........",
+        "...........kkkkkkkkk........",
+        "............................",
+    )
+
+    val GROOM_LOOK: List<String> = listOf(
+        "............................",
+        "............................",
+        ".....................kkk....",
+        ".......kk.....kk....kpppk...",
+        "......kpokkkkkopk...kopok...",
+        "......kooososoook..koosk....",
+        ".....koooooooooook.kook.....",
+        ".....koogoooogoookkook......",
+        "...ggkooddoooddookggsk......",
+        ".....koooooppooookook.......",
+        "......kooodoodookokok.......",
+        ".......koooooookoook........",
+        "......kokkkkkkkoooook.......",
+        "......kkooklllllloook.......",
+        "......kkllklllllllssk.......",
+        "......kskkllllllllook.......",
+        "......kooollllllllok........",
+        "..kkkkkoooollllllook........",
+        ".kosoookoookookoook.........",
+        ".kkkkkkkkkkkllkkklk.........",
+        "...........kkkkkkkkk........",
+        "............................",
+    )
+
+    val GROOM_SCRATCH_0: List<String> = listOf(
+        "............................",
+        "............................",
+        ".....................kkk....",
+        ".......kk.....kk....kpppk...",
+        "......kpokkkkkopk...kopok...",
+        "......kooososoook..koosk....",
+        ".....koooooooooook.kook.....",
+        ".....koogoooogoookkook......",
+        "...ggkooddoooddookggsk......",
+        ".....koooooppooookook.......",
+        "......kooodoodookokok.......",
+        ".......koooooookoook........",
+        "......kokkkkkkkoooook.......",
+        "......kkkoolllllloook.......",
+        "......kooookwlllllssk.......",
+        "......kklllklwllllook.......",
+        "......kookklllllllok........",
+        "..kkkkkoooollllllook........",
+        ".kosoookoookookoook.........",
+        ".kkkkkkkkkkkllkkklk.........",
+        "...........kkkkkkkkk........",
+        "............................",
+    )
+
+    val GROOM_SCRATCH_1: List<String> = listOf(
+        "............................",
+        "............................",
+        ".....................kkk....",
+        ".......kk.....kk....kpppk...",
+        "......kpokkkkkopk...kopok...",
+        "......kooososoook..koosk....",
+        ".....koooooooooook.kook.....",
+        ".....koogoooogoookkook......",
+        "...ggkooddoooddookggsk......",
+        ".....koooooppooookook.......",
+        "......kooodoodookokok.......",
+        ".......koooooookoook........",
+        "......kokkkkkkkoooook.......",
+        "......kssoolllllloook.......",
+        "......kkkollllllllssk.......",
+        "......kooookwlllllook.......",
+        "......kklllklwllllok........",
+        "..kkkkkookkllllllook........",
+        ".kosoookoookookoook.........",
+        ".kkkkkkkkkkkllkkklk.........",
+        "...........kkkkkkkkk........",
+        "............................",
+    )
+
     val SLEEP_0: List<String> = listOf(
         "............................",
         "............................",
@@ -300,166 +525,6 @@ object NekoCatData {
         ".....kooooklkoklkooooooook..",
         ".....kkkkkkkkkkkkkkkkkkkk...",
         "............................",
-    )
-
-    val WALK_0: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...............kooooooook...",
-        "...kk..........kooodoodok...",
-        "..kosk..kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......kooooooooooook........",
-        "......kooooooooooook........",
-        ".......koolllllloook........",
-        ".......kookokllookok........",
-        ".......kokkkkkkokklk........",
-        ".......klkkok.klkkkk........",
-        ".......kkkklk.kkk...........",
-        "..........kkk...............",
-        "............................",
-    )
-
-    val WALK_1: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...kk..........kooooooook...",
-        "..kosk.........kooodoodok...",
-        "........kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......kooooooooooook........",
-        "......kooooooooooook........",
-        ".......koolllllloook........",
-        ".......kokolllloook.........",
-        "........kkkokkkokkok........",
-        ".......kokklk.klkklk........",
-        ".......klkkkk.kkkkkk........",
-        ".......kkk..................",
-    )
-
-    val WALK_2: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...............kooooooook...",
-        "...kk..........kooodoodok...",
-        "..kosk..kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......kooooooooooook........",
-        "......kooooooooooook........",
-        ".......koolllllloook........",
-        ".......kokolllkokok.........",
-        ".......klkkokkkkkkok........",
-        ".......kkkklk.kokklk........",
-        "..........kkk.klkkkk........",
-        "..............kkk...........",
-        "............................",
-    )
-
-    val WALK_3: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...kk..........kooooooook...",
-        "..kosk.........kooodoodok...",
-        "........kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......kooooooooooook........",
-        "......kooooooooooook........",
-        ".......koolllllloook........",
-        ".......kooollllookok........",
-        ".......kokkokkkokk..........",
-        ".......klkklk.klkkok........",
-        ".......kkkkkk.kkkklk........",
-        ".................kkk........",
-    )
-
-    val BAT_0: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...............kooooooook...",
-        "...kk..........kooodoodok...",
-        "..kosk..kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......koooooooooookkkkk.....",
-        "......kooooooooooooooook....",
-        ".......koolllllloolllllk....",
-        ".......kooolllloookkkkk.....",
-        ".......kokkokkkokk..........",
-        ".......klkklk.klk...........",
-        ".......kkkkkk.kkk...........",
-        "............................",
-        "............................",
-    )
-
-    val JUMP_0: List<String> = listOf(
-        "............................",
-        "............................",
-        "............................",
-        "................kk...kk.....",
-        "...............kpok.kopk....",
-        "...............koooooook....",
-        "...............kooooooook...",
-        "...kk..........kooodoodok...",
-        "..kosk..kkkkkkkkooooooopkg..",
-        "...kook.ksoosookooooooook...",
-        "....ksokosoosooskooooook....",
-        ".....kkooooooooookkkkkk.....",
-        "......kooooooooooook........",
-        "......kooooooooooook........",
-        ".......koolllllloook........",
-        ".......kooollllokok.........",
-        ".......kokkkkkkkklk.........",
-        ".......klk......kkk.........",
-        ".......kkk..................",
-        "............................",
-        "............................",
-        "............................",
-    )
-
-    val YARN_BALL: List<String> = listOf(
-        "..rrr..",
-        ".rwhrr.",
-        "rwhrrrr",
-        "rrrwrrr",
-        "rrrhwrr",
-        ".rrrrr.",
-        "..rrr..",
     )
 
     val PIXEL_Z: List<String> = listOf(
