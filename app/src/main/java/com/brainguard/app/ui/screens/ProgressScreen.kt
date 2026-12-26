@@ -189,10 +189,10 @@ fun ProgressScreen(
             ) {
                 Text(
                     text = "Progress",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.8).sp,
+                    fontFamily = NothingFonts.Heading,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp,
                     color = NothingColors.White
                 )
 

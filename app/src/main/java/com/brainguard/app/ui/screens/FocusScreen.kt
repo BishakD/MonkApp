@@ -8,7 +8,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -132,6 +135,7 @@ fun FocusScreen(
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
+    var openPresetId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeState?.status) {
         pomodoroManager.ensureServiceSynced()
@@ -142,9 +146,13 @@ fun FocusScreen(
         nowMillis = System.currentTimeMillis()
     }
 
-    BackHandler(enabled = showAddDialog || editingPreset != null) {
-        showAddDialog = false
-        editingPreset = null
+    BackHandler(enabled = showAddDialog || editingPreset != null || openPresetId != null) {
+        if (showAddDialog || editingPreset != null) {
+            showAddDialog = false
+            editingPreset = null
+        } else {
+            openPresetId = null
+        }
     }
 
     Box(
@@ -179,10 +187,10 @@ fun FocusScreen(
                 ) {
                     Text(
                         text = "Focus",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.8).sp,
+                        fontFamily = NothingFonts.Heading,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp,
                         color = NothingColors.White
                     )
                     if (activeState != null && activeState?.status != PomodoroStatus.COMPLETED) {
@@ -350,13 +358,24 @@ fun FocusScreen(
                             preset = preset,
                             isActive = isActive,
                             isRunning = isRunning,
+                            isOpen = openPresetId == preset.id,
+                            onOpenChange = { open ->
+                                openPresetId = if (open) preset.id
+                                else if (openPresetId == preset.id) null
+                                else openPresetId
+                            },
                             topCorner = topCorner,
                             bottomCorner = bottomCorner,
                             onEdit = {
-                                performCrispHaptic(context, false)
-                                editingPreset = preset
+                                if (openPresetId != null) {
+                                    openPresetId = null
+                                } else {
+                                    performCrispHaptic(context, false)
+                                    editingPreset = preset
+                                }
                             },
                             onTogglePlayPause = {
+                                openPresetId = null
                                 performCrispHaptic(context, true)
                                 if (isActive && currentActive?.status == PomodoroStatus.PAUSED) {
                                     pomodoroManager.resume()
@@ -367,6 +386,7 @@ fun FocusScreen(
                                 }
                             },
                             onDelete = {
+                                if (openPresetId == preset.id) openPresetId = null
                                 pomodoroManager.deletePreset(preset.id)
                             }
                         )
@@ -443,17 +463,21 @@ fun FocusScreen(
 }
 
 /**
- * Minimal Voice-Recorder-style timer tile with right-to-left swipe-to-delete reveal:
- * - Drag left reveals solid Signal Red (#D71921) surface + centered white bin icon beneath.
- * - Foreground tile's right edge smoothly rounds as it slides away, matching the reference motion.
- * - Crossing 4/5 (80%) fires a strong haptic (arming delete-on-release); crossing back disarms.
- * - Dragging fully to the left edge (>= 96%) immediately deletes without waiting for finger lift.
+ * Minimal Voice-Recorder-style timer tile with 3-zone right-to-left swipe-to-delete:
+ * - Short swipe left past ~44dp fires a light haptic; releasing pins it open at 80dp showing
+ *   a clickable red bin button (matches the reference screenshot).
+ * - Tapping the revealed red bin deletes the tile; tapping the foreground tile closes it.
+ * - Swiping past 3/4 (75%) of the tile fires a strong haptic (darkening red + popping icon);
+ *   releasing at >= 75% slides the tile out and deletes it.
+ * - Full-width drag (>= 96%) deletes immediately without waiting for finger lift.
  */
 @Composable
 private fun SwipeableMinimalTimerTile(
     preset: PomodoroPreset,
     isActive: Boolean,
     isRunning: Boolean,
+    isOpen: Boolean,
+    onOpenChange: (Boolean) -> Unit,
     topCorner: Dp,
     bottomCorner: Dp,
     onEdit: () -> Unit,
@@ -464,10 +488,26 @@ private fun SwipeableMinimalTimerTile(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val offsetX = remember(preset.id) { Animatable(0f) }
+    val revealWidthPx = remember(density) { with(density) { 80.dp.toPx() } }
     var rowWidthPx by remember(preset.id) { mutableFloatStateOf(1f) }
+    var armedForReveal by remember(preset.id) { mutableStateOf(false) }
     var armedForDelete by remember(preset.id) { mutableStateOf(false) }
     var deleted by remember(preset.id) { mutableStateOf(false) }
     val currentOnDelete by rememberUpdatedState(onDelete)
+    val currentOnOpenChange by rememberUpdatedState(onOpenChange)
+    val currentIsOpen by rememberUpdatedState(isOpen)
+
+    // Smoothly close this tile if another tile was opened or Back was pressed
+    LaunchedEffect(isOpen) {
+        if (!deleted && !isOpen && offsetX.value < -1f) {
+            armedForReveal = false
+            armedForDelete = false
+            offsetX.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 220, easing = NothingMotion.DecelEase)
+            )
+        }
+    }
 
     val swipePx = (-offsetX.value).coerceAtLeast(0f)
     val progress = if (rowWidthPx > 0f) (swipePx / rowWidthPx).coerceIn(0f, 1f) else 0f
@@ -479,8 +519,9 @@ private fun SwipeableMinimalTimerTile(
     )
 
     // Smoothly round the sliding tile's right corners as it separates from the red delete bed
-    val dynamicRightTop = (topCorner.value + (20f - topCorner.value) * (progress * 5f).coerceIn(0f, 1f)).dp.coerceAtLeast(0.dp)
-    val dynamicRightBottom = (bottomCorner.value + (20f - bottomCorner.value) * (progress * 5f).coerceIn(0f, 1f)).dp.coerceAtLeast(0.dp)
+    val cornerLerp = (swipePx / revealWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val dynamicRightTop = (topCorner.value + (20f - topCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
+    val dynamicRightBottom = (bottomCorner.value + (20f - bottomCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
     val tileShape = RoundedCornerShape(
         topStart = topCorner.coerceAtLeast(0.dp),
         topEnd = dynamicRightTop,
@@ -489,7 +530,7 @@ private fun SwipeableMinimalTimerTile(
     )
 
     val iconScale by animateFloatAsState(
-        targetValue = if (armedForDelete) 1.2f else 1f,
+        targetValue = if (armedForDelete) 1.22f else 1f,
         animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase),
         label = "binScale"
     )
@@ -503,19 +544,41 @@ private fun SwipeableMinimalTimerTile(
             }
             .clip(outerShape)
     ) {
-        // Revealed signal-red delete surface beneath the sliding tile
+        // Revealed signal-red delete surface beneath the sliding tile (tappable when pinned open)
         if (swipePx > 0.5f) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
             ) {
+                val binInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
                         .width(revealWidthDp.coerceAtLeast(0.dp))
+                        .clickable(
+                            interactionSource = binInt,
+                            indication = null,
+                            onClick = {
+                                if (!deleted) {
+                                    deleted = true
+                                    performCrispHaptic(context, strong = true)
+                                    val w = rowWidthPx.coerceAtLeast(1f)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -w,
+                                            animationSpec = tween(
+                                                durationMillis = NothingMotion.FAST_MS,
+                                                easing = NothingMotion.StandardEase
+                                            )
+                                        )
+                                        currentOnDelete()
+                                    }
+                                }
+                            }
+                        )
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
@@ -560,14 +623,15 @@ private fun SwipeableMinimalTimerTile(
                             if (deleted) return@detectHorizontalDragGestures
                             val width = rowWidthPx.coerceAtLeast(1f)
                             val target = (dragOffsetPx + dragAmount).coerceIn(-width, 0f)
-                            // Only consume when actually dragging left or returning from a left swipe
+                            // Consume drags moving left or closing an already-open tile
                             if (dragOffsetPx < 0f || dragAmount < 0f) {
                                 change.consume()
                             }
                             dragOffsetPx = target
                             scope.launch { offsetX.snapTo(target) }
 
-                            val armThreshold = width * 0.80f
+                            val revealTrigger = revealWidthPx * 0.55f
+                            val deleteThreshold = width * 0.75f   // 3/4 of tile width
                             val fullThreshold = width * 0.96f
                             val absOffset = abs(target)
 
@@ -578,51 +642,81 @@ private fun SwipeableMinimalTimerTile(
                                     performCrispHaptic(context, strong = true)
                                 }
                                 currentOnDelete()
-                            } else if (absOffset >= armThreshold && !armedForDelete) {
+                            } else if (absOffset >= deleteThreshold && !armedForDelete) {
                                 armedForDelete = true
+                                armedForReveal = true
                                 performCrispHaptic(context, strong = true)
-                            } else if (absOffset < armThreshold && armedForDelete) {
+                            } else if (absOffset < deleteThreshold && armedForDelete) {
                                 armedForDelete = false
                                 performCrispHaptic(context, strong = false)
+                            } else if (absOffset >= revealTrigger && !armedForReveal) {
+                                armedForReveal = true
+                                performCrispHaptic(context, strong = false)
+                            } else if (absOffset < revealTrigger && armedForReveal) {
+                                armedForReveal = false
                             }
                         },
                         onDragEnd = {
                             if (deleted) return@detectHorizontalDragGestures
                             val width = rowWidthPx.coerceAtLeast(1f)
-                            val armThreshold = width * 0.80f
-                            if (abs(dragOffsetPx) >= armThreshold) {
-                                deleted = true
-                                scope.launch {
-                                    offsetX.animateTo(
-                                        targetValue = -width,
-                                        animationSpec = tween(
-                                            durationMillis = NothingMotion.FAST_MS,
-                                            easing = NothingMotion.StandardEase
+                            val revealTrigger = revealWidthPx * 0.55f
+                            val deleteThreshold = width * 0.75f   // 3/4 of tile width
+                            val absDrag = abs(dragOffsetPx)
+
+                            when {
+                                absDrag >= deleteThreshold -> {
+                                    deleted = true
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -width,
+                                            animationSpec = tween(
+                                                durationMillis = NothingMotion.FAST_MS,
+                                                easing = NothingMotion.StandardEase
+                                            )
                                         )
-                                    )
-                                    currentOnDelete()
+                                        currentOnDelete()
+                                    }
                                 }
-                            } else {
-                                armedForDelete = false
-                                scope.launch {
-                                    offsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(
-                                            durationMillis = 220,
-                                            easing = NothingMotion.DecelEase
+                                absDrag >= revealTrigger -> {
+                                    armedForDelete = false
+                                    armedForReveal = true
+                                    currentOnOpenChange(true)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -revealWidthPx,
+                                            animationSpec = tween(
+                                                durationMillis = 200,
+                                                easing = NothingMotion.DecelEase
+                                            )
                                         )
-                                    )
+                                    }
+                                }
+                                else -> {
+                                    armedForDelete = false
+                                    armedForReveal = false
+                                    currentOnOpenChange(false)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(
+                                                durationMillis = 200,
+                                                easing = NothingMotion.DecelEase
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         },
                         onDragCancel = {
                             if (deleted) return@detectHorizontalDragGestures
                             armedForDelete = false
+                            val target = if (currentIsOpen) -revealWidthPx else 0f
+                            armedForReveal = currentIsOpen
                             scope.launch {
                                 offsetX.animateTo(
-                                    targetValue = 0f,
+                                    targetValue = target,
                                     animationSpec = tween(
-                                        durationMillis = 220,
+                                        durationMillis = 200,
                                         easing = NothingMotion.DecelEase
                                     )
                                 )
@@ -634,7 +728,10 @@ private fun SwipeableMinimalTimerTile(
                     interactionSource = tileInteraction,
                     indication = null,
                     onClick = {
-                        if (abs(offsetX.value) < 6f) {
+                        if (isOpen || abs(offsetX.value) >= revealWidthPx * 0.4f) {
+                            performCrispHaptic(context, false)
+                            onOpenChange(false)
+                        } else if (abs(offsetX.value) < 6f) {
                             onEdit()
                         }
                     }
@@ -1062,10 +1159,10 @@ private fun NothingTimerEditorDialog(
                 ) {
                     Text(
                         text = if (editingPreset == null) "New Timer" else "Edit Timer",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.5).sp,
+                        fontFamily = NothingFonts.Heading,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp,
                         color = NothingColors.White
                     )
                     val closeInt = remember { MutableInteractionSource() }
@@ -1135,13 +1232,19 @@ private fun NothingTimerEditorDialog(
                         label = "Focus",
                         valueText = "${focusMinutes}M",
                         onInc = {
-                            performCrispHaptic(context, false)
-                            focusMinutes = (focusMinutes + 5).coerceAtMost(PomodoroSchedule.MAX_FOCUS_MINUTES)
-                            if (totalMinutes < focusMinutes) totalMinutes = focusMinutes
+                            val next = (focusMinutes + 5).coerceAtMost(PomodoroSchedule.MAX_FOCUS_MINUTES)
+                            if (next != focusMinutes) {
+                                focusMinutes = next
+                                if (totalMinutes < next) totalMinutes = next
+                                true
+                            } else false
                         },
                         onDec = {
-                            performCrispHaptic(context, false)
-                            focusMinutes = (focusMinutes - 5).coerceAtLeast(PomodoroSchedule.MIN_FOCUS_MINUTES)
+                            val next = (focusMinutes - 5).coerceAtLeast(PomodoroSchedule.MIN_FOCUS_MINUTES)
+                            if (next != focusMinutes) {
+                                focusMinutes = next
+                                true
+                            } else false
                         }
                     )
 
@@ -1154,12 +1257,18 @@ private fun NothingTimerEditorDialog(
                         label = "Break",
                         valueText = if (breakMinutes == 0) "OFF" else "${breakMinutes}M",
                         onInc = {
-                            performCrispHaptic(context, false)
-                            breakMinutes = (breakMinutes + 1).coerceAtMost(PomodoroSchedule.MAX_BREAK_MINUTES)
+                            val next = (breakMinutes + 1).coerceAtMost(PomodoroSchedule.MAX_BREAK_MINUTES)
+                            if (next != breakMinutes) {
+                                breakMinutes = next
+                                true
+                            } else false
                         },
                         onDec = {
-                            performCrispHaptic(context, false)
-                            breakMinutes = (breakMinutes - 1).coerceAtLeast(PomodoroSchedule.MIN_BREAK_MINUTES)
+                            val next = (breakMinutes - 1).coerceAtLeast(PomodoroSchedule.MIN_BREAK_MINUTES)
+                            if (next != breakMinutes) {
+                                breakMinutes = next
+                                true
+                            } else false
                         }
                     )
 
@@ -1172,14 +1281,19 @@ private fun NothingTimerEditorDialog(
                         label = "Total",
                         valueText = PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase(),
                         onInc = {
-                            performCrispHaptic(context, false)
-                            totalMinutes = (totalMinutes + 30).coerceAtMost(PomodoroSchedule.MAX_TOTAL_MINUTES)
+                            val next = (totalMinutes + 30).coerceAtMost(PomodoroSchedule.MAX_TOTAL_MINUTES)
+                            if (next != totalMinutes) {
+                                totalMinutes = next
+                                true
+                            } else false
                         },
                         onDec = {
-                            performCrispHaptic(context, false)
-                            totalMinutes = (totalMinutes - 30).coerceAtLeast(
-                                focusMinutes.coerceAtLeast(PomodoroSchedule.MIN_TOTAL_MINUTES)
-                            )
+                            val minTotal = focusMinutes.coerceAtLeast(PomodoroSchedule.MIN_TOTAL_MINUTES)
+                            val next = (totalMinutes - 30).coerceAtLeast(minTotal)
+                            if (next != totalMinutes) {
+                                totalMinutes = next
+                                true
+                            } else false
                         }
                     )
                 }
@@ -1228,8 +1342,8 @@ private fun NothingTimerEditorDialog(
 private fun SimplifiedTimerStepperRow(
     label: String,
     valueText: String,
-    onInc: () -> Unit,
-    onDec: () -> Unit
+    onInc: () -> Boolean,
+    onDec: () -> Boolean
 ) {
     Row(
         modifier = Modifier
@@ -1268,7 +1382,7 @@ private fun SimplifiedTimerStepperRow(
 
         Spacer(Modifier.width(14.dp))
 
-        // Vertical up/down chevron stepper pill
+        // Vertical up/down chevron stepper pill with tap + hold-to-accelerate & haptics
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -1278,38 +1392,94 @@ private fun SimplifiedTimerStepperRow(
                 .background(NothingColors.Surface2)
                 .border(1.dp, NothingColors.Hairline, RoundedCornerShape(19.dp))
         ) {
-            val upInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .expressivePressScale(upInt, 0.85f)
-                    .clickable(interactionSource = upInt, indication = null, onClick = onInc)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Increase $label",
-                    tint = NothingColors.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            val downInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .expressivePressScale(downInt, 0.85f)
-                    .clickable(interactionSource = downInt, indication = null, onClick = onDec)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Decrease $label",
-                    tint = NothingColors.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            RepeatHoldChevronButton(
+                icon = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Increase $label",
+                onStep = onInc
+            )
+            RepeatHoldChevronButton(
+                icon = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Decrease $label",
+                onStep = onDec
+            )
         }
+    }
+}
+
+/**
+ * Tactile chevron button supporting:
+ * - Single tap -> 1 step + crisp haptic.
+ * - Press & hold -> waits 340ms, then smoothly accelerates (170ms -> 105ms -> 58ms)
+ *   with crisp haptic ticks on each step until released or hitting the min/max clamp.
+ */
+@Composable
+private fun RepeatHoldChevronButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onStep: () -> Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentOnStep by rememberUpdatedState(onStep)
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.80f else 1f,
+        animationSpec = tween(durationMillis = 90, easing = NothingMotion.DecelEase),
+        label = "chevronPress"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .scale(scale)
+            .pointerInput(contentDescription) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+
+                    // Immediate first step on press
+                    if (currentOnStep()) {
+                        performCrispHaptic(context, strong = false)
+                    }
+
+                    val repeatJob = scope.launch {
+                        delay(340L)
+                        var tick = 0
+                        while (true) {
+                            tick += 1
+                            val changed = currentOnStep()
+                            if (changed) {
+                                // Subtle stronger tick every 8 fast steps to emphasize speed milestones
+                                val milestone = tick >= 12 && tick % 8 == 0
+                                performCrispHaptic(context, strong = milestone)
+                            } else {
+                                break
+                            }
+                            val intervalMs = when {
+                                tick <= 4 -> 170L
+                                tick <= 10 -> 105L
+                                else -> 58L
+                            }
+                            delay(intervalMs)
+                        }
+                    }
+
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        repeatJob.cancel()
+                        pressed = false
+                    }
+                }
+            }
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = NothingColors.White,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

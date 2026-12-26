@@ -169,9 +169,11 @@ fun BlocksScreen(
         ) {
             Text(
                 text = "Blocks",
+                fontFamily = com.brainguard.app.ui.theme.NothingFonts.Heading,
                 color = scheme.onSurface,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.sp
             )
             Box(
                 modifier = Modifier

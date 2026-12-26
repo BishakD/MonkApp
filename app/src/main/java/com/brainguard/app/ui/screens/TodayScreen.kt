@@ -133,10 +133,10 @@ fun TodayScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Monk",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp,
+                        fontFamily = NothingFonts.Heading,
+                        fontSize = 31.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp,
                         color = NothingColors.White
                     )
                     Spacer(Modifier.width(9.dp))

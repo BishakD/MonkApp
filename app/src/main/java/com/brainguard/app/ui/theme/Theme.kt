@@ -156,35 +156,40 @@ object NothingFonts {
         )
     )
 
-    /** Swiss geometric grotesk for headings and UI body text. */
+    /** Open-source Old Standard TT editorial serif for screen headings (closest SIL OFL match to Nothing OS Recorder titles). */
+    val Heading: FontFamily = FontFamily(
+        Font(resId = R.font.old_standard_regular, weight = FontWeight.Normal),
+        Font(resId = R.font.old_standard_regular, weight = FontWeight.Medium),
+        Font(resId = R.font.old_standard_regular, weight = FontWeight.SemiBold),
+        Font(resId = R.font.old_standard_regular, weight = FontWeight.Bold)
+    )
+
+    /** Bundled Roboto (Nothing OS system font option) for all body, labels, and small UI text. */
     val Sans: FontFamily = FontFamily(
         Font(
-            resId = R.font.space_grotesk_variable,
+            resId = R.font.roboto_variable,
             weight = FontWeight.Normal,
             variationSettings = FontVariation.Settings(FontVariation.weight(400))
         ),
         Font(
-            resId = R.font.space_grotesk_variable,
+            resId = R.font.roboto_variable,
             weight = FontWeight.Medium,
             variationSettings = FontVariation.Settings(FontVariation.weight(500))
         ),
         Font(
-            resId = R.font.space_grotesk_variable,
+            resId = R.font.roboto_variable,
             weight = FontWeight.SemiBold,
             variationSettings = FontVariation.Settings(FontVariation.weight(600))
         ),
         Font(
-            resId = R.font.space_grotesk_variable,
+            resId = R.font.roboto_variable,
             weight = FontWeight.Bold,
             variationSettings = FontVariation.Settings(FontVariation.weight(700))
         )
     )
 
-    /** Technical monospace for uppercase kickers, timestamps, counters, and fine print. */
-    val Mono: FontFamily = FontFamily(
-        Font(resId = R.font.space_mono_regular, weight = FontWeight.Normal),
-        Font(resId = R.font.space_mono_bold, weight = FontWeight.Bold)
-    )
+    /** Mapped to Roboto per user request so all kickers, metadata, and fine print share crisp Roboto typography. */
+    val Mono: FontFamily = Sans
 }
 
 private val NothingColorScheme = darkColorScheme(

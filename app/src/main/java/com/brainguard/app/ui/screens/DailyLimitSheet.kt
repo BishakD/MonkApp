@@ -139,11 +139,11 @@ fun DailyLimitSheet(
         Spacer(Modifier.height(38.dp))
         Text(
             text = "Daily cap",
-            fontFamily = NothingFonts.Sans,
+            fontFamily = NothingFonts.Heading,
             color = NothingColors.White,
-            fontSize = 32.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.8).sp
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = 0.sp
         )
         Spacer(Modifier.height(6.dp))
         Text(

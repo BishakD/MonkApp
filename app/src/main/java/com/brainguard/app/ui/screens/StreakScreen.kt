@@ -112,10 +112,10 @@ fun StreakScreen(
             }
             Text(
                 text = "Streak",
-                fontFamily = NothingFonts.Sans,
+                fontFamily = NothingFonts.Heading,
                 color = NothingColors.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.align(Alignment.Center)
             )
         }

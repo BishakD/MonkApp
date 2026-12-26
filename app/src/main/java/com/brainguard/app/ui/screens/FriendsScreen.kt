@@ -195,9 +195,11 @@ fun FriendsScreen(
             ) {
                 Text(
                     text = "Friends",
+                    fontFamily = com.brainguard.app.ui.theme.NothingFonts.Heading,
                     color = scheme.onSurface,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp,
                     modifier = Modifier.weight(1f)
                 )
 
