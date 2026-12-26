@@ -1,17 +1,14 @@
 package com.brainguard.app.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -20,31 +17,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -54,23 +51,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -94,17 +100,24 @@ import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Nothing Recorder & EQ Bullseye–inspired Focus (Pomodoro) screen on pure #000000 AMOLED.
- * Uses only White, Black, Signal Red (#D71921 — focus indicator/ringing stop), and
- * rare Solid Yellow (#FFC700 — Essential-style '+' quick-create orb).
+ * Minimal Nothing OS Recorder–inspired Focus (Pomodoro) screen on pure #000000 AMOLED.
+ * - No subtext under the "Focus" heading.
+ * - Stacked timer tiles with a single play/pause button on the right.
+ * - Right-to-left swipe reveals a signal-red bin beneath (4/5 haptic arm + release delete,
+ *   full-width immediate delete).
+ * - Tapping anywhere on a tile outside the play/pause button opens its configuration editor.
+ * - Preserves the solid yellow '+' circular orb in the bottom-right corner.
  */
 @Composable
 fun FocusScreen(
@@ -117,6 +130,7 @@ fun FocusScreen(
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
 
     LaunchedEffect(activeState?.status) {
         pomodoroManager.ensureServiceSynced()
@@ -127,8 +141,9 @@ fun FocusScreen(
         nowMillis = System.currentTimeMillis()
     }
 
-    BackHandler(enabled = showAddDialog) {
+    BackHandler(enabled = showAddDialog || editingPreset != null) {
         showAddDialog = false
+        editingPreset = null
     }
 
     Box(
@@ -147,37 +162,28 @@ fun FocusScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
             contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
+                start = 16.dp,
+                end = 16.dp,
                 top = 12.dp,
                 bottom = 172.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            )
         ) {
             item(key = "header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Focus",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.8).sp,
-                            color = NothingColors.White
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "STANDALONE POMODORO · INDEPENDENT OF MONK MODE",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 9.5.sp,
-                            letterSpacing = 1.0.sp,
-                            color = NothingColors.TextDim
-                        )
-                    }
+                    Text(
+                        text = "Focus",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.8).sp,
+                        color = NothingColors.White
+                    )
                     if (activeState != null && activeState?.status != PomodoroStatus.COMPLETED) {
                         val ringing = activeState?.status == PomodoroStatus.RINGING
                         val isBreak = activeState?.currentSegment?.phase == PomodoroPhase.BREAK
@@ -198,6 +204,7 @@ fun FocusScreen(
             val currentActive = activeState
             if (currentActive != null && currentActive.status != PomodoroStatus.COMPLETED) {
                 item(key = "active_dial") {
+                    Spacer(Modifier.height(14.dp))
                     NothingRecorderDialCard(
                         state = currentActive,
                         nowMillis = nowMillis,
@@ -233,6 +240,7 @@ fun FocusScreen(
                 }
             } else if (currentActive?.status == PomodoroStatus.COMPLETED) {
                 item(key = "completed") {
+                    Spacer(Modifier.height(14.dp))
                     NothingCard(
                         containerColor = NothingColors.Surface1,
                         borderColor = NothingColors.Yellow.copy(alpha = 0.6f)
@@ -284,11 +292,17 @@ fun FocusScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, start = 2.dp, end = 2.dp),
+                        .padding(top = 20.dp, bottom = 10.dp, start = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    NothingKicker(text = "Saved Timers")
+                    Text(
+                        text = "Timers",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NothingColors.GreyDim
+                    )
                     NothingBracketBadge(text = "${presets.size}")
                 }
             }
@@ -297,14 +311,14 @@ fun FocusScreen(
                 item(key = "empty") {
                     NothingCard(containerColor = NothingColors.Surface1) {
                         Text(
-                            text = "No Pomodoro timers saved.",
+                            text = "No timers saved.",
                             fontFamily = NothingFonts.Sans,
                             fontSize = 15.sp,
                             color = NothingColors.White
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "TAP THE YELLOW + BUTTON TO CREATE A SCHEDULE.",
+                            text = "TAP + TO CREATE A TIMER.",
                             fontFamily = NothingFonts.Mono,
                             fontSize = 10.sp,
                             color = NothingColors.TextDim
@@ -312,29 +326,50 @@ fun FocusScreen(
                     }
                 }
             } else {
-                items(presets, key = { it.id }) { preset ->
+                itemsIndexed(presets, key = { _, p -> p.id }) { index, preset ->
+                    val isFirst = index == 0
+                    val isLast = index == presets.lastIndex
+                    val topCorner = if (isFirst) 20.dp else 4.dp
+                    val bottomCorner = if (isLast) 20.dp else 4.dp
                     val isActive = currentActive?.presetId == preset.id &&
                         currentActive.status != PomodoroStatus.COMPLETED
                     val isRunning = isActive && currentActive?.status == PomodoroStatus.RUNNING
-                    NothingPresetRow(
-                        preset = preset,
-                        isActive = isActive,
-                        isRunning = isRunning,
-                        onStart = {
-                            performCrispHaptic(context, true)
-                            if (isActive && currentActive?.status == PomodoroStatus.PAUSED) {
-                                pomodoroManager.resume()
-                            } else if (isActive && currentActive?.status == PomodoroStatus.RUNNING) {
-                                pomodoroManager.pause()
-                            } else {
-                                pomodoroManager.startPreset(preset)
+
+                    Box(
+                        modifier = Modifier
+                            .animateItem(
+                                placementSpec = tween(
+                                    durationMillis = NothingMotion.EXPAND_MS,
+                                    easing = NothingMotion.DecelEase
+                                )
+                            )
+                            .padding(bottom = if (isLast) 0.dp else 2.dp)
+                    ) {
+                        SwipeableMinimalTimerTile(
+                            preset = preset,
+                            isActive = isActive,
+                            isRunning = isRunning,
+                            topCorner = topCorner,
+                            bottomCorner = bottomCorner,
+                            onEdit = {
+                                performCrispHaptic(context, false)
+                                editingPreset = preset
+                            },
+                            onTogglePlayPause = {
+                                performCrispHaptic(context, true)
+                                if (isActive && currentActive?.status == PomodoroStatus.PAUSED) {
+                                    pomodoroManager.resume()
+                                } else if (isActive && currentActive?.status == PomodoroStatus.RUNNING) {
+                                    pomodoroManager.pause()
+                                } else {
+                                    pomodoroManager.startPreset(preset)
+                                }
+                            },
+                            onDelete = {
+                                pomodoroManager.deletePreset(preset.id)
                             }
-                        },
-                        onDelete = {
-                            performCrispHaptic(context, false)
-                            pomodoroManager.deletePreset(preset.id)
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -370,7 +405,8 @@ fun FocusScreen(
     }
 
     if (showAddDialog) {
-        NothingAddPomodoroDialog(
+        NothingTimerEditorDialog(
+            editingPreset = null,
             onDismiss = { showAddDialog = false },
             onSave = { label, focus, brk, total, startNow ->
                 pomodoroManager.addPreset(
@@ -383,6 +419,283 @@ fun FocusScreen(
                 showAddDialog = false
             }
         )
+    }
+
+    val targetEdit = editingPreset
+    if (targetEdit != null) {
+        NothingTimerEditorDialog(
+            editingPreset = targetEdit,
+            onDismiss = { editingPreset = null },
+            onSave = { label, focus, brk, total, startNow ->
+                pomodoroManager.updatePreset(
+                    presetId = targetEdit.id,
+                    label = label,
+                    focusMinutes = focus,
+                    breakMinutes = brk,
+                    totalMinutes = total,
+                    startImmediately = startNow
+                )
+                editingPreset = null
+            }
+        )
+    }
+}
+
+/**
+ * Minimal Voice-Recorder-style timer tile with right-to-left swipe-to-delete reveal:
+ * - Drag left reveals solid Signal Red (#D71921) surface + centered white bin icon beneath.
+ * - Foreground tile's right edge smoothly rounds as it slides away, matching the reference motion.
+ * - Crossing 4/5 (80%) fires a strong haptic (arming delete-on-release); crossing back disarms.
+ * - Dragging fully to the left edge (>= 96%) immediately deletes without waiting for finger lift.
+ */
+@Composable
+private fun SwipeableMinimalTimerTile(
+    preset: PomodoroPreset,
+    isActive: Boolean,
+    isRunning: Boolean,
+    topCorner: Dp,
+    bottomCorner: Dp,
+    onEdit: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val offsetX = remember(preset.id) { Animatable(0f) }
+    var rowWidthPx by remember(preset.id) { mutableFloatStateOf(1f) }
+    var armedForDelete by remember(preset.id) { mutableStateOf(false) }
+    var deleted by remember(preset.id) { mutableStateOf(false) }
+    val currentOnDelete by rememberUpdatedState(onDelete)
+
+    val swipePx = (-offsetX.value).coerceAtLeast(0f)
+    val progress = if (rowWidthPx > 0f) (swipePx / rowWidthPx).coerceIn(0f, 1f) else 0f
+    val outerShape = RoundedCornerShape(
+        topStart = topCorner.coerceAtLeast(0.dp),
+        topEnd = topCorner.coerceAtLeast(0.dp),
+        bottomStart = bottomCorner.coerceAtLeast(0.dp),
+        bottomEnd = bottomCorner.coerceAtLeast(0.dp)
+    )
+
+    // Smoothly round the sliding tile's right corners as it separates from the red delete bed
+    val dynamicRightTop = (topCorner.value + (20f - topCorner.value) * (progress * 5f).coerceIn(0f, 1f)).dp.coerceAtLeast(0.dp)
+    val dynamicRightBottom = (bottomCorner.value + (20f - bottomCorner.value) * (progress * 5f).coerceIn(0f, 1f)).dp.coerceAtLeast(0.dp)
+    val tileShape = RoundedCornerShape(
+        topStart = topCorner.coerceAtLeast(0.dp),
+        topEnd = dynamicRightTop,
+        bottomStart = bottomCorner.coerceAtLeast(0.dp),
+        bottomEnd = dynamicRightBottom
+    )
+
+    val iconScale by animateFloatAsState(
+        targetValue = if (armedForDelete) 1.2f else 1f,
+        animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase),
+        label = "binScale"
+    )
+    val revealWidthDp = with(density) { swipePx.toDp() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { size ->
+                if (size.width > 0) rowWidthPx = size.width.toFloat()
+            }
+            .clip(outerShape)
+    ) {
+        // Revealed signal-red delete surface beneath the sliding tile
+        if (swipePx > 0.5f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(revealWidthDp.coerceAtLeast(0.dp))
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Delete timer",
+                        tint = NothingColors.White,
+                        modifier = Modifier
+                            .size(23.dp)
+                            .scale(iconScale)
+                    )
+                }
+            }
+        }
+
+        // Foreground draggable tile
+        val tileInteraction = remember { MutableInteractionSource() }
+        val metaText = remember(preset.focusMinutes, preset.breakMinutes, preset.totalMinutes) {
+            val focusPart = "${preset.focusMinutes}m focus"
+            val totalPart = PomodoroSchedule.formatCompactDuration(preset.totalMinutes)
+            if (preset.breakMinutes > 0) "$focusPart  |  ${preset.breakMinutes}m break  |  $totalPart"
+            else "$focusPart  |  $totalPart"
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .clip(tileShape)
+                .background(if (isActive) NothingColors.Surface2 else NothingColors.Surface1)
+                .border(
+                    width = 1.dp,
+                    color = if (isActive) NothingColors.White.copy(alpha = 0.28f) else NothingColors.Hairline,
+                    shape = tileShape
+                )
+                .pointerInput(preset.id) {
+                    var dragOffsetPx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            dragOffsetPx = offsetX.value
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (deleted) return@detectHorizontalDragGestures
+                            val width = rowWidthPx.coerceAtLeast(1f)
+                            val target = (dragOffsetPx + dragAmount).coerceIn(-width, 0f)
+                            // Only consume when actually dragging left or returning from a left swipe
+                            if (dragOffsetPx < 0f || dragAmount < 0f) {
+                                change.consume()
+                            }
+                            dragOffsetPx = target
+                            scope.launch { offsetX.snapTo(target) }
+
+                            val armThreshold = width * 0.80f
+                            val fullThreshold = width * 0.96f
+                            val absOffset = abs(target)
+
+                            if (absOffset >= fullThreshold) {
+                                deleted = true
+                                if (!armedForDelete) {
+                                    armedForDelete = true
+                                    performCrispHaptic(context, strong = true)
+                                }
+                                currentOnDelete()
+                            } else if (absOffset >= armThreshold && !armedForDelete) {
+                                armedForDelete = true
+                                performCrispHaptic(context, strong = true)
+                            } else if (absOffset < armThreshold && armedForDelete) {
+                                armedForDelete = false
+                                performCrispHaptic(context, strong = false)
+                            }
+                        },
+                        onDragEnd = {
+                            if (deleted) return@detectHorizontalDragGestures
+                            val width = rowWidthPx.coerceAtLeast(1f)
+                            val armThreshold = width * 0.80f
+                            if (abs(dragOffsetPx) >= armThreshold) {
+                                deleted = true
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = -width,
+                                        animationSpec = tween(
+                                            durationMillis = NothingMotion.FAST_MS,
+                                            easing = NothingMotion.StandardEase
+                                        )
+                                    )
+                                    currentOnDelete()
+                                }
+                            } else {
+                                armedForDelete = false
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(
+                                            durationMillis = 220,
+                                            easing = NothingMotion.DecelEase
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            if (deleted) return@detectHorizontalDragGestures
+                            armedForDelete = false
+                            scope.launch {
+                                offsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(
+                                        durationMillis = 220,
+                                        easing = NothingMotion.DecelEase
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+                .clickable(
+                    interactionSource = tileInteraction,
+                    indication = null,
+                    onClick = {
+                        if (abs(offsetX.value) < 6f) {
+                            onEdit()
+                        }
+                    }
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = preset.label,
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NothingColors.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isActive) {
+                        Spacer(Modifier.width(8.dp))
+                        NothingSteppedDot(
+                            color = NothingColors.Red,
+                            size = 6.dp,
+                            pulsing = isRunning
+                        )
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = metaText,
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 11.sp,
+                    color = NothingColors.TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            // Single circular Play/Pause control on the right (no delete icon beside it)
+            val playInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .expressivePressScale(playInt, 0.92f)
+                    .clip(CircleShape)
+                    .background(if (isRunning) NothingColors.White else NothingColors.Surface3)
+                    .clickable(
+                        interactionSource = playInt,
+                        indication = null,
+                        onClick = onTogglePlayPause
+                    )
+            ) {
+                Icon(
+                    imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isRunning) "Pause" else "Start",
+                    tint = if (isRunning) NothingColors.Black else NothingColors.White,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
     }
 }
 
@@ -465,7 +778,6 @@ private fun NothingRecorderDialCard(
                 val midR = outerR - 18.dp.toPx()
                 val innerR = outerR - 36.dp.toPx()
 
-                // Concentric hairline rings (Recorder aesthetic)
                 drawCircle(
                     color = NothingColors.White.copy(alpha = 0.08f),
                     radius = midR,
@@ -479,7 +791,6 @@ private fun NothingRecorderDialCard(
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // 60 precision tick marks around perimeter
                 for (i in 0 until 60) {
                     val deg = i * 6f - 90f
                     val rad = deg * (PI / 180.0)
@@ -495,7 +806,6 @@ private fun NothingRecorderDialCard(
                     )
                 }
 
-                // Active progress arc + glowing mechanical pointer dot
                 val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
                 val arcSize = Size(outerR * 2f, outerR * 2f)
                 val topLeft = Offset(center.x - outerR, center.y - outerR)
@@ -510,7 +820,6 @@ private fun NothingRecorderDialCard(
                         style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
-                // Indicator pointer dot at tip of sweep
                 val tipRad = (-90f + remainingSweep) * (PI / 180.0)
                 val tip = Offset(
                     center.x + (cos(tipRad) * outerR).toFloat(),
@@ -570,7 +879,6 @@ private fun NothingRecorderDialCard(
 
         Spacer(Modifier.height(16.dp))
 
-        // Dot-matrix segment strip (every lit circle complete)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
@@ -616,7 +924,6 @@ private fun NothingRecorderDialCard(
                 )
             }
         } else {
-            // Recorder-inspired tactile controls row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
@@ -642,7 +949,6 @@ private fun NothingRecorderDialCard(
                     )
                 }
 
-                // Hero Play/Pause circle (inverted white in AMOLED dark mode)
                 val toggleInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -704,107 +1010,22 @@ private fun NothingRecorderDialCard(
     }
 }
 
+/**
+ * Shared create/configure dialog for Focus timers.
+ * When [editingPreset] is provided, opens pre-populated with its exact configuration and a
+ * live visual breakdown of every focus/break block built into the schedule.
+ */
 @Composable
-private fun NothingPresetRow(
-    preset: PomodoroPreset,
-    isActive: Boolean,
-    isRunning: Boolean,
-    onStart: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val rounds = remember(preset.focusMinutes, preset.breakMinutes, preset.totalMinutes) { preset.roundCount }
-    NothingCard(
-        containerColor = if (isActive) NothingColors.Surface2 else NothingColors.Surface1,
-        borderColor = if (isActive) NothingColors.White.copy(alpha = 0.45f) else NothingColors.Hairline,
-        onClick = onStart,
-        contentPadding = 16.dp
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = preset.label,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = NothingColors.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isActive) {
-                        Spacer(Modifier.width(8.dp))
-                        NothingSteppedDot(color = NothingColors.Red, size = 6.dp, pulsing = isRunning)
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "${preset.focusMinutes}M FOCUS  ·  ${if (preset.breakMinutes > 0) "${preset.breakMinutes}M BREAK" else "CONTINUOUS"}",
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 0.9.sp,
-                    color = NothingColors.GreyDim
-                )
-                Spacer(Modifier.height(4.dp))
-                NothingBracketBadge(
-                    text = "${PomodoroSchedule.formatCompactDuration(preset.totalMinutes)} · ${rounds}R",
-                    color = NothingColors.TextDim
-                )
-            }
-
-            val delInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .expressivePressScale(delInt, 0.9f)
-                    .clip(CircleShape)
-                    .clickable(interactionSource = delInt, indication = null, onClick = onDelete)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete preset",
-                    tint = NothingColors.TextDim,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Spacer(Modifier.width(6.dp))
-
-            val playInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .expressivePressScale(playInt, 0.92f)
-                    .clip(CircleShape)
-                    .background(if (isRunning) NothingColors.Surface3 else NothingColors.White)
-                    .border(1.dp, if (isRunning) NothingColors.HairlineStrong else NothingColors.White, CircleShape)
-                    .clickable(interactionSource = playInt, indication = null, onClick = onStart)
-            ) {
-                Icon(
-                    imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isRunning) "Pause" else "Start",
-                    tint = if (isRunning) NothingColors.White else NothingColors.Black,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NothingAddPomodoroDialog(
+private fun NothingTimerEditorDialog(
+    editingPreset: PomodoroPreset?,
     onDismiss: () -> Unit,
     onSave: (label: String, focusMinutes: Int, breakMinutes: Int, totalMinutes: Int, startNow: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    var label by remember { mutableStateOf("") }
-    var focusMinutes by remember { mutableStateOf(25) }
-    var breakMinutes by remember { mutableStateOf(5) }
-    var totalMinutes by remember { mutableStateOf(180) }
+    var label by remember(editingPreset?.id) { mutableStateOf(editingPreset?.label ?: "") }
+    var focusMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.focusMinutes ?: 25) }
+    var breakMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.breakMinutes ?: 5) }
+    var totalMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.totalMinutes ?: 180) }
 
     if (totalMinutes < focusMinutes) totalMinutes = focusMinutes
 
@@ -840,7 +1061,7 @@ private fun NothingAddPomodoroDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "New Timer",
+                        text = if (editingPreset == null) "New Timer" else "Timer Setup",
                         fontFamily = NothingFonts.Sans,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
@@ -959,6 +1180,7 @@ private fun NothingAddPomodoroDialog(
 
                 Spacer(Modifier.height(16.dp))
 
+                // Live configuration breakdown showing how the timer is built
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -983,6 +1205,37 @@ private fun NothingAddPomodoroDialog(
                         fontSize = 10.sp,
                         color = NothingColors.TextDim
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        previewSegments.forEach { seg ->
+                            val isFocus = seg.phase == PomodoroPhase.FOCUS
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isFocus) NothingColors.White else NothingColors.Surface2)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isFocus) NothingColors.White else NothingColors.Yellow.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${if (isFocus) "F" else "B"} ${seg.durationMinutes}m",
+                                    fontFamily = NothingFonts.Mono,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isFocus) NothingColors.Black else NothingColors.Yellow
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(18.dp))
@@ -999,7 +1252,7 @@ private fun NothingAddPomodoroDialog(
                         modifier = Modifier.weight(0.42f)
                     )
                     NothingPillButton(
-                        text = "Save & Start",
+                        text = if (editingPreset == null) "Save & Start" else "Start",
                         onClick = { onSave(label, focusMinutes, breakMinutes, totalMinutes, true) },
                         style = NothingButtonStyle.PRIMARY_INVERTED,
                         height = 48.dp,

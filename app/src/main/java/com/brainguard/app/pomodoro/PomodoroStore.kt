@@ -34,11 +34,36 @@ class PomodoroStore(context: Context) {
                 .apply()
             return defaults
         }
-        return runCatching {
+        val loaded = runCatching {
             val type = object : TypeToken<List<PomodoroPreset>>() {}.type
             gson.fromJson<List<PomodoroPreset>>(raw, type) ?: emptyList()
         }.getOrElse {
             PomodoroSchedule.defaultPresets()
+        }
+        return if (!prefs.getBoolean(KEY_PRESETS_MIGRATION_V27, false)) {
+            val migrated = loaded
+                .filterNot {
+                    it.id == "preset_exam_45_15_4h" &&
+                        it.isDefault &&
+                        it.label == "Marathon Study" &&
+                        it.focusMinutes == 45 &&
+                        it.breakMinutes == 15 &&
+                        it.totalMinutes == 240
+                }
+                .map { preset ->
+                    if (preset.id == "preset_classic_25_5_3h" && preset.label == "Classic Focus") {
+                        preset.copy(label = "Classic")
+                    } else {
+                        preset
+                    }
+                }
+            prefs.edit()
+                .putBoolean(KEY_PRESETS_MIGRATION_V27, true)
+                .putString(KEY_PRESETS_JSON, gson.toJson(migrated))
+                .apply()
+            migrated
+        } else {
+            loaded
         }
     }
 
@@ -53,6 +78,7 @@ class PomodoroStore(context: Context) {
         _presets.value = list
         prefs.edit()
             .putBoolean(KEY_PRESETS_INITIALIZED, true)
+            .putBoolean(KEY_PRESETS_MIGRATION_V27, true)
             .putString(KEY_PRESETS_JSON, gson.toJson(list))
             .apply()
     }
@@ -70,6 +96,7 @@ class PomodoroStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "monk_pomodoro_prefs"
         private const val KEY_PRESETS_INITIALIZED = "presets_initialized"
+        private const val KEY_PRESETS_MIGRATION_V27 = "presets_migration_v27"
         private const val KEY_PRESETS_JSON = "presets_json"
         private const val KEY_ACTIVE_JSON = "active_state_json"
     }

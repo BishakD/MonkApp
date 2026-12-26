@@ -90,4 +90,11 @@ class PomodoroModelsTest {
         )
         assertEquals(10 * 60_000L, paused.segmentRemainingAt(halfway + 999_999L))
     }
+
+    @Test
+    fun `default presets contain only Classic, Deep Work, and Quick Sprint`() {
+        val defaults = PomodoroSchedule.defaultPresets()
+        assertEquals(listOf("Classic", "Deep Work", "Quick Sprint"), defaults.map { it.label })
+        assertTrue(defaults.all { it.isDefault })
+    }
 }

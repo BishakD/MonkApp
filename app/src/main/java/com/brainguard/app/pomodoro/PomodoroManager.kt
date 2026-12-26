@@ -71,6 +71,43 @@ class PomodoroManager private constructor(private val appContext: Context) {
         return preset
     }
 
+    fun updatePreset(
+        presetId: String,
+        label: String,
+        focusMinutes: Int,
+        breakMinutes: Int,
+        totalMinutes: Int,
+        startImmediately: Boolean
+    ): PomodoroPreset? {
+        val existing = store.presets.value.firstOrNull { it.id == presetId } ?: return null
+        val safeFocus = focusMinutes.coerceIn(
+            PomodoroSchedule.MIN_FOCUS_MINUTES,
+            PomodoroSchedule.MAX_FOCUS_MINUTES
+        )
+        val safeBreak = breakMinutes.coerceIn(
+            PomodoroSchedule.MIN_BREAK_MINUTES,
+            PomodoroSchedule.MAX_BREAK_MINUTES
+        )
+        val safeTotal = totalMinutes.coerceIn(safeFocus, PomodoroSchedule.MAX_TOTAL_MINUTES)
+        val cleanLabel = label.trim().ifBlank {
+            if (safeBreak > 0) "${safeFocus}/${safeBreak} Focus"
+            else "${safeFocus}m Focus"
+        }
+        val updatedPreset = existing.copy(
+            label = cleanLabel,
+            focusMinutes = safeFocus,
+            breakMinutes = safeBreak,
+            totalMinutes = safeTotal,
+            isDefault = false
+        )
+        val updatedList = store.presets.value.map { if (it.id == presetId) updatedPreset else it }
+        store.savePresets(updatedList)
+        if (startImmediately) {
+            startPreset(updatedPreset)
+        }
+        return updatedPreset
+    }
+
     fun deletePreset(presetId: String) {
         val updated = store.presets.value.filterNot { it.id == presetId }
         store.savePresets(updated)

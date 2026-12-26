@@ -166,7 +166,7 @@ object PomodoroSchedule {
     fun defaultPresets(): List<PomodoroPreset> = listOf(
         PomodoroPreset(
             id = "preset_classic_25_5_3h",
-            label = "Classic Focus",
+            label = "Classic",
             focusMinutes = 25,
             breakMinutes = 5,
             totalMinutes = 180,
@@ -186,14 +186,6 @@ object PomodoroSchedule {
             focusMinutes = 15,
             breakMinutes = 3,
             totalMinutes = 60,
-            isDefault = true
-        ),
-        PomodoroPreset(
-            id = "preset_exam_45_15_4h",
-            label = "Marathon Study",
-            focusMinutes = 45,
-            breakMinutes = 15,
-            totalMinutes = 240,
             isDefault = true
         )
     )
