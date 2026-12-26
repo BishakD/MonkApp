@@ -23,18 +23,15 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
 import com.brainguard.app.R
 import com.brainguard.app.data.BlockDecision
-import com.brainguard.app.data.BrainMood
 import com.brainguard.app.data.CounterSize
-import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -75,6 +72,8 @@ class OverlayController(
     // Pill state
     private var pillView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
+    private var pillIconContainer: FrameLayout? = null
+    private var pillIconIsAlert: Boolean? = null
     private var pillCountContainer: FrameLayout? = null
     private var pillCountText: TextView? = null
     private var pillNextText: TextView? = null
@@ -85,6 +84,70 @@ class OverlayController(
     private var velocityTracker: VelocityTracker? = null
     private var isDraggingPill: Boolean = false
     private var hoveringDismiss: Boolean = false
+
+    // Mechanical Nothing OS motion curves (zero bouncy overshoot)
+    private val moveEasing = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+    private val enterEasing = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+    // Bundled SIL OFL Nothing OS fonts (Doto + Space Grotesk + Space Mono)
+    private val dotoFont: Typeface by lazy {
+        runCatching { ResourcesCompat.getFont(context, R.font.doto_variable) }.getOrNull()
+            ?: Typeface.create("monospace", Typeface.BOLD)
+    }
+    private val sansFont: Typeface by lazy {
+        runCatching { ResourcesCompat.getFont(context, R.font.space_grotesk_variable) }.getOrNull()
+            ?: Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+    private val sansBoldFont: Typeface by lazy {
+        Typeface.create(sansFont, Typeface.BOLD)
+    }
+    private val monoRegularFont: Typeface by lazy {
+        runCatching { ResourcesCompat.getFont(context, R.font.space_mono_regular) }.getOrNull()
+            ?: Typeface.create("monospace", Typeface.NORMAL)
+    }
+    private val monoBoldFont: Typeface by lazy {
+        runCatching { ResourcesCompat.getFont(context, R.font.space_mono_bold) }.getOrNull()
+            ?: Typeface.create("monospace", Typeface.BOLD)
+    }
+
+    private fun TextView.applyDoto(weight: Int = 500) {
+        typeface = dotoFont
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { fontVariationSettings = "'wght' $weight" }
+        }
+        fontFeatureSettings = "tnum"
+    }
+
+    private fun TextView.applySansBold() {
+        typeface = sansBoldFont
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { fontVariationSettings = "'wght' 700" }
+        }
+    }
+
+    private fun TextView.applySansMedium() {
+        typeface = sansFont
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { fontVariationSettings = "'wght' 500" }
+        }
+    }
+
+    private fun makePillMonkIcon(scale: Float, alertWhite: Boolean): DotMonkOverlayView =
+        DotMonkOverlayView(
+            context = context,
+            meditating = false,
+            portraitOnly = true,
+            showBackgroundGrid = false,
+            showAura = false,
+            animated = false,
+            monochromeWhite = alertWhite
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(22f * scale),
+                dp(24f * scale),
+                Gravity.CENTER
+            )
+        }
 
     // Drag-to-close "×" target & hide duration dialog state (kept lazily attached during pill lifetime)
     private var dismissView: FrameLayout? = null
@@ -174,18 +237,18 @@ class OverlayController(
     private fun pillColorsFor(count: Int, dailyLimit: Int): Pair<Int, Int> {
         val ratio = count.toFloat() / dailyLimit.coerceAtLeast(1).toFloat()
         return when {
-            ratio >= 1.0f -> Color.parseColor("#D71921") to Color.parseColor("#FFFFFF")
-            ratio >= 0.75f -> Color.parseColor("#FFC700") to Color.parseColor("#000000")
-            else -> Color.parseColor("#FFFFFF") to Color.parseColor("#000000")
+            ratio >= 1.0f -> Color.parseColor("#F2D71921") to Color.parseColor("#FFFFFF")
+            ratio >= 0.75f -> Color.parseColor("#F0000000") to Color.parseColor("#FFC700")
+            else -> Color.parseColor("#F0000000") to Color.parseColor("#FFFFFF")
         }
     }
 
     private fun pillStrokeFor(count: Int, dailyLimit: Int): Int {
         val ratio = count.toFloat() / dailyLimit.coerceAtLeast(1).toFloat()
         return when {
-            ratio >= 1.0f -> Color.parseColor("#D71921")
-            ratio >= 0.75f -> Color.parseColor("#E5B300")
-            else -> Color.parseColor("#40FFFFFF")
+            ratio >= 1.0f -> Color.parseColor("#4DFFFFFF")
+            ratio >= 0.75f -> Color.parseColor("#FFC700")
+            else -> Color.parseColor("#52FFFFFF")
         }
     }
 
@@ -223,6 +286,7 @@ class OverlayController(
 
             val (bgColor, textColor) = pillColorsFor(count, dailyLimit)
             val strokeColor = pillStrokeFor(count, dailyLimit)
+            val isRedAlert = count.toFloat() / dailyLimit.coerceAtLeast(1).toFloat() >= 1.0f
 
             if (pillView == null) {
                 currentPillSize = size
@@ -230,23 +294,26 @@ class OverlayController(
                 val bg = GradientDrawable().apply {
                     setColor(bgColor)
                     cornerRadius = dp(999f).toFloat()
-                    setStroke(dp(2f), strokeColor)
+                    setStroke(dp(1.2f).coerceAtLeast(1), strokeColor)
                 }
                 pillBackground = bg
 
                 val container = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(11f * scale), dp(7f * scale), dp(16f * scale), dp(7f * scale))
+                    setPadding(dp(12f * scale), dp(7f * scale), dp(15f * scale), dp(7f * scale))
                     background = bg
-                    elevation = dp(10f).toFloat()
+                    elevation = 0f
                 }
-                val icon = ImageView(context).apply {
-                    setImageResource(R.drawable.brain_pill_icon)
-                    layoutParams = LinearLayout.LayoutParams(dp(26f * scale), dp(26f * scale)).apply {
-                        marginEnd = dp(7f * scale)
+                val iconHolder = FrameLayout(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(24f * scale), dp(24f * scale)).apply {
+                        marginEnd = dp(8f * scale)
                     }
+                    addView(makePillMonkIcon(scale, alertWhite = isRedAlert))
                 }
+                pillIconContainer = iconHolder
+                pillIconIsAlert = isRedAlert
+
                 val countFrame = FrameLayout(context).apply {
                     clipChildren = true
                     clipToPadding = true
@@ -259,9 +326,8 @@ class OverlayController(
                     TextView(context).apply {
                         text = count.toString()
                         setTextColor(textColor)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * scale)
-                        typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-                        fontFeatureSettings = "tnum"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+                        applyDoto(weight = 500)
                         includeFontPadding = false
                         gravity = Gravity.CENTER
                         layoutParams = FrameLayout.LayoutParams(
@@ -278,7 +344,7 @@ class OverlayController(
                 }
                 countFrame.addView(countTv)
                 countFrame.addView(nextTv)
-                container.addView(icon)
+                container.addView(iconHolder)
                 container.addView(countFrame)
 
                 val (sw, sh) = screenSize()
@@ -521,7 +587,14 @@ class OverlayController(
                 }
             } else {
                 pillBackground?.setColor(bgColor)
-                pillBackground?.setStroke(dp(2f), strokeColor)
+                pillBackground?.setStroke(dp(1.2f).coerceAtLeast(1), strokeColor)
+                if (pillIconIsAlert != isRedAlert) {
+                    pillIconIsAlert = isRedAlert
+                    pillIconContainer?.let { holder ->
+                        holder.removeAllViews()
+                        holder.addView(makePillMonkIcon(size.scaleFactor, alertWhite = isRedAlert))
+                    }
+                }
                 if (displayedCount != count) {
                     animateCountSlideUp(count, textColor)
                 } else {
@@ -533,8 +606,7 @@ class OverlayController(
     }
 
     /**
-     * Vertical slot-machine / odometer slide: previous number slides up & fades out while
-     * the new number pops up smoothly from below, paired with a tiny playful pill bounce.
+     * Mechanical vertical odometer slide matching Nothing OS zero-overshoot easing.
      */
     private fun animateCountSlideUp(newCount: Int, textColor: Int) {
         val currentTv = pillCountText ?: return
@@ -554,22 +626,21 @@ class OverlayController(
         nextTv.text = newCount.toString()
         nextTv.setTextColor(textColor)
         nextTv.translationY = if (goingUp) slideDist else -slideDist
-        nextTv.alpha = 0.25f
+        nextTv.alpha = 0.2f
 
         currentTv.animate()
             .translationY(if (goingUp) -slideDist else slideDist)
             .alpha(0f)
-            .setDuration(200L)
-            .setInterpolator(DecelerateInterpolator(1.8f))
+            .setDuration(180L)
+            .setInterpolator(moveEasing)
             .start()
 
         nextTv.animate()
             .translationY(0f)
             .alpha(1f)
-            .setDuration(220L)
-            .setInterpolator(OvershootInterpolator(1.1f))
+            .setDuration(200L)
+            .setInterpolator(enterEasing)
             .withEndAction {
-                // Swap so pillCountText always holds the active resting digit
                 currentTv.translationY = 0f
                 currentTv.alpha = 0f
                 pillCountText = nextTv
@@ -577,17 +648,18 @@ class OverlayController(
             }
             .start()
 
-        // Gentle celebratory pop on the pill capsule itself
+        // Subtle crisp pulse on increment (zero bouncy overshoot)
         pill?.let { p ->
             p.animate().cancel()
             p.scaleX = 1f
             p.scaleY = 1f
             p.animate()
-                .scaleX(1.08f)
-                .scaleY(1.08f)
-                .setDuration(95L)
+                .scaleX(1.04f)
+                .scaleY(1.04f)
+                .setDuration(80L)
+                .setInterpolator(enterEasing)
                 .withEndAction {
-                    p.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    p.animate().scaleX(1f).scaleY(1f).setDuration(110L).setInterpolator(moveEasing).start()
                 }
                 .start()
         }
@@ -600,8 +672,8 @@ class OverlayController(
         val startY = p.y
         pillSnapAnimator?.cancel()
         pillSnapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 210L
-            interpolator = OvershootInterpolator(0.7f)
+            duration = 240L
+            interpolator = moveEasing
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 p.x = (startX + (endX - startX) * f).toInt()
@@ -621,28 +693,21 @@ class OverlayController(
         if (dismissView != null || pillView == null) return
         val (_, sh) = screenSize()
 
-        val circleSize = dp(62f)
+        val circleSize = dp(60f)
         val circleBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#EB141414"))
-            setStroke(dp(2f), Color.parseColor("#FFFFFF"))
+            setColor(Color.parseColor("#F0000000"))
+            setStroke(dp(1.2f).coerceAtLeast(1), Color.parseColor("#FFFFFF"))
         }
         dismissCircleBg = circleBg
 
         val circle = FrameLayout(context).apply {
             background = circleBg
-            elevation = dp(12f).toFloat()
+            elevation = 0f
         }
-        val xText = TextView(context).apply {
-            text = "×"
-            setTextColor(Color.parseColor("#FFFFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-            typeface = Typeface.create("sans-serif-light", Typeface.BOLD)
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-        }
+        val xIcon = VectorCloseIconView(context, strokeColor = Color.WHITE, strokeWidthDp = 2f)
         circle.addView(
-            xText,
+            xIcon,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -654,7 +719,7 @@ class OverlayController(
         val wrapper = FrameLayout(context).apply {
             visibility = View.GONE
             alpha = 0f
-            translationY = dp(48f).toFloat()
+            translationY = dp(40f).toFloat()
             addView(circle, FrameLayout.LayoutParams(circleSize, circleSize, Gravity.CENTER))
         }
 
@@ -693,12 +758,12 @@ class OverlayController(
         wrapper.animate().cancel()
         wrapper.visibility = View.VISIBLE
         wrapper.alpha = 0f
-        wrapper.translationY = dp(42f).toFloat()
+        wrapper.translationY = dp(34f).toFloat()
         wrapper.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(160L)
-            .setInterpolator(OvershootInterpolator(1.25f))
+            .setDuration(180L)
+            .setInterpolator(enterEasing)
             .start()
     }
 
@@ -707,12 +772,12 @@ class OverlayController(
         val bg = dismissCircleBg ?: return
         if (hovered) {
             bg.setColor(Color.parseColor("#F2D71921"))
-            bg.setStroke(dp(2.5f), Color.parseColor("#FFFFFF"))
-            circle.animate().scaleX(1.20f).scaleY(1.20f).setDuration(110L).start()
+            bg.setStroke(dp(1.5f).coerceAtLeast(1), Color.parseColor("#FFFFFF"))
+            circle.animate().scaleX(1.16f).scaleY(1.16f).setDuration(120L).setInterpolator(enterEasing).start()
         } else {
-            bg.setColor(Color.parseColor("#EB141414"))
-            bg.setStroke(dp(2f), Color.parseColor("#FFFFFF"))
-            circle.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
+            bg.setColor(Color.parseColor("#F0000000"))
+            bg.setStroke(dp(1.2f).coerceAtLeast(1), Color.parseColor("#FFFFFF"))
+            circle.animate().scaleX(1f).scaleY(1f).setDuration(120L).setInterpolator(moveEasing).start()
         }
     }
 
@@ -723,13 +788,14 @@ class OverlayController(
         dismissCircle?.animate()?.cancel()
         dismissCircle?.scaleX = 1f
         dismissCircle?.scaleY = 1f
-        dismissCircleBg?.setColor(Color.parseColor("#EB141414"))
-        dismissCircleBg?.setStroke(dp(2f), Color.parseColor("#FFFFFF"))
+        dismissCircleBg?.setColor(Color.parseColor("#F0000000"))
+        dismissCircleBg?.setStroke(dp(1.2f).coerceAtLeast(1), Color.parseColor("#FFFFFF"))
         wrapper.animate().cancel()
         wrapper.animate()
             .alpha(0f)
-            .translationY(dp(36f).toFloat())
-            .setDuration(130L)
+            .translationY(dp(28f).toFloat())
+            .setDuration(140L)
+            .setInterpolator(moveEasing)
             .withEndAction {
                 if (!dismissVisible) {
                     wrapper.visibility = View.GONE
@@ -779,17 +845,30 @@ class OverlayController(
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#141414"))
                 cornerRadius = dp(26f).toFloat()
-                setStroke(dp(1.2f), Color.parseColor("#29FFFFFF"))
+                setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#29FFFFFF"))
             }
-            elevation = dp(18f).toFloat()
+            elevation = 0f
             isClickable = true
+        }
+
+        val kicker = TextView(context).apply {
+            text = "COUNTER"
+            setTextColor(Color.parseColor("#80FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = monoBoldFont
+            letterSpacing = 0.16f
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
         }
 
         val title = TextView(context).apply {
             text = "Hide reel counter?"
             setTextColor(Color.parseColor("#FFFFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            applySansBold()
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -801,11 +880,12 @@ class OverlayController(
             text = "Counting keeps running quietly in the background."
             setTextColor(Color.parseColor("#B1B3B3"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            applySansMedium()
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(18f) }
+            ).apply { bottomMargin = dp(20f) }
         }
 
         fun makeOptionButton(
@@ -817,12 +897,14 @@ class OverlayController(
             isAllCaps = false
             setTextColor(if (primary) Color.parseColor("#000000") else Color.parseColor("#FFFFFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            applySansBold()
             stateListAnimator = null
             background = GradientDrawable().apply {
                 setColor(if (primary) Color.parseColor("#FFFFFF") else Color.parseColor("#1C1C1C"))
                 cornerRadius = dp(999f).toFloat()
-                setStroke(dp(1.5f), if (primary) Color.parseColor("#40FFFFFF") else Color.parseColor("#29FFFFFF"))
+                if (!primary) {
+                    setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#29FFFFFF"))
+                }
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -832,15 +914,17 @@ class OverlayController(
         }
 
         val cancelBtn = TextView(context).apply {
-            text = "Cancel"
-            setTextColor(Color.parseColor("#8C8C8C"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            text = "CANCEL"
+            setTextColor(Color.parseColor("#80FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = monoBoldFont
+            letterSpacing = 0.14f
             gravity = Gravity.CENTER
-            setPadding(dp(16f), dp(8f), dp(16f), dp(4f))
+            setPadding(dp(16f), dp(10f), dp(16f), dp(4f))
             setOnClickListener { onCancel() }
         }
 
+        card.addView(kicker)
         card.addView(title)
         card.addView(subtitle)
         card.addView(makeOptionButton("Hide for 1 hour", primary = true) {
@@ -961,8 +1045,8 @@ class OverlayController(
         val startH = pillView?.height?.takeIf { it > 0 } ?: estH
 
         val targetW = (sw * 0.86f).toInt().coerceAtLeast(dp(280f)).coerceAtMost(dp(380f))
-        val desiredH = if (mode == PillCardMode.INFO_AND_LOCK) dp(352f) else dp(288f)
-        val targetH = desiredH.coerceAtMost((sh * 0.56f).toInt().coerceAtLeast(dp(260f)))
+        val desiredH = if (mode == PillCardMode.INFO_AND_LOCK) dp(390f) else dp(318f)
+        val targetH = desiredH.coerceAtMost((sh * 0.58f).toInt().coerceAtLeast(dp(280f)))
         val targetX = (sw - targetW) / 2
         val targetY = (sh - targetH) / 2
 
@@ -971,21 +1055,22 @@ class OverlayController(
 
         val (pillBgColor, _) = pillColorsFor(count, safeLimit)
         val pillStrokeColor = pillStrokeFor(count, safeLimit)
-        val startBgColor = if (mode == PillCardMode.LIMIT_REACHED) Color.parseColor("#D71921") else pillBgColor
-        val endBgColor = if (mode == PillCardMode.LIMIT_REACHED) Color.parseColor("#FA141414") else Color.parseColor("#FA141414")
+        val isAlertTone = mode == PillCardMode.LIMIT_REACHED || over > 0 || remaining == 0
+        val isWarningTone = !isAlertTone && (count.toFloat() / safeLimit.toFloat() >= 0.75f)
+        val startBgColor = if (mode == PillCardMode.LIMIT_REACHED) Color.parseColor("#F2D71921") else pillBgColor
+        val endBgColor = Color.parseColor("#FA141414")
         val startStrokeColor = if (mode == PillCardMode.LIMIT_REACHED) Color.parseColor("#D71921") else pillStrokeColor
         val endStrokeColor = when {
-            mode == PillCardMode.LIMIT_REACHED -> Color.parseColor("#D71921")
-            over > 0 || remaining == 0 -> Color.parseColor("#D71921")
-            count.toFloat() / safeLimit.toFloat() >= 0.75f -> Color.parseColor("#FFC700")
-            else -> Color.parseColor("#FFFFFF")
+            isAlertTone -> Color.parseColor("#D71921")
+            isWarningTone -> Color.parseColor("#FFC700")
+            else -> Color.parseColor("#29FFFFFF")
         }
         val argb = ArgbEvaluator()
 
         val cardBg = GradientDrawable().apply {
             setColor(startBgColor)
             cornerRadius = startH / 2f
-            setStroke(dp(2f), startStrokeColor)
+            setStroke(dp(1.2f).coerceAtLeast(1), startStrokeColor)
         }
 
         val root = FrameLayout(context).apply {
@@ -997,7 +1082,7 @@ class OverlayController(
 
         val morphCard = FrameLayout(context).apply {
             background = cardBg
-            elevation = dp(20f).toFloat()
+            elevation = 0f
             clipChildren = true
             clipToPadding = true
             isClickable = true
@@ -1008,39 +1093,57 @@ class OverlayController(
             gravity = Gravity.CENTER
             setPadding(dp(24f), dp(22f), dp(24f), dp(20f))
             alpha = 0f
-            scaleX = 0.74f
-            scaleY = 0.74f
+            scaleX = 0.88f
+            scaleY = 0.88f
         }
 
-        val moodDrawable = when {
-            mode == PillCardMode.LIMIT_REACHED -> R.drawable.brain_worried
-            else -> when (BrainMood.forCount(count, safeLimit)) {
-                BrainMood.HEALTHY -> R.drawable.brain_healthy
-                BrainMood.WORRIED -> R.drawable.brain_worried
-                BrainMood.TIRED -> R.drawable.brain_tired
-                BrainMood.DROOPY -> R.drawable.brain_droopy
-                BrainMood.ROTTED -> R.drawable.brain_rotted
-            }
-        }
-        val mascot = ImageView(context).apply {
-            setImageResource(moodDrawable)
-            layoutParams = LinearLayout.LayoutParams(dp(86f), dp(86f)).apply {
+        // Non-interactive Nothing OS dot-matrix monk matching the main app
+        val monkDotView = DotMonkOverlayView(
+            context = context,
+            meditating = false,
+            portraitOnly = false,
+            showBackgroundGrid = true,
+            showAura = false,
+            animated = false,
+            alertMode = isAlertTone
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(98f), dp(104f)).apply {
                 bottomMargin = dp(10f)
             }
         }
 
-        val isAlertTone = mode == PillCardMode.LIMIT_REACHED || over > 0 || remaining == 0
+        val badgeText = "[ $count / $safeLimit REELS ]"
         val badge = TextView(context).apply {
-            text = "$count / $safeLimit reels"
-            setTextColor(if (isAlertTone) Color.parseColor("#FFFFFF") else Color.parseColor("#FFFFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            text = badgeText
+            setTextColor(
+                when {
+                    isAlertTone -> Color.parseColor("#FFFFFF")
+                    isWarningTone -> Color.parseColor("#FFC700")
+                    else -> Color.parseColor("#B1B3B3")
+                }
+            )
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = monoBoldFont
+            letterSpacing = 0.12f
             fontFeatureSettings = "tnum"
-            setPadding(dp(14f), dp(5f), dp(14f), dp(5f))
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
             background = GradientDrawable().apply {
-                setColor(if (isAlertTone) Color.parseColor("#33D71921") else Color.parseColor("#22FFFFFF"))
+                setColor(
+                    when {
+                        isAlertTone -> Color.parseColor("#26D71921")
+                        isWarningTone -> Color.parseColor("#1AFFC700")
+                        else -> Color.parseColor("#1C1C1C")
+                    }
+                )
                 cornerRadius = dp(999f).toFloat()
-                setStroke(dp(1f), if (isAlertTone) Color.parseColor("#AAD71921") else Color.parseColor("#44FFFFFF"))
+                setStroke(
+                    dp(1f).coerceAtLeast(1),
+                    when {
+                        isAlertTone -> Color.parseColor("#B3D71921")
+                        isWarningTone -> Color.parseColor("#80FFC700")
+                        else -> Color.parseColor("#29FFFFFF")
+                    }
+                )
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1048,38 +1151,64 @@ class OverlayController(
             ).apply { bottomMargin = dp(12f) }
         }
 
+        val heroStatText = when {
+            mode == PillCardMode.LIMIT_REACHED -> "$count / $safeLimit"
+            over > 0 -> "+$over"
+            remaining == 0 -> "0"
+            else -> "$remaining"
+        }
+        val heroStat = TextView(context).apply {
+            text = heroStatText
+            setTextColor(
+                when {
+                    isAlertTone -> Color.parseColor("#D71921")
+                    isWarningTone -> Color.parseColor("#FFC700")
+                    else -> Color.parseColor("#FFFFFF")
+                }
+            )
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
+            applyDoto(weight = 500)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4f) }
+        }
+
         val headlineText = when {
-            mode == PillCardMode.LIMIT_REACHED -> "Hey, you've already watched your reels"
-            over > 0 -> "$over over your limit"
+            mode == PillCardMode.LIMIT_REACHED -> "Daily limit reached"
+            over > 0 -> "Over your limit today"
             remaining == 0 -> "Daily limit reached"
-            remaining == 1 -> "1 reel left today"
-            else -> "$remaining reels left today"
+            remaining == 1 -> "Reel left today"
+            else -> "Reels left today"
         }
         val headline = TextView(context).apply {
             text = headlineText
             setTextColor(Color.parseColor("#FFFFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (mode == PillCardMode.LIMIT_REACHED) 21f else 23f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            applySansBold()
             gravity = Gravity.CENTER
             setLineSpacing(dp(2f).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8f) }
+            ).apply { bottomMargin = dp(6f) }
         }
 
         val subText = when {
             mode == PillCardMode.LIMIT_REACHED ->
-                "You've crossed your daily limit for today. Just a heads-up — no lock, no block."
+                "Heads-up — you crossed your daily goal. No lock, no block."
             over > 0 ->
-                "Want to cut off Reels right now without leaving?"
+                "Want to lock Reels right now without leaving?"
             else ->
                 "Need a break? Lock Reels right now from here."
         }
         val subMsg = TextView(context).apply {
             text = subText
-            setTextColor(Color.parseColor("#D4D4D4"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(Color.parseColor("#B1B3B3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            applySansMedium()
             gravity = Gravity.CENTER
             setLineSpacing(dp(3f).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
@@ -1088,8 +1217,9 @@ class OverlayController(
             ).apply { bottomMargin = if (mode == PillCardMode.INFO_AND_LOCK) dp(18f) else 0 }
         }
 
-        content.addView(mascot)
+        content.addView(monkDotView)
         content.addView(badge)
+        content.addView(heroStat)
         content.addView(headline)
         content.addView(subMsg)
 
@@ -1097,52 +1227,37 @@ class OverlayController(
         var startRetract: (() -> Unit)? = null
 
         if (mode == PillCardMode.INFO_AND_LOCK) {
-            val buttonStack = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(54f)
-                )
-            }
-            val lip = View(context).apply {
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#40FFFFFF"))
-                    cornerRadius = dp(999f).toFloat()
-                }
-            }
-            buttonStack.addView(
-                lip,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(49f), Gravity.BOTTOM)
-            )
             val lockBtn = Button(context).apply {
                 text = "Lock reels for 1 hour"
                 isAllCaps = false
                 setTextColor(Color.parseColor("#000000"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                applySansBold()
                 stateListAnimator = null
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#FFFFFF"))
-                ).apply { cornerRadius = dp(999f).toFloat() }
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#FFC700"))
+                    cornerRadius = dp(999f).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(48f)
+                )
                 setOnClickListener {
                     performTickHaptic()
                     hideLimitReminderInternal()
                     onLockReelsOneHour()
                 }
             }
-            buttonStack.addView(
-                lockBtn,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(49f), Gravity.TOP)
-            )
-            content.addView(buttonStack)
+            content.addView(lockBtn)
 
             val keepBtn = TextView(context).apply {
-                text = "Keep watching"
-                setTextColor(Color.parseColor("#8C8C8C"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                text = "KEEP WATCHING"
+                setTextColor(Color.parseColor("#80FFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = monoBoldFont
+                letterSpacing = 0.14f
                 gravity = Gravity.CENTER
-                setPadding(dp(16f), dp(12f), dp(16f), dp(2f))
+                setPadding(dp(16f), dp(14f), dp(16f), dp(2f))
                 setOnClickListener { startRetract?.invoke() }
             }
             content.addView(keepBtn)
@@ -1153,13 +1268,20 @@ class OverlayController(
             FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
         )
 
-        val pillProxy = ImageView(context).apply {
-            setImageResource(R.drawable.brain_pill_icon)
+        val pillProxy = DotMonkOverlayView(
+            context = context,
+            meditating = false,
+            portraitOnly = true,
+            showBackgroundGrid = false,
+            showAura = false,
+            animated = false,
+            monochromeWhite = isAlertTone
+        ).apply {
             alpha = 1f
         }
         morphCard.addView(
             pillProxy,
-            FrameLayout.LayoutParams(dp(28f * scale), dp(28f * scale), Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(24f * scale), dp(26f * scale), Gravity.CENTER)
         )
 
         val cardLp = FrameLayout.LayoutParams(startW, startH, Gravity.TOP or Gravity.START).apply {
@@ -1231,8 +1353,8 @@ class OverlayController(
                 val curRadius = cardBg.cornerRadius
 
                 limitReminderAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 320L
-                    interpolator = DecelerateInterpolator(2.0f)
+                    duration = 260L
+                    interpolator = moveEasing
                     addUpdateListener { anim ->
                         val f = anim.animatedValue as Float
                         cardLp.width = (curW + (startW - curW) * f).toInt().coerceAtLeast(startW)
@@ -1240,13 +1362,13 @@ class OverlayController(
                         cardLp.leftMargin = (curX + (startX - curX) * f).toInt()
                         cardLp.topMargin = (curY + (startY - curY) * f).toInt()
                         morphCard.layoutParams = cardLp
-                        cardBg.cornerRadius = curRadius + ((startH / 2f) - curRadius) * f
+                        cardBg.cornerRadius = (curRadius + ((startH / 2f) - curRadius) * f).coerceAtLeast(0f)
                         cardBg.setColor(argb.evaluate(f, endBgColor, startBgColor) as Int)
-                        cardBg.setStroke(dp(2f), argb.evaluate(f, endStrokeColor, startStrokeColor) as Int)
-                        root.setBackgroundColor(argb.evaluate(f, Color.parseColor("#CC000000"), Color.TRANSPARENT) as Int)
-                        content.alpha = (1f - f * 2.2f).coerceIn(0f, 1f)
-                        content.scaleX = 1f - 0.25f * f
-                        content.scaleY = 1f - 0.25f * f
+                        cardBg.setStroke(dp(1.2f).coerceAtLeast(1), argb.evaluate(f, endStrokeColor, startStrokeColor) as Int)
+                        root.setBackgroundColor(argb.evaluate(f, Color.parseColor("#D9000000"), Color.TRANSPARENT) as Int)
+                        content.alpha = (1f - f * 2.4f).coerceIn(0f, 1f)
+                        content.scaleX = 1f - 0.12f * f
+                        content.scaleY = 1f - 0.12f * f
                         pillProxy.alpha = ((f - 0.55f) / 0.45f).coerceIn(0f, 1f)
                     }
                     addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -1277,13 +1399,13 @@ class OverlayController(
             }
         }
 
-        // Smooth overshoot morph from exact pill position -> center card!
+        // Mechanical zero-overshoot morph from exact pill position -> center card
         performTickHaptic()
-        val endRadius = dp(32f).toFloat()
+        val endRadius = dp(28f).toFloat()
         val startRadius = startH / 2f
         limitReminderAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 430L
-            interpolator = OvershootInterpolator(0.82f)
+            duration = 280L
+            interpolator = enterEasing
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 val cf = f.coerceIn(0f, 1f)
@@ -1292,15 +1414,15 @@ class OverlayController(
                 cardLp.leftMargin = (startX + (targetX - startX) * f).toInt()
                 cardLp.topMargin = (startY + (targetY - startY) * f).toInt()
                 morphCard.layoutParams = cardLp
-                cardBg.cornerRadius = startRadius + (endRadius - startRadius) * cf
+                cardBg.cornerRadius = (startRadius + (endRadius - startRadius) * cf).coerceAtLeast(0f)
                 cardBg.setColor(argb.evaluate(cf, startBgColor, endBgColor) as Int)
-                cardBg.setStroke(dp(2f), argb.evaluate(cf, startStrokeColor, endStrokeColor) as Int)
-                root.setBackgroundColor(argb.evaluate(cf, Color.TRANSPARENT, Color.parseColor("#CC000000")) as Int)
+                cardBg.setStroke(dp(1.2f).coerceAtLeast(1), argb.evaluate(cf, startStrokeColor, endStrokeColor) as Int)
+                root.setBackgroundColor(argb.evaluate(cf, Color.TRANSPARENT, Color.parseColor("#D9000000")) as Int)
                 pillProxy.alpha = (1f - cf * 2.8f).coerceIn(0f, 1f)
                 val contentProg = ((cf - 0.35f) / 0.65f).coerceIn(0f, 1f)
                 content.alpha = contentProg
-                content.scaleX = 0.78f + 0.22f * contentProg
-                content.scaleY = 0.78f + 0.22f * contentProg
+                content.scaleX = 0.88f + 0.12f * contentProg
+                content.scaleY = 0.88f + 0.12f * contentProg
             }
             start()
         }
@@ -1347,6 +1469,8 @@ class OverlayController(
         pillView?.let { v -> runCatching { windowManager.removeView(v) } }
         pillView = null
         pillParams = null
+        pillIconContainer = null
+        pillIconIsAlert = null
         pillCountContainer = null
         pillCountText = null
         pillNextText = null
@@ -1367,7 +1491,7 @@ class OverlayController(
             activeDecision = decision
             requestTransientAudioPause()
 
-            // Solid warm obsidian so the blocked app's loading screen cannot peek through
+            // Pure AMOLED black — zero gradient, zero shadow, blocked app cannot peek through
             val root = FrameLayout(context).apply {
                 setBackgroundColor(Color.parseColor("#FF000000"))
                 isClickable = true
@@ -1375,33 +1499,15 @@ class OverlayController(
                 isFocusableInTouchMode = true
                 setOnKeyListener { _, keyCode, event ->
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
-                        hideBlockShield()
-                        onLeaveRequested(decision.isFullApp)
+                        val leavingFullApp = decision.isFullApp
+                        hideBlockShieldInternal()
+                        onLeaveRequested(leavingFullApp)
                         true
                     } else {
                         false
                     }
                 }
             }
-
-            val glow = View(context).apply {
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(
-                        Color.parseColor("#22FFFFFF"),
-                        Color.parseColor("#08FFFFFF"),
-                        Color.TRANSPARENT
-                    )
-                )
-            }
-            root.addView(
-                glow,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(320f),
-                    Gravity.TOP
-                )
-            )
 
             val shell = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1414,34 +1520,61 @@ class OverlayController(
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             )
 
-            val mascot = ImageView(context).apply {
-                setImageResource(if (decision.isStrictActive) R.drawable.brain_strict else R.drawable.brain_referee)
-                layoutParams = LinearLayout.LayoutParams(dp(188f), dp(188f)).apply {
+            // Non-interactive Nothing OS dot-matrix Monk matching the home screen
+            val monkDotView = DotMonkOverlayView(
+                context = context,
+                meditating = decision.isStrictActive,
+                portraitOnly = false,
+                showBackgroundGrid = true,
+                showAura = decision.isStrictActive,
+                animated = true,
+                alertMode = false
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(218f), dp(232f)).apply {
                     bottomMargin = dp(20f)
                 }
             }
 
-            val badge = TextView(context).apply {
-                text = decision.reasonTitle
-                setTextColor(Color.parseColor("#000000"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-                setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
+            // Minimalist Nothing OS status kicker pill with live signal-red dot
+            val badgeRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#FFFFFF"))
+                    setColor(Color.parseColor("#141414"))
                     cornerRadius = dp(999f).toFloat()
+                    setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#29FFFFFF"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(18f) }
             }
+            val ledDot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#D71921"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply {
+                    marginEnd = dp(8f)
+                }
+            }
+            val badgeText = TextView(context).apply {
+                text = decision.reasonTitle.uppercase()
+                setTextColor(Color.parseColor("#FFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = monoBoldFont
+                letterSpacing = 0.14f
+                includeFontPadding = false
+            }
+            badgeRow.addView(ledDot)
+            badgeRow.addView(badgeText)
 
             val headline = TextView(context).apply {
                 text = if (decision.isFullApp) "This app is blocked" else "Reels are blocked"
                 setTextColor(Color.parseColor("#FFFFFF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                applySansBold()
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1450,9 +1583,14 @@ class OverlayController(
             }
 
             val accessSub = TextView(context).apply {
-                text = "You cannot access it right now."
+                text = if (decision.isFullApp) {
+                    "You cannot open it right now."
+                } else {
+                    "The rest of the app is still available."
+                }
                 setTextColor(Color.parseColor("#8C8C8C"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                applySansMedium()
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1463,37 +1601,36 @@ class OverlayController(
             val timerBox = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(22f), dp(16f), dp(22f), dp(16f))
+                setPadding(dp(22f), dp(18f), dp(22f), dp(18f))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#181510"))
+                    setColor(Color.parseColor("#141414"))
                     cornerRadius = dp(22f).toFloat()
-                    setStroke(dp(1f), Color.parseColor("#3A2E1E"))
+                    setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#29FFFFFF"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(16f) }
+                ).apply { bottomMargin = dp(18f) }
             }
 
             val timerLabel = TextView(context).apply {
                 text = if (decision.isStrictActive) "MONK MODE TIMER" else "UNLOCKS IN"
-                setTextColor(Color.parseColor("#9E988E"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                letterSpacing = 0.08f
+                setTextColor(Color.parseColor("#80FFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = monoBoldFont
+                letterSpacing = 0.16f
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4f) }
+                ).apply { bottomMargin = dp(6f) }
             }
 
             val timerTv = TextView(context).apply {
                 text = formatRemaining(decision.unlockAtEpochMillis)
-                setTextColor(Color.parseColor("#FFC700"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-                fontFeatureSettings = "tnum"
+                setTextColor(if (decision.isStrictActive) Color.parseColor("#FFC700") else Color.parseColor("#FFFFFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+                applyDoto(weight = 500)
                 gravity = Gravity.CENTER
             }
             countdownText = timerTv
@@ -1502,9 +1639,9 @@ class OverlayController(
 
             val motivTv = TextView(context).apply {
                 text = formatMotivation(decision)
-                setTextColor(Color.parseColor("#FFFFFF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Color.parseColor("#B1B3B3"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                applySansMedium()
                 gravity = Gravity.CENTER
                 setLineSpacing(dp(4f).toFloat(), 1f)
                 layoutParams = LinearLayout.LayoutParams(
@@ -1517,8 +1654,8 @@ class OverlayController(
             }
             motivationText = motivTv
 
-            shell.addView(mascot)
-            shell.addView(badge)
+            shell.addView(monkDotView)
+            shell.addView(badgeRow)
             shell.addView(headline)
             shell.addView(accessSub)
             shell.addView(timerBox)
@@ -1534,17 +1671,20 @@ class OverlayController(
                 val snooze = Button(context).apply {
                     isAllCaps = false
                     text = "Take a 5m break (wait ${cooldownLeft}s)"
-                    setTextColor(Color.parseColor("#8C8C8C"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextColor(Color.parseColor("#80FFFFFF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = monoRegularFont
                     setBackgroundColor(Color.TRANSPARENT)
+                    stateListAnimator = null
                     isEnabled = false
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8f) }
+                    ).apply { bottomMargin = dp(10f) }
                     setOnClickListener {
                         if (cooldownLeft <= 0) {
-                            hideBlockShield()
+                            performTickHaptic()
+                            hideBlockShieldInternal()
                             onSnoozeGranted()
                         }
                     }
@@ -1554,65 +1694,45 @@ class OverlayController(
                 startCooldownTick()
             } else if (decision.isStrictActive) {
                 val strictNote = TextView(context).apply {
-                    text = "Monk Mode is locked — no ending early."
-                    setTextColor(Color.parseColor("#8A8378"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    text = "MONK MODE LOCKED — NO ENDING EARLY"
+                    setTextColor(Color.parseColor("#737373"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    typeface = monoBoldFont
+                    letterSpacing = 0.12f
                     gravity = Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(12f) }
+                    ).apply { bottomMargin = dp(14f) }
                 }
                 shell.addView(strictNote)
             }
 
-            val buttonStack = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(61f)
-                )
-            }
-            val lip = View(context).apply {
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#40FFFFFF"))
-                    cornerRadius = dp(999f).toFloat()
-                }
-            }
-            buttonStack.addView(
-                lip,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(56f),
-                    Gravity.BOTTOM
-                )
-            )
+            // Flat inverted Nothing OS pill CTA — no fake 3D bottom lip
             val closeBtn = Button(context).apply {
-                text = if (decision.isFullApp) "Close app" else "Leave Reels"
+                text = if (decision.isFullApp) "Close app" else "Quit Reels"
                 isAllCaps = false
                 setTextColor(Color.parseColor("#000000"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#FFFFFF"))
-                ).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                applySansBold()
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#FFFFFF"))
                     cornerRadius = dp(999f).toFloat()
                 }
                 stateListAnimator = null
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(54f)
+                )
                 setOnClickListener {
-                    hideBlockShield()
-                    onLeaveRequested(decision.isFullApp)
+                    performTickHaptic()
+                    val leavingFullApp = decision.isFullApp
+                    // Remove overlay synchronously BEFORE performing global Back/Home so focus returns immediately
+                    hideBlockShieldInternal()
+                    onLeaveRequested(leavingFullApp)
                 }
             }
-            buttonStack.addView(
-                closeBtn,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(56f),
-                    Gravity.TOP
-                )
-            )
-            shell.addView(buttonStack)
+            shell.addView(closeBtn)
 
             root.addView(
                 shell,
@@ -1646,7 +1766,11 @@ class OverlayController(
         blockView != null && activeDecision?.targetPackage == packageName
 
     fun hideBlockShield() {
-        handler.post { hideBlockShieldInternal() }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            hideBlockShieldInternal()
+        } else {
+            handler.post { hideBlockShieldInternal() }
+        }
     }
 
     private fun hideBlockShieldInternal() {

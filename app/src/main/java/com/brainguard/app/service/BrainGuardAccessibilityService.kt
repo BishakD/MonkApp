@@ -83,6 +83,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private var lastBlockedPackage: String = ""
     private var lastClosedBlockedPkg: String = ""
     private var lastClosedAtMillis: Long = 0L
+    private var lastClosedWasFullApp: Boolean = false
+    private var pendingLeaveBackRunnable: Runnable? = null
 
     // Off-main-thread coalesced inspection state (never starves, never builds a backlog!)
     private val inspectInFlight = AtomicBoolean(false)
@@ -168,14 +170,29 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 }
             },
             onLeaveRequested = { isFullApp ->
-                lastClosedBlockedPkg = lastBlockedPackage
+                val leavingPkg = lastBlockedPackage.ifEmpty { activeTrackedPackage.orEmpty() }
+                lastClosedBlockedPkg = leavingPkg
                 lastClosedAtMillis = System.currentTimeMillis()
+                lastClosedWasFullApp = isFullApp
                 lastBlockedPackage = ""
-                if (isFullApp) {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                } else {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
+                cancelPendingInspect()
+                cancelDwellTimer()
+                inReelViewerNow = false
+                pendingScrollIndex = null
+                if (!isFullApp) {
+                    lastScreenClassName = null
+                    reelTracker.onViewerClosed()
+                    youtubeTracker.onViewerClosed()
                 }
+                pendingLeaveBackRunnable?.let { mainHandler.removeCallbacks(it) }
+                val action = if (isFullApp) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK
+                val r = Runnable {
+                    pendingLeaveBackRunnable = null
+                    performGlobalAction(action)
+                }
+                pendingLeaveBackRunnable = r
+                // Wait briefly after synchronous overlay removal so focus returns to Instagram/YouTube
+                mainHandler.postDelayed(r, 95L)
             },
             onSnoozeGranted = {
                 serviceScope.launch {
@@ -249,7 +266,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         return true
     }
 
+    private fun isLeaveGraceActive(pkg: String, nowMillis: Long): Boolean {
+        if (lastClosedBlockedPkg.isEmpty() || pkg != lastClosedBlockedPkg) return false
+        val windowMs = if (lastClosedWasFullApp) 1000L else 1200L
+        return (nowMillis - lastClosedAtMillis) < windowMs
+    }
+
     private fun dismissOverlaysNow() {
+        pendingLeaveBackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLeaveBackRunnable = null
         cancelPendingInspect()
         cancelDwellTimer()
         if (::overlayController.isInitialized) {
@@ -283,8 +308,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Brief grace period after tapping "Close app"
-        if (pkg == lastClosedBlockedPkg && nowMillis - lastClosedAtMillis < 550L) {
+        // Brief grace period after tapping "Close app" (full-app exit only; Reels-only lets
+        // navigation events through so exiting Reels clears the grace window immediately)
+        if (lastClosedWasFullApp && isLeaveGraceActive(pkg, nowMillis)) {
             return
         }
 
@@ -637,6 +663,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             nowMillis = now
         )
         if (decision.blocked) {
+            if (!decision.isFullApp && isLeaveGraceActive(pkg, now)) {
+                // Still backing out of Reels after tapping "Quit Reels" — suppress flicker & stray counts
+                cancelDwellTimer()
+                overlayController.hidePill()
+                inReelViewerNow = false
+                pendingScrollIndex = null
+                return
+            }
             cancelPendingInspect()
             cancelDwellTimer()
             overlayController.hideLimitReminder()
@@ -653,6 +687,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         if (!snapshot.inViewer) {
+            if (pkg == lastClosedBlockedPkg && !lastClosedWasFullApp) {
+                lastClosedBlockedPkg = ""
+            }
             cancelDwellTimer()
             overlayController.hidePill()
             trackerFor(platform).onViewerClosed()
@@ -858,6 +895,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             runCatching { unregisterReceiver(dateChangeReceiver) }
             dateChangeReceiverRegistered = false
         }
+        pendingLeaveBackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLeaveBackRunnable = null
         cancelPendingInspect()
         cancelDwellTimer()
         inspectExecutor.shutdownNow()
