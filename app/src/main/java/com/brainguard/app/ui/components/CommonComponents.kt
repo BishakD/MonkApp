@@ -44,10 +44,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonGroupDefaults
@@ -911,13 +913,14 @@ enum class MainTab(
 ) {
     TODAY("Today", Icons.Rounded.Home, Icons.Outlined.Home),
     PROGRESS("Progress", Icons.Rounded.BarChart, Icons.Outlined.BarChart),
+    FOCUS("Focus", Icons.Rounded.HourglassTop, Icons.Outlined.HourglassEmpty),
     BLOCKS("Blocks", Icons.Rounded.Lock, Icons.Outlined.Lock),
     FRIENDS("Friends", Icons.Rounded.Group, Icons.Outlined.Group)
 }
 
 /**
  * Floating Material 3 Expressive pill dock matching m3.material.io specs:
- * 64dp tall pill, 8dp inner padding, 16dp side margin, spring-sliding active capsule indicator!
+ * 64dp tall pill, 6dp inner padding, 12dp side margin, spring-sliding active capsule indicator!
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -925,6 +928,7 @@ fun BrainBottomNavBar(
     selectedTab: MainTab,
     onSelect: (MainTab) -> Unit,
     friendsBadgeCount: Int = 0,
+    focusBadgeActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -937,7 +941,7 @@ fun BrainBottomNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -947,7 +951,7 @@ fun BrainBottomNavBar(
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh.copy(alpha = 0.96f))
                 .border(1.dp, Color(0x1FFFFFFF), CircleShape)
-                .padding(6.dp)
+                .padding(5.dp)
         ) {
             val tabWidth = maxWidth / tabs.size
             val indicatorOffset by animateDpAsState(
@@ -969,7 +973,9 @@ fun BrainBottomNavBar(
             Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
                 tabs.forEach { tab ->
                     val selected = tab == selectedTab
-                    val showDot = tab == MainTab.FRIENDS && friendsBadgeCount > 0
+                    val showDot = (tab == MainTab.FRIENDS && friendsBadgeCount > 0) ||
+                        (tab == MainTab.FOCUS && focusBadgeActive && !selected)
+                    val dotColor = if (tab == MainTab.FOCUS) BrainColors.HealthyGreen else BrainColors.AlertRed
                     val interactionSource = remember { MutableInteractionSource() }
                     val iconScale by animateFloatAsState(
                         targetValue = if (selected) 1.06f else 1f,
@@ -1000,7 +1006,7 @@ fun BrainBottomNavBar(
                                 contentDescription = tab.label,
                                 tint = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
                                 modifier = Modifier
-                                    .size(21.dp)
+                                    .size(20.dp)
                                     .scale(iconScale)
                             )
                             if (showDot) {
@@ -1013,7 +1019,7 @@ fun BrainBottomNavBar(
                                         .background(if (selected) scheme.primary else scheme.surfaceContainerHigh)
                                         .padding(1.5.dp)
                                         .clip(CircleShape)
-                                        .background(BrainColors.AlertRed)
+                                        .background(dotColor)
                                 )
                             }
                         }
@@ -1021,9 +1027,10 @@ fun BrainBottomNavBar(
                         Text(
                             text = tab.label,
                             color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

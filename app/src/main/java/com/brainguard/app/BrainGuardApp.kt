@@ -11,6 +11,7 @@ import com.brainguard.app.data.PreferencesStore
 import com.brainguard.app.data.RuleScope
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.data.SupabaseFriendsClient
+import com.brainguard.app.pomodoro.PomodoroManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,8 @@ class BrainGuardApp : Application() {
         private set
     lateinit var friendsSyncManager: FriendsSyncManager
         private set
+    lateinit var pomodoroManager: PomodoroManager
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -38,6 +41,7 @@ class BrainGuardApp : Application() {
         authStore = AuthSecureStore(this)
         friendsClient = SupabaseFriendsClient(authStore)
         friendsSyncManager = FriendsSyncManager(this, this)
+        pomodoroManager = PomodoroManager.getInstance(this)
         createNotificationChannel()
         seedDefaultRulesIfEmpty()
         friendsSyncManager.startIfSignedIn()

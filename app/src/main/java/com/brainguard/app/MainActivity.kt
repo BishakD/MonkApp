@@ -47,6 +47,7 @@ import com.brainguard.app.ui.components.MainTab
 import com.brainguard.app.ui.screens.AppPickerSheet
 import com.brainguard.app.ui.screens.BlocksScreen
 import com.brainguard.app.ui.screens.DailyLimitSheet
+import com.brainguard.app.ui.screens.FocusScreen
 import com.brainguard.app.ui.screens.FriendsScreen
 import com.brainguard.app.ui.screens.OnboardingScreen
 import com.brainguard.app.ui.screens.ProgressScreen
@@ -58,6 +59,8 @@ import com.brainguard.app.ui.theme.BrainGuardTheme
 import com.brainguard.app.util.PermissionUtils
 import android.content.Intent
 import com.brainguard.app.data.FriendsSyncManager
+import com.brainguard.app.pomodoro.PomodoroStatus
+import com.brainguard.app.service.PomodoroTimerService
 import com.brainguard.app.widget.BrainGuardWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -65,6 +68,7 @@ import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     private val openFriendsSignal = MutableStateFlow(false)
+    private val openFocusSignal = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,12 +80,18 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(FriendsSyncManager.EXTRA_OPEN_FRIENDS, false) == true) {
             openFriendsSignal.value = true
         }
+        if (intent?.getBooleanExtra(PomodoroTimerService.EXTRA_OPEN_FOCUS, false) == true) {
+            openFocusSignal.value = true
+        }
         setContent {
             val openFriends by openFriendsSignal.collectAsState()
+            val openFocus by openFocusSignal.collectAsState()
             BrainGuardRoot(
                 app = application as BrainGuardApp,
                 openFriendsTrigger = openFriends,
-                onConsumedOpenFriends = { openFriendsSignal.value = false }
+                onConsumedOpenFriends = { openFriendsSignal.value = false },
+                openFocusTrigger = openFocus,
+                onConsumedOpenFocus = { openFocusSignal.value = false }
             )
         }
     }
@@ -90,6 +100,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(FriendsSyncManager.EXTRA_OPEN_FRIENDS, false)) {
             openFriendsSignal.value = true
+        }
+        if (intent.getBooleanExtra(PomodoroTimerService.EXTRA_OPEN_FOCUS, false)) {
+            openFocusSignal.value = true
         }
     }
 
@@ -120,7 +133,9 @@ private enum class SubScreen {
 private fun BrainGuardRoot(
     app: BrainGuardApp,
     openFriendsTrigger: Boolean = false,
-    onConsumedOpenFriends: () -> Unit = {}
+    onConsumedOpenFriends: () -> Unit = {},
+    openFocusTrigger: Boolean = false,
+    onConsumedOpenFocus: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -128,6 +143,7 @@ private fun BrainGuardRoot(
 
     val settings by app.prefs.settingsFlow.collectAsState(initial = GuardSettings())
     val incomingFriendCount by app.friendsSyncManager.incomingRequestCount.collectAsState()
+    val pomodoroActive by app.pomodoroManager.activeState.collectAsState()
     val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
     val weeklyPlatformFlow = remember(today) {
         app.dao.observePlatformCountsInRange(today.minusDays(6).toEpochDay(), today.toEpochDay())
@@ -153,6 +169,15 @@ private fun BrainGuardRoot(
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
             onConsumedOpenFriends()
+        }
+    }
+
+    LaunchedEffect(openFocusTrigger) {
+        if (openFocusTrigger) {
+            selectedTab = MainTab.FOCUS
+            subScreen = SubScreen.NONE
+            subScreenBackStack = emptyList()
+            onConsumedOpenFocus()
         }
     }
 
@@ -438,6 +463,10 @@ private fun BrainGuardRoot(
                                 onOpenStreak = { navigateToSub(SubScreen.STREAK) }
                             )
 
+                            MainTab.FOCUS -> FocusScreen(
+                                pomodoroManager = app.pomodoroManager
+                            )
+
                             MainTab.BLOCKS -> BlocksScreen(
                                 settings = settings,
                                 rules = rules,
@@ -495,6 +524,7 @@ private fun BrainGuardRoot(
                         selectedTab = selectedTab,
                         onSelect = { selectedTab = it },
                         friendsBadgeCount = incomingFriendCount,
+                        focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }

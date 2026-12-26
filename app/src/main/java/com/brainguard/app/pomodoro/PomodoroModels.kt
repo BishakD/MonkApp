@@ -1,0 +1,238 @@
+package com.brainguard.app.pomodoro
+
+import java.util.UUID
+import kotlin.math.ceil
+
+enum class PomodoroPhase {
+    FOCUS,
+    BREAK
+}
+
+enum class PomodoroStatus {
+    RUNNING,
+    PAUSED,
+    RINGING,
+    COMPLETED
+}
+
+data class PomodoroSegment(
+    val phase: PomodoroPhase,
+    val roundNumber: Int,
+    val totalRounds: Int,
+    val durationMillis: Long
+) {
+    val durationMinutes: Int get() = (durationMillis / 60_000L).toInt()
+}
+
+data class PomodoroPreset(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val focusMinutes: Int,
+    val breakMinutes: Int,
+    val totalMinutes: Int,
+    val isDefault: Boolean = false
+) {
+    val segments: List<PomodoroSegment>
+        get() = PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
+
+    val roundCount: Int
+        get() = segments.count { it.phase == PomodoroPhase.FOCUS }
+}
+
+data class PomodoroActiveState(
+    val presetId: String,
+    val label: String,
+    val focusMinutes: Int,
+    val breakMinutes: Int,
+    val totalMinutes: Int,
+    val status: PomodoroStatus,
+    val segmentIndex: Int,
+    val segmentRemainingMillis: Long,
+    val segmentEndTimeMillis: Long,
+    val ringStartedAtMillis: Long = 0L,
+    val ringReason: String = "",
+    val finishSessionAfterRing: Boolean = false
+) {
+    val segments: List<PomodoroSegment>
+        get() = PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
+
+    val currentSegment: PomodoroSegment?
+        get() = segments.getOrNull(segmentIndex)
+
+    val nextSegment: PomodoroSegment?
+        get() = segments.getOrNull(segmentIndex + 1)
+
+    fun segmentRemainingAt(nowMillis: Long): Long {
+        return when (status) {
+            PomodoroStatus.RUNNING -> (segmentEndTimeMillis - nowMillis).coerceAtLeast(0L)
+            PomodoroStatus.PAUSED -> segmentRemainingMillis.coerceAtLeast(0L)
+            PomodoroStatus.RINGING, PomodoroStatus.COMPLETED -> 0L
+        }
+    }
+
+    fun segmentProgressAt(nowMillis: Long): Float {
+        val seg = currentSegment ?: return 1f
+        val dur = seg.durationMillis.coerceAtLeast(1L)
+        val rem = segmentRemainingAt(nowMillis)
+        return ((dur - rem).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun totalRemainingAt(nowMillis: Long): Long {
+        val segs = segments
+        if (segmentIndex >= segs.size || status == PomodoroStatus.COMPLETED) return 0L
+        val currentRem = segmentRemainingAt(nowMillis)
+        var future = 0L
+        for (i in (segmentIndex + 1) until segs.size) {
+            future += segs[i].durationMillis
+        }
+        return (currentRem + future).coerceAtLeast(0L)
+    }
+
+    fun estimatedEndTimeMillis(nowMillis: Long): Long {
+        return nowMillis + totalRemainingAt(nowMillis)
+    }
+}
+
+object PomodoroSchedule {
+    const val MIN_FOCUS_MINUTES = 1
+    const val MAX_FOCUS_MINUTES = 180
+    const val MIN_BREAK_MINUTES = 0
+    const val MAX_BREAK_MINUTES = 60
+    const val MIN_TOTAL_MINUTES = 5
+    const val MAX_TOTAL_MINUTES = 720 // 12 hours
+    const val RING_DURATION_MILLIS = 60_000L
+
+    /**
+     * Builds an exact sequence of FOCUS and BREAK segments totaling [totalMinutes].
+     * Example: 25m focus, 5m break, 180m total -> 6 cycles of (F25, B5) = 180m.
+     * Example: 25m focus, 5m break, 75m total  -> F25, B5, F25, B5, F15 = 75m.
+     * If a tiny leftover falls on a break at the end, it is converted to a focus cap or trimmed
+     * cleanly so the session always totals exactly [totalMinutes] and feels purposeful.
+     */
+    fun buildSegments(
+        focusMinutes: Int,
+        breakMinutes: Int,
+        totalMinutes: Int
+    ): List<PomodoroSegment> {
+        val focus = focusMinutes.coerceIn(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
+        val brk = breakMinutes.coerceIn(MIN_BREAK_MINUTES, MAX_BREAK_MINUTES)
+        val total = totalMinutes.coerceIn(focus.coerceAtLeast(1), MAX_TOTAL_MINUTES)
+
+        if (brk == 0) {
+            return listOf(
+                PomodoroSegment(
+                    phase = PomodoroPhase.FOCUS,
+                    roundNumber = 1,
+                    totalRounds = 1,
+                    durationMillis = total * 60_000L
+                )
+            )
+        }
+
+        val raw = mutableListOf<Pair<PomodoroPhase, Int>>()
+        var remaining = total
+        while (remaining > 0) {
+            val fDur = minOf(focus, remaining)
+            raw += PomodoroPhase.FOCUS to fDur
+            remaining -= fDur
+            if (remaining > 0) {
+                val bDur = minOf(brk, remaining)
+                // If only the break remains with less than a full break left, fold it into final focus
+                // only when total remaining is strictly smaller than 1 break and > 0.
+                if (remaining == bDur && bDur < brk) {
+                    val last = raw.removeAt(raw.lastIndex)
+                    raw += PomodoroPhase.FOCUS to (last.second + bDur)
+                    remaining = 0
+                } else {
+                    raw += PomodoroPhase.BREAK to bDur
+                    remaining -= bDur
+                }
+            }
+        }
+
+        val totalRounds = raw.count { it.first == PomodoroPhase.FOCUS }.coerceAtLeast(1)
+        var round = 0
+        return raw.map { (phase, mins) ->
+            if (phase == PomodoroPhase.FOCUS) round += 1
+            PomodoroSegment(
+                phase = phase,
+                roundNumber = round.coerceAtLeast(1),
+                totalRounds = totalRounds,
+                durationMillis = mins * 60_000L
+            )
+        }
+    }
+
+    fun defaultPresets(): List<PomodoroPreset> = listOf(
+        PomodoroPreset(
+            id = "preset_classic_25_5_3h",
+            label = "Classic Focus",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            isDefault = true
+        ),
+        PomodoroPreset(
+            id = "preset_deep_50_10_3h",
+            label = "Deep Work",
+            focusMinutes = 50,
+            breakMinutes = 10,
+            totalMinutes = 180,
+            isDefault = true
+        ),
+        PomodoroPreset(
+            id = "preset_sprint_15_3_1h",
+            label = "Quick Sprint",
+            focusMinutes = 15,
+            breakMinutes = 3,
+            totalMinutes = 60,
+            isDefault = true
+        ),
+        PomodoroPreset(
+            id = "preset_exam_45_15_4h",
+            label = "Marathon Study",
+            focusMinutes = 45,
+            breakMinutes = 15,
+            totalMinutes = 240,
+            isDefault = true
+        )
+    )
+
+    fun formatClock(millis: Long): String {
+        val safeSec = ceil(millis.coerceAtLeast(0L) / 1000.0).toLong()
+        val hours = safeSec / 3600L
+        val mins = (safeSec % 3600L) / 60L
+        val secs = safeSec % 60L
+        return if (hours > 0) {
+            "%d:%02d:%02d".format(hours, mins, secs)
+        } else {
+            "%02d:%02d".format(mins, secs)
+        }
+    }
+
+    fun formatCompactDuration(minutes: Int): String {
+        val safe = minutes.coerceAtLeast(0)
+        val h = safe / 60
+        val m = safe % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
+    fun formatRemainingMillisCompact(millis: Long): String {
+        val totalMins = ceil(millis.coerceAtLeast(0L) / 60_000.0).toInt()
+        return formatCompactDuration(totalMins)
+    }
+
+    fun summarizeTotals(segments: List<PomodoroSegment>): Pair<Int, Int> {
+        var focusMins = 0
+        var breakMins = 0
+        for (seg in segments) {
+            if (seg.phase == PomodoroPhase.FOCUS) focusMins += seg.durationMinutes
+            else breakMins += seg.durationMinutes
+        }
+        return focusMins to breakMins
+    }
+}
