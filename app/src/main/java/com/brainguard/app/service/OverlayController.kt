@@ -72,8 +72,6 @@ class OverlayController(
     // Pill state
     private var pillView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
-    private var pillIconContainer: FrameLayout? = null
-    private var pillIconIsAlert: Boolean? = null
     private var pillCountContainer: FrameLayout? = null
     private var pillCountText: TextView? = null
     private var pillNextText: TextView? = null
@@ -131,23 +129,6 @@ class OverlayController(
             runCatching { fontVariationSettings = "'wght' 500" }
         }
     }
-
-    private fun makePillMonkIcon(scale: Float, alertWhite: Boolean): DotMonkOverlayView =
-        DotMonkOverlayView(
-            context = context,
-            meditating = false,
-            portraitOnly = true,
-            showBackgroundGrid = false,
-            showAura = false,
-            animated = false,
-            monochromeWhite = alertWhite
-        ).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                dp(22f * scale),
-                dp(24f * scale),
-                Gravity.CENTER
-            )
-        }
 
     // Drag-to-close "×" target & hide duration dialog state (kept lazily attached during pill lifetime)
     private var dismissView: FrameLayout? = null
@@ -286,7 +267,6 @@ class OverlayController(
 
             val (bgColor, textColor) = pillColorsFor(count, dailyLimit)
             val strokeColor = pillStrokeFor(count, dailyLimit)
-            val isRedAlert = count.toFloat() / dailyLimit.coerceAtLeast(1).toFloat() >= 1.0f
 
             if (pillView == null) {
                 currentPillSize = size
@@ -300,19 +280,12 @@ class OverlayController(
 
                 val container = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(12f * scale), dp(7f * scale), dp(15f * scale), dp(7f * scale))
+                    gravity = Gravity.CENTER
+                    minimumWidth = dp(54f * scale)
+                    setPadding(dp(16f * scale), dp(7f * scale), dp(16f * scale), dp(7f * scale))
                     background = bg
                     elevation = 0f
                 }
-                val iconHolder = FrameLayout(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(24f * scale), dp(24f * scale)).apply {
-                        marginEnd = dp(8f * scale)
-                    }
-                    addView(makePillMonkIcon(scale, alertWhite = isRedAlert))
-                }
-                pillIconContainer = iconHolder
-                pillIconIsAlert = isRedAlert
 
                 val countFrame = FrameLayout(context).apply {
                     clipChildren = true
@@ -344,11 +317,10 @@ class OverlayController(
                 }
                 countFrame.addView(countTv)
                 countFrame.addView(nextTv)
-                container.addView(iconHolder)
                 container.addView(countFrame)
 
                 val (sw, sh) = screenSize()
-                val estWidth = dp(86f * scale)
+                val estWidth = dp(60f * scale)
                 val estHeight = dp(42f * scale)
                 val minX = dp(10f)
                 val maxX = (sw - estWidth - dp(10f)).coerceAtLeast(minX)
@@ -588,13 +560,6 @@ class OverlayController(
             } else {
                 pillBackground?.setColor(bgColor)
                 pillBackground?.setStroke(dp(1.2f).coerceAtLeast(1), strokeColor)
-                if (pillIconIsAlert != isRedAlert) {
-                    pillIconIsAlert = isRedAlert
-                    pillIconContainer?.let { holder ->
-                        holder.removeAllViews()
-                        holder.addView(makePillMonkIcon(size.scaleFactor, alertWhite = isRedAlert))
-                    }
-                }
                 if (displayedCount != count) {
                     animateCountSlideUp(count, textColor)
                 } else {
@@ -1268,20 +1233,23 @@ class OverlayController(
             FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
         )
 
-        val pillProxy = DotMonkOverlayView(
-            context = context,
-            meditating = false,
-            portraitOnly = true,
-            showBackgroundGrid = false,
-            showAura = false,
-            animated = false,
-            monochromeWhite = isAlertTone
-        ).apply {
+        val (_, pillTextColor) = pillColorsFor(count, safeLimit)
+        val pillProxy = TextView(context).apply {
+            text = count.toString()
+            setTextColor(if (mode == PillCardMode.LIMIT_REACHED) Color.WHITE else pillTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+            applyDoto(weight = 500)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
             alpha = 1f
         }
         morphCard.addView(
             pillProxy,
-            FrameLayout.LayoutParams(dp(24f * scale), dp(26f * scale), Gravity.CENTER)
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
         )
 
         val cardLp = FrameLayout.LayoutParams(startW, startH, Gravity.TOP or Gravity.START).apply {
@@ -1469,8 +1437,6 @@ class OverlayController(
         pillView?.let { v -> runCatching { windowManager.removeView(v) } }
         pillView = null
         pillParams = null
-        pillIconContainer = null
-        pillIconIsAlert = null
         pillCountContainer = null
         pillCountText = null
         pillNextText = null
