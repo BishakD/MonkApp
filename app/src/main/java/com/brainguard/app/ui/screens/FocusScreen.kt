@@ -381,7 +381,7 @@ fun FocusScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 88.dp)
+                .padding(end = 20.dp, bottom = 94.dp)
                 .size(56.dp)
                 .expressivePressScale(fabInt, 0.92f)
                 .clip(CircleShape)

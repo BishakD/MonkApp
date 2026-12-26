@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -14,10 +16,26 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,13 +47,30 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
+import com.brainguard.app.ui.theme.NothingMotion
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import com.brainguard.app.data.AppBucket
 import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BlockedAppEntity
@@ -159,15 +194,46 @@ private fun BrainGuardRoot(
         allBucketedApps.filter { it.bucket == AppBucket.SLEEP_WINDOW }
     }
 
+    val tabs = MainTab.entries
     var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
+    val pagerState = rememberPagerState(initialPage = MainTab.TODAY.ordinal) { tabs.size }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
+    var bottomNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bottomNotice) {
+        if (bottomNotice != null) {
+            delay(4800L)
+            bottomNotice = null
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        val pageTab = tabs.getOrElse(pagerState.currentPage) { MainTab.TODAY }
+        if (selectedTab != pageTab) {
+            selectedTab = pageTab
+        }
+    }
+
+    val selectTabAnimated: (MainTab) -> Unit = { tab ->
+        selectedTab = tab
+        scope.launch {
+            pagerState.animateScrollToPage(
+                page = tab.ordinal,
+                animationSpec = tween(
+                    durationMillis = NothingMotion.SLIDE_MS,
+                    easing = NothingMotion.StandardEase
+                )
+            )
+        }
+    }
 
     LaunchedEffect(openFriendsTrigger) {
         if (openFriendsTrigger) {
             selectedTab = MainTab.FRIENDS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
+            pagerState.scrollToPage(MainTab.FRIENDS.ordinal)
             onConsumedOpenFriends()
         }
     }
@@ -177,6 +243,7 @@ private fun BrainGuardRoot(
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
+            pagerState.scrollToPage(MainTab.FOCUS.ordinal)
             onConsumedOpenFocus()
         }
     }
@@ -207,7 +274,7 @@ private fun BrainGuardRoot(
                 subScreenBackStack = subScreenBackStack.dropLast(1)
             }
             selectedTab != MainTab.TODAY -> {
-                selectedTab = MainTab.TODAY
+                selectTabAnimated(MainTab.TODAY)
             }
         }
     }
@@ -361,17 +428,26 @@ private fun BrainGuardRoot(
 
                 SubScreen.DAILY_LIMIT -> DailyLimitSheet(
                     currentLimit = settings.dailyLimit,
+                    lastChangedMillis = settings.dailyLimitLastChangedMillis,
                     strictModeActive = strictModeActive,
                     onSave = { newLimit ->
                         // Defense-in-depth: never raise limit while Strict Mode is active
                         val safeLimit = if (settings.isStrictLockActive()) {
                             minOf(newLimit, settings.dailyLimit)
                         } else newLimit
+                        val nowMillis = System.currentTimeMillis()
                         scope.launch {
-                            app.prefs.setDailyLimit(safeLimit)
-                            rules.firstOrNull { it.type == RuleType.REEL_CAP && it.label == "Daily reel limit" }
-                                ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
-                            runCatching { BrainGuardWidget.refreshAll(context) }
+                            val updated = app.prefs.setDailyLimit(safeLimit, nowMillis)
+                            if (updated) {
+                                rules.firstOrNull { it.type == RuleType.REEL_CAP && it.label == "Daily reel limit" }
+                                    ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
+                                runCatching { BrainGuardWidget.refreshAll(context) }
+                                val nextFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
+                                val nextDate = Instant.ofEpochMilli(nowMillis + GuardSettings.DAILY_LIMIT_COOLDOWN_MILLIS)
+                                    .atZone(ZoneId.systemDefault())
+                                    .format(nextFmt)
+                                bottomNotice = "You can change the daily cap once per week — next change on $nextDate."
+                            }
                         }
                         navigateBack()
                     },
@@ -417,131 +493,183 @@ private fun BrainGuardRoot(
                     )
                 }
 
-                SubScreen.NONE -> Box(modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            fadeIn(
-                                animationSpec = androidx.compose.animation.core.tween(
-                                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.CROSSFADE_MS,
-                                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
-                                )
-                            ) togetherWith fadeOut(
-                                animationSpec = androidx.compose.animation.core.tween(
-                                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.CROSSFADE_MS,
-                                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
-                                )
-                            )
-                        },
-                        label = "tabTransition",
-                        modifier = Modifier.fillMaxSize()
-                    ) { tab ->
-                        when (tab) {
-                            MainTab.TODAY -> TodayScreen(
-                                todayReels = todayReels,
-                                dailyLimit = settings.dailyLimit,
-                                currentStreak = streakSnapshot.currentStreak,
-                                strictLockUntilMillis = settings.strictLockUntilMillis,
-                                reelsLockUntilMillis = settings.reelsLockUntilMillis,
-                                pillHidden = settings.isPillHidden(),
-                                pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
-                                missingPermissionText = missingBanner,
-                                focusTimerActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
-                                focusStatusLabel = when (pomodoroActive?.status) {
-                                    PomodoroStatus.RUNNING -> "RUNNING"
-                                    PomodoroStatus.PAUSED -> "PAUSED"
-                                    PomodoroStatus.RINGING -> "TIME'S UP"
-                                    else -> "POMODORO"
-                                },
-                                onFixPermissions = {
-                                    when {
-                                        !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
-                                        !overlayOk -> PermissionUtils.openOverlaySettings(context)
-                                        else -> PermissionUtils.requestIgnoreBatteryOptimizations(context)
-                                    }
-                                },
-                                onTurnOnCounter = {
-                                    scope.launch { app.prefs.showPillAgain() }
-                                },
-                                onOpenStreak = { navigateToSub(SubScreen.STREAK) },
-                                onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
-                                onLockReels = { selectedTab = MainTab.BLOCKS },
-                                onOpenFocus = { selectedTab = MainTab.FOCUS },
-                                onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
-                            )
+                SubScreen.NONE -> {
+                    val backdropLayer = rememberGraphicsLayer()
+                    var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
+                    val pagerPosition = pagerState.currentPage + pagerState.currentPageOffsetFraction
 
-                            MainTab.PROGRESS -> ProgressScreen(
-                                todayReels = todayReels,
-                                dailyLimit = settings.dailyLimit,
-                                allDays = allDays,
-                                weeklyPlatformCounts = weeklyPlatformCounts,
-                                streakSnapshot = streakSnapshot,
-                                onOpenStreak = { navigateToSub(SubScreen.STREAK) }
-                            )
-
-                            MainTab.FOCUS -> FocusScreen(
-                                pomodoroManager = app.pomodoroManager
-                            )
-
-                            MainTab.BLOCKS -> BlocksScreen(
-                                settings = settings,
-                                rules = rules,
-                                strictApps = strictApps,
-                                sleepApps = sleepApps,
-                                todayReels = todayReels,
-                                onToggleRule = { rule, enabled ->
-                                    if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
-                                        scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
-                                    }
-                                },
-                                onEditRule = { rule ->
-                                    if (!(settings.isStrictLockActive() && rule.enabled)) {
-                                        editingRule = rule
-                                        showRuleEditor = true
-                                    }
-                                },
-                                onAddRule = {
-                                    editingRule = null
-                                    showRuleEditor = true
-                                },
-                                onToggleSleepWindow = { enabled ->
-                                    scope.launch { app.prefs.setSleepWindowEnabled(enabled) }
-                                },
-                                onUpdateSleepWindow = { startMin, endMin, blockReels ->
-                                    scope.launch { app.prefs.setSleepWindowTimes(startMin, endMin, blockReels) }
-                                },
-                                onToggleStrictBlockReels = { enabled ->
-                                    if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
-                                        scope.launch { app.prefs.setStrictLockBlockReels(enabled) }
-                                    }
-                                },
-                                onOpenAppPicker = { bucket ->
-                                    pickerBucket = bucket
-                                    navigateToSub(SubScreen.APP_PICKER)
-                                },
-                                onStartStrictLock = { mins, blockReels ->
-                                    val until = System.currentTimeMillis() + mins * 60_000L
-                                    scope.launch { app.prefs.startStrictLock(until, blockReels) }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = 1,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onGloballyPositioned { coords ->
+                                    backdropOrigin = coords.positionInRoot()
                                 }
-                            )
+                                .drawWithContent {
+                                    backdropLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(backdropLayer)
+                                }
+                        ) { page ->
+                            when (tabs[page]) {
+                                MainTab.TODAY -> TodayScreen(
+                                    todayReels = todayReels,
+                                    dailyLimit = settings.dailyLimit,
+                                    currentStreak = streakSnapshot.currentStreak,
+                                    strictLockUntilMillis = settings.strictLockUntilMillis,
+                                    reelsLockUntilMillis = settings.reelsLockUntilMillis,
+                                    pillHidden = settings.isPillHidden(),
+                                    pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
+                                    missingPermissionText = missingBanner,
+                                    focusTimerActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
+                                    focusStatusLabel = when (pomodoroActive?.status) {
+                                        PomodoroStatus.RUNNING -> "RUNNING"
+                                        PomodoroStatus.PAUSED -> "PAUSED"
+                                        PomodoroStatus.RINGING -> "TIME'S UP"
+                                        else -> "POMODORO"
+                                    },
+                                    onFixPermissions = {
+                                        when {
+                                            !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
+                                            !overlayOk -> PermissionUtils.openOverlaySettings(context)
+                                            else -> PermissionUtils.requestIgnoreBatteryOptimizations(context)
+                                        }
+                                    },
+                                    onTurnOnCounter = {
+                                        scope.launch { app.prefs.showPillAgain() }
+                                    },
+                                    onOpenStreak = { navigateToSub(SubScreen.STREAK) },
+                                    onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
+                                    onLockReels = { selectTabAnimated(MainTab.BLOCKS) },
+                                    onOpenFocus = { selectTabAnimated(MainTab.FOCUS) },
+                                    onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
+                                )
 
-                            MainTab.FRIENDS -> FriendsScreen(
-                                app = app,
-                                todayReels = todayReels,
-                                dailyLimit = settings.dailyLimit,
-                                currentStreak = streakSnapshot.currentStreak,
-                                allDays = allDays
-                            )
+                                MainTab.PROGRESS -> ProgressScreen(
+                                    todayReels = todayReels,
+                                    dailyLimit = settings.dailyLimit,
+                                    allDays = allDays,
+                                    weeklyPlatformCounts = weeklyPlatformCounts,
+                                    streakSnapshot = streakSnapshot,
+                                    onOpenStreak = { navigateToSub(SubScreen.STREAK) }
+                                )
+
+                                MainTab.FOCUS -> FocusScreen(
+                                    pomodoroManager = app.pomodoroManager
+                                )
+
+                                MainTab.BLOCKS -> BlocksScreen(
+                                    settings = settings,
+                                    rules = rules,
+                                    strictApps = strictApps,
+                                    sleepApps = sleepApps,
+                                    todayReels = todayReels,
+                                    onToggleRule = { rule, enabled ->
+                                        if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
+                                            scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
+                                        }
+                                    },
+                                    onEditRule = { rule ->
+                                        if (!(settings.isStrictLockActive() && rule.enabled)) {
+                                            editingRule = rule
+                                            showRuleEditor = true
+                                        }
+                                    },
+                                    onAddRule = {
+                                        editingRule = null
+                                        showRuleEditor = true
+                                    },
+                                    onToggleSleepWindow = { enabled ->
+                                        scope.launch { app.prefs.setSleepWindowEnabled(enabled) }
+                                    },
+                                    onUpdateSleepWindow = { startMin, endMin, blockReels ->
+                                        scope.launch { app.prefs.setSleepWindowTimes(startMin, endMin, blockReels) }
+                                    },
+                                    onToggleStrictBlockReels = { enabled ->
+                                        if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
+                                            scope.launch { app.prefs.setStrictLockBlockReels(enabled) }
+                                        }
+                                    },
+                                    onOpenAppPicker = { bucket ->
+                                        pickerBucket = bucket
+                                        navigateToSub(SubScreen.APP_PICKER)
+                                    },
+                                    onStartStrictLock = { mins, blockReels ->
+                                        val until = System.currentTimeMillis() + mins * 60_000L
+                                        scope.launch { app.prefs.startStrictLock(until, blockReels) }
+                                    }
+                                )
+
+                                MainTab.FRIENDS -> FriendsScreen(
+                                    app = app,
+                                    todayReels = todayReels,
+                                    dailyLimit = settings.dailyLimit,
+                                    currentStreak = streakSnapshot.currentStreak,
+                                    allDays = allDays
+                                )
+                            }
                         }
-                    }
 
-                    // Floating Material 3 Expressive pill navigation dock
-                    BrainBottomNavBar(
-                        selectedTab = selectedTab,
-                        onSelect = { selectedTab = it },
-                        friendsBadgeCount = incomingFriendCount,
-                        focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
-                        modifier = Modifier.align(Alignment.BottomCenter)
+                        // Frosted reactive bottom navbar pill (samples live pixels from pager underneath)
+                        BrainBottomNavBar(
+                            selectedTab = selectedTab,
+                            onSelect = selectTabAnimated,
+                            pagerPosition = pagerPosition,
+                            backdropLayer = backdropLayer,
+                            backdropOriginInRoot = backdropOrigin,
+                            friendsBadgeCount = incomingFriendCount,
+                            focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Global bottom notice banner (e.g. after updating the daily cap once-per-week rule)
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = bottomNotice != null,
+                enter = slideInVertically(
+                    animationSpec = tween(NothingMotion.EXPAND_MS, easing = NothingMotion.DecelEase),
+                    initialOffsetY = { it / 2 }
+                ) + fadeIn(tween(NothingMotion.FAST_MS)),
+                exit = slideOutVertically(
+                    animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase),
+                    targetOffsetY = { it / 2 }
+                ) + fadeOut(tween(NothingMotion.FAST_MS)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = if (subScreen == SubScreen.NONE) 92.dp else 20.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(NothingColors.Surface2.copy(alpha = 0.96f))
+                        .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = NothingColors.Yellow,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = bottomNotice ?: "",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NothingColors.White,
+                        lineHeight = 16.sp
                     )
                 }
             }

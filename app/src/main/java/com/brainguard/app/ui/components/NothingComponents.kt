@@ -644,3 +644,69 @@ object NothingGlyphPatterns {
         "........."
     )
 }
+
+/**
+ * Custom Nothing OS geometric settings gear icon:
+ * Circular rim, 12 evenly spaced rounded radial teeth (every 30°),
+ * hollow center hub ring, and 3 spokes connecting hub to rim at 0° / 120° / 240°.
+ */
+@Composable
+fun NothingSettingsIcon(
+    tint: Color = NothingColors.White,
+    modifier: Modifier = Modifier.size(20.dp)
+) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val maxR = size.minDimension / 2f
+        val strokeW = (maxR * 0.165f).coerceAtLeast(1.2f)
+        val outerR = maxR * 0.72f
+        val toothTipR = maxR * 0.92f
+        val hubR = maxR * 0.21f
+        val center = Offset(cx, cy)
+
+        // Outer ring
+        drawCircle(
+            color = tint,
+            radius = outerR,
+            center = center,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+        )
+
+        // 12 evenly spaced rounded radial teeth
+        for (i in 0 until 12) {
+            val rad = Math.toRadians((i * 30.0))
+            val cosA = kotlin.math.cos(rad).toFloat()
+            val sinA = kotlin.math.sin(rad).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + cosA * outerR, cy + sinA * outerR),
+                end = Offset(cx + cosA * toothTipR, cy + sinA * toothTipR),
+                strokeWidth = strokeW,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+
+        // 3 radial spokes (3 o'clock = 0°, 7 o'clock = 120°, 11 o'clock = 240°)
+        listOf(0.0, 120.0, 240.0).forEach { deg ->
+            val rad = Math.toRadians(deg)
+            val cosA = kotlin.math.cos(rad).toFloat()
+            val sinA = kotlin.math.sin(rad).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + cosA * hubR, cy + sinA * hubR),
+                end = Offset(cx + cosA * outerR, cy + sinA * outerR),
+                strokeWidth = strokeW * 0.92f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+
+        // Inner hub ring
+        drawCircle(
+            color = tint,
+            radius = hubR,
+            center = center,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+        )
+    }
+}

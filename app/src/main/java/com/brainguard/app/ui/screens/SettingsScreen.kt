@@ -173,11 +173,23 @@ fun SettingsScreen(
             modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
         )
         StackedSettingsGroup {
+            val weeklyLocked = settings.isDailyLimitWeeklyLocked()
+            val dailyLimitValue = when {
+                weeklyLocked -> {
+                    val fmt = java.time.format.DateTimeFormatter.ofPattern("MMM d")
+                    val nextTxt = java.time.Instant.ofEpochMilli(settings.nextDailyLimitChangeMillis())
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(fmt)
+                    "${settings.dailyLimit} (next $nextTxt)"
+                }
+                strictModeActive -> "${settings.dailyLimit} (max)"
+                else -> "${settings.dailyLimit} reels"
+            }
             StackedRowItem(
                 icon = Icons.Outlined.Speed,
                 title = "Daily limit",
-                value = if (strictModeActive) "${settings.dailyLimit} (max)" else "${settings.dailyLimit} reels",
-                valueColor = if (strictModeActive) NothingColors.Red else NothingColors.GreyDim,
+                value = dailyLimitValue,
+                valueColor = if (strictModeActive || weeklyLocked) NothingColors.Red else NothingColors.GreyDim,
                 onClick = {
                     performCrispHaptic(context)
                     onOpenDailyLimit()

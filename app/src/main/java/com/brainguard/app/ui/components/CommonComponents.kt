@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -79,12 +80,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import android.content.Context
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -919,14 +928,19 @@ enum class MainTab(
 }
 
 /**
- * Authentic Nothing X icon-only floating pill dock:
- * 56dp tall solid #1C1C1C pill with 1dp hairline border (zero drop shadow),
- * raised inverted knob that slides and stretches ~1.38x wide mid-travel (280ms zero-overshoot).
+ * Nothing Gallery–inspired frosted reactive floating pill dock:
+ * - Real-time GPU backdrop blur (Android 12+) of content passing directly beneath the pill,
+ *   so colors/text/cards visibly glow and tint through the glass.
+ * - Graceful dark translucent fallback on Android 8–11.
+ * - Matte translucent sliding active knob that continuously tracks HorizontalPager swipe progress.
  */
 @Composable
 fun BrainBottomNavBar(
     selectedTab: MainTab,
     onSelect: (MainTab) -> Unit,
+    pagerPosition: Float? = null,
+    backdropLayer: GraphicsLayer? = null,
+    backdropOriginInRoot: Offset = Offset.Zero,
     friendsBadgeCount: Int = 0,
     focusBadgeActive: Boolean = false,
     modifier: Modifier = Modifier
@@ -934,107 +948,178 @@ fun BrainBottomNavBar(
     val context = LocalContext.current
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
+    val supportsLiveBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
+    val navPositionInRoot = remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
+
+    val blurRenderEffect = remember(supportsLiveBlur) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AndroidRenderEffect.createBlurEffect(
+                52f,
+                52f,
+                Shader.TileMode.CLAMP
+            ).asComposeRenderEffect()
+        } else null
+    }
+
+    val frostedTint = remember(supportsLiveBlur) {
+        if (supportsLiveBlur) {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF2B2B2B).copy(alpha = 0.44f),
+                    Color(0xFF171717).copy(alpha = 0.56f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF222222).copy(alpha = 0.90f),
+                    Color(0xFF161616).copy(alpha = 0.94f)
+                )
+            )
+        }
+    }
+
+    val rimBorder = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.08f)
+            )
+        )
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(64.dp)
+                .onGloballyPositioned { coords ->
+                    navPositionInRoot.value = coords.positionInRoot()
+                }
                 .clip(CircleShape)
-                .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
-                .border(1.dp, com.brainguard.app.ui.theme.NothingColors.HairlineStrong, CircleShape)
-                .padding(5.dp)
         ) {
-            val tabWidth = maxWidth / tabs.size
-            // Animate position cleanly with mechanical zero-overshoot curve
-            val animatedIndex by animateFloatAsState(
-                targetValue = selectedIndex.toFloat(),
-                animationSpec = tween(
-                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.SLIDE_MS,
-                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
-                ),
-                label = "navKnobIndex"
-            )
-            // Compute mid-travel stretch factor (~1.0 at rest -> ~1.38 mid-slide)
-            val frac = animatedIndex - kotlin.math.floor(animatedIndex)
-            val stretch = 1f + kotlin.math.sin(frac * kotlin.math.PI).toFloat() * 0.36f
-            val baseKnobWidth = tabWidth
-            val stretchedWidth = (baseKnobWidth * stretch).coerceAtMost(maxWidth)
-            val knobCenterX = tabWidth * (animatedIndex + 0.5f)
-            val knobOffsetX = (knobCenterX - stretchedWidth / 2f).coerceIn(0.dp, (maxWidth - stretchedWidth).coerceAtLeast(0.dp))
+            // Layer 1: Live blurred backdrop sampled directly from content beneath the navbar
+            if (supportsLiveBlur && backdropLayer != null && blurRenderEffect != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            renderEffect = blurRenderEffect
+                            clip = true
+                            shape = CircleShape
+                        }
+                        .drawBehind {
+                            val relX = navPositionInRoot.value.x - backdropOriginInRoot.x
+                            val relY = navPositionInRoot.value.y - backdropOriginInRoot.y
+                            translate(left = -relX, top = -relY) {
+                                drawLayer(backdropLayer)
+                            }
+                        }
+                )
+            }
 
-            // Raised inverted sliding knob (white pill in AMOLED dark mode)
+            // Layer 2: Frosted milky-dark glass wash + inner hairline rim
             Box(
                 modifier = Modifier
-                    .offset(x = knobOffsetX)
-                    .width(stretchedWidth)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(com.brainguard.app.ui.theme.NothingColors.White)
+                    .matchParentSize()
+                    .background(frostedTint)
+                    .border(1.dp, rimBorder, CircleShape)
             )
 
-            Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-                tabs.forEach { tab ->
-                    val selected = tab == selectedTab
-                    val showDot = (tab == MainTab.FRIENDS && friendsBadgeCount > 0) ||
-                        (tab == MainTab.FOCUS && focusBadgeActive && !selected)
-                    val dotColor = if (tab == MainTab.FOCUS) {
-                        com.brainguard.app.ui.theme.NothingColors.Yellow
-                    } else {
-                        com.brainguard.app.ui.theme.NothingColors.Red
-                    }
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val iconAlpha by animateFloatAsState(
-                        targetValue = if (selected) 1f else 0.58f,
-                        animationSpec = tween(
-                            durationMillis = com.brainguard.app.ui.theme.NothingMotion.FAST_MS,
-                            easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
-                        ),
-                        label = "navIconAlpha"
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .expressivePressScale(interactionSource, pressedScale = 0.94f)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                role = Role.Tab,
-                                onClick = {
-                                    performCrispHaptic(context, strong = false)
-                                    onSelect(tab)
-                                }
-                            )
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = if (selected) {
-                                    com.brainguard.app.ui.theme.NothingColors.Black
-                                } else {
-                                    com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = iconAlpha)
-                                },
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (showDot) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 5.dp, y = (-3).dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
+            // Layer 3: Active sliding matte pill knob + tab icons
+            BoxWithConstraints(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(5.dp)
+            ) {
+                val tabWidth = maxWidth / tabs.size
+                val fallbackAnimated by animateFloatAsState(
+                    targetValue = selectedIndex.toFloat(),
+                    animationSpec = tween(
+                        durationMillis = com.brainguard.app.ui.theme.NothingMotion.SLIDE_MS,
+                        easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                    ),
+                    label = "navKnobIndex"
+                )
+                val liveIndex = (pagerPosition ?: fallbackAnimated).coerceIn(0f, tabs.lastIndex.toFloat())
+                // Slight horizontal stretch mid-travel for fluid mechanical motion
+                val frac = liveIndex - kotlin.math.floor(liveIndex)
+                val stretch = 1f + kotlin.math.sin(frac * kotlin.math.PI).toFloat() * 0.24f
+                val stretchedWidth = (tabWidth * stretch).coerceAtMost(maxWidth)
+                val knobCenterX = tabWidth * (liveIndex + 0.5f)
+                val knobOffsetX = (knobCenterX - stretchedWidth / 2f)
+                    .coerceIn(0.dp, (maxWidth - stretchedWidth).coerceAtLeast(0.dp))
+
+                // Dark matte translucent capsule (pops softly on dark AND clearly on bright blurred backdrops)
+                Box(
+                    modifier = Modifier
+                        .offset(x = knobOffsetX)
+                        .width(stretchedWidth)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(Color(0xFF232323).copy(alpha = 0.80f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                )
+
+                Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+                    tabs.forEach { tab ->
+                        val selected = tab == selectedTab
+                        val showDot = (tab == MainTab.FRIENDS && friendsBadgeCount > 0) ||
+                            (tab == MainTab.FOCUS && focusBadgeActive && !selected)
+                        val dotColor = if (tab == MainTab.FOCUS) {
+                            com.brainguard.app.ui.theme.NothingColors.Yellow
+                        } else {
+                            com.brainguard.app.ui.theme.NothingColors.Red
+                        }
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val iconAlpha by animateFloatAsState(
+                            targetValue = if (selected) 1f else 0.60f,
+                            animationSpec = tween(
+                                durationMillis = com.brainguard.app.ui.theme.NothingMotion.FAST_MS,
+                                easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                            ),
+                            label = "navIconAlpha"
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .expressivePressScale(interactionSource, pressedScale = 0.93f)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                    role = Role.Tab,
+                                    onClick = {
+                                        performCrispHaptic(context, strong = false)
+                                        onSelect(tab)
+                                    }
                                 )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                    tint = Color.White.copy(alpha = iconAlpha),
+                                    modifier = Modifier.size(23.dp)
+                                )
+                                if (showDot) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 5.dp, y = (-3).dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                }
                             }
                         }
                     }

@@ -22,6 +22,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 class PreferencesStore(private val context: Context) {
     private object Keys {
         val DAILY_LIMIT = intPreferencesKey("daily_limit")
+        val DAILY_LIMIT_LAST_CHANGED_MILLIS = longPreferencesKey("daily_limit_last_changed_millis")
         val COUNTER_SIZE = stringPreferencesKey("counter_size")
         val BLOCK_STYLE = stringPreferencesKey("block_style")
         val COOLDOWN_SECONDS = intPreferencesKey("cooldown_seconds")
@@ -55,6 +56,7 @@ class PreferencesStore(private val context: Context) {
         val mondayEpoch = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
         GuardSettings(
             dailyLimit = prefs[Keys.DAILY_LIMIT] ?: 10,
+            dailyLimitLastChangedMillis = prefs[Keys.DAILY_LIMIT_LAST_CHANGED_MILLIS] ?: 0L,
             counterSize = prefs[Keys.COUNTER_SIZE]?.let { runCatching { CounterSize.valueOf(it) }.getOrNull() } ?: CounterSize.MEDIUM,
             blockStyle = prefs[Keys.BLOCK_STYLE]?.let { runCatching { BlockStyle.valueOf(it) }.getOrNull() } ?: BlockStyle.OVERLAY_AND_BACK,
             cooldownSeconds = prefs[Keys.COOLDOWN_SECONDS] ?: 30,
@@ -82,8 +84,24 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun getSettings(): GuardSettings = settingsFlow.first()
 
-    suspend fun setDailyLimit(limit: Int) {
-        context.dataStore.edit { it[Keys.DAILY_LIMIT] = limit.coerceIn(1, 500) }
+    /**
+     * Updates the daily cap if at least 7 days have passed since the previous change.
+     * Returns true if the limit was updated, false if blocked by cooldown or unchanged.
+     */
+    suspend fun setDailyLimit(limit: Int, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val coerced = limit.coerceIn(1, 500)
+        var changed = false
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DAILY_LIMIT] ?: 10
+            val lastChanged = prefs[Keys.DAILY_LIMIT_LAST_CHANGED_MILLIS] ?: 0L
+            val lockedByCooldown = lastChanged > 0L && nowMillis < lastChanged + GuardSettings.DAILY_LIMIT_COOLDOWN_MILLIS
+            if (!lockedByCooldown && coerced != current) {
+                prefs[Keys.DAILY_LIMIT] = coerced
+                prefs[Keys.DAILY_LIMIT_LAST_CHANGED_MILLIS] = nowMillis
+                changed = true
+            }
+        }
+        return changed
     }
 
     suspend fun setCounterSize(size: CounterSize) {

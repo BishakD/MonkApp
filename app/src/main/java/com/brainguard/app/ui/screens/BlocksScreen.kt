@@ -595,13 +595,7 @@ fun BlocksScreen(
                     )
                 }
 
-                Spacer(Modifier.height(18.dp))
-                BrainMascot(
-                    drawableRes = R.drawable.brain_strict,
-                    size = 148.dp,
-                    showShadow = false
-                )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(22.dp))
                 Text(
                     text = "No ending early",
                     color = scheme.onSurface,

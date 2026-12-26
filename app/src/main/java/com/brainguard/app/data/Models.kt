@@ -162,6 +162,7 @@ data class BlockDecision(
 
 data class GuardSettings(
     val dailyLimit: Int = 10,
+    val dailyLimitLastChangedMillis: Long = 0L,
     val counterSize: CounterSize = CounterSize.MEDIUM,
     val blockStyle: BlockStyle = BlockStyle.OVERLAY_AND_BACK,
     val cooldownSeconds: Int = 30,
@@ -196,8 +197,19 @@ data class GuardSettings(
     fun isReelsLockActive(nowMillis: Long = System.currentTimeMillis()): Boolean =
         reelsLockUntilMillis > nowMillis
 
+    fun nextDailyLimitChangeMillis(): Long =
+        if (dailyLimitLastChangedMillis <= 0L) 0L
+        else dailyLimitLastChangedMillis + DAILY_LIMIT_COOLDOWN_MILLIS
+
+    fun isDailyLimitWeeklyLocked(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        dailyLimitLastChangedMillis > 0L && nowMillis < nextDailyLimitChangeMillis()
+
     fun isPillHiddenForever(): Boolean = pillHiddenUntilMillis == Long.MAX_VALUE
 
     fun isPillHidden(nowMillis: Long = System.currentTimeMillis()): Boolean =
         !counterSize.visible || pillHiddenUntilMillis > nowMillis
+
+    companion object {
+        const val DAILY_LIMIT_COOLDOWN_MILLIS = 7L * 24L * 60L * 60L * 1000L
+    }
 }

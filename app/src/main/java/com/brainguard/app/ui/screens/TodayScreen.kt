@@ -203,11 +203,9 @@ fun TodayScreen(
                                 }
                             )
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
+                        com.brainguard.app.ui.components.NothingSettingsIcon(
                             tint = NothingColors.White,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
