@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dark = Color(0xFF0A0907).toArgb()
+        val dark = Color(0xFF000000).toArgb()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(dark),
             navigationBarStyle = SystemBarStyle.dark(dark)
@@ -421,9 +421,17 @@ private fun BrainGuardRoot(
                     AnimatedContent(
                         targetState = selectedTab,
                         transitionSpec = {
-                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            (slideInHorizontally(spatialInt) { w -> dir * (w / 10) } + fadeIn(effectsFloat)) togetherWith
-                                (slideOutHorizontally(spatialInt) { w -> -dir * (w / 10) } + fadeOut(effectsFloat))
+                            fadeIn(
+                                animationSpec = androidx.compose.animation.core.tween(
+                                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.CROSSFADE_MS,
+                                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                                )
+                            ) togetherWith fadeOut(
+                                animationSpec = androidx.compose.animation.core.tween(
+                                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.CROSSFADE_MS,
+                                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                                )
+                            )
                         },
                         label = "tabTransition",
                         modifier = Modifier.fillMaxSize()

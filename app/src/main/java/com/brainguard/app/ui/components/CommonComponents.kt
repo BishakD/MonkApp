@@ -919,10 +919,10 @@ enum class MainTab(
 }
 
 /**
- * Floating Material 3 Expressive pill dock matching m3.material.io specs:
- * 64dp tall pill, 6dp inner padding, 12dp side margin, spring-sliding active capsule indicator!
+ * Authentic Nothing X icon-only floating pill dock:
+ * 56dp tall solid #1C1C1C pill with 1dp hairline border (zero drop shadow),
+ * raised inverted knob that slides and stretches ~1.38x wide mid-travel (280ms zero-overshoot).
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BrainBottomNavBar(
     selectedTab: MainTab,
@@ -932,7 +932,6 @@ fun BrainBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
@@ -941,33 +940,43 @@ fun BrainBottomNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
-                .shadow(elevation = 16.dp, shape = CircleShape, clip = false)
+                .height(58.dp)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh.copy(alpha = 0.96f))
-                .border(1.dp, Color(0x1FFFFFFF), CircleShape)
+                .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
+                .border(1.dp, com.brainguard.app.ui.theme.NothingColors.HairlineStrong, CircleShape)
                 .padding(5.dp)
         ) {
             val tabWidth = maxWidth / tabs.size
-            val indicatorOffset by animateDpAsState(
-                targetValue = tabWidth * selectedIndex,
-                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                label = "navPillSlide"
+            // Animate position cleanly with mechanical zero-overshoot curve
+            val animatedIndex by animateFloatAsState(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = tween(
+                    durationMillis = com.brainguard.app.ui.theme.NothingMotion.SLIDE_MS,
+                    easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                ),
+                label = "navKnobIndex"
             )
+            // Compute mid-travel stretch factor (~1.0 at rest -> ~1.38 mid-slide)
+            val frac = animatedIndex - kotlin.math.floor(animatedIndex)
+            val stretch = 1f + kotlin.math.sin(frac * kotlin.math.PI).toFloat() * 0.36f
+            val baseKnobWidth = tabWidth
+            val stretchedWidth = (baseKnobWidth * stretch).coerceAtMost(maxWidth)
+            val knobCenterX = tabWidth * (animatedIndex + 0.5f)
+            val knobOffsetX = (knobCenterX - stretchedWidth / 2f).coerceIn(0.dp, (maxWidth - stretchedWidth).coerceAtLeast(0.dp))
 
-            // Smooth spring-sliding active capsule indicator
+            // Raised inverted sliding knob (white pill in AMOLED dark mode)
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
-                    .width(tabWidth)
+                    .offset(x = knobOffsetX)
+                    .width(stretchedWidth)
                     .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(scheme.primary)
+                    .background(com.brainguard.app.ui.theme.NothingColors.White)
             )
 
             Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
@@ -975,21 +984,27 @@ fun BrainBottomNavBar(
                     val selected = tab == selectedTab
                     val showDot = (tab == MainTab.FRIENDS && friendsBadgeCount > 0) ||
                         (tab == MainTab.FOCUS && focusBadgeActive && !selected)
-                    val dotColor = if (tab == MainTab.FOCUS) BrainColors.HealthyGreen else BrainColors.AlertRed
+                    val dotColor = if (tab == MainTab.FOCUS) {
+                        com.brainguard.app.ui.theme.NothingColors.Yellow
+                    } else {
+                        com.brainguard.app.ui.theme.NothingColors.Red
+                    }
                     val interactionSource = remember { MutableInteractionSource() }
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.06f else 1f,
-                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "navIconScale"
+                    val iconAlpha by animateFloatAsState(
+                        targetValue = if (selected) 1f else 0.58f,
+                        animationSpec = tween(
+                            durationMillis = com.brainguard.app.ui.theme.NothingMotion.FAST_MS,
+                            easing = com.brainguard.app.ui.theme.NothingMotion.StandardEase
+                        ),
+                        label = "navIconAlpha"
                     )
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .expressivePressScale(interactionSource, pressedScale = 0.92f)
+                            .expressivePressScale(interactionSource, pressedScale = 0.94f)
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -1004,34 +1019,24 @@ fun BrainBottomNavBar(
                             Icon(
                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                 contentDescription = tab.label,
-                                tint = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .scale(iconScale)
+                                tint = if (selected) {
+                                    com.brainguard.app.ui.theme.NothingColors.Black
+                                } else {
+                                    com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = iconAlpha)
+                                },
+                                modifier = Modifier.size(22.dp)
                             )
                             if (showDot) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = 5.dp, y = (-3).dp)
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(if (selected) scheme.primary else scheme.surfaceContainerHigh)
-                                        .padding(1.5.dp)
+                                        .size(8.dp)
                                         .clip(CircleShape)
                                         .background(dotColor)
                                 )
                             }
                         }
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = tab.label,
-                            color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
-                            fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
                     }
                 }
             }
@@ -1052,41 +1057,44 @@ fun PermissionHealthBanner(
         modifier = modifier
             .fillMaxWidth()
             .expressivePressScale(interactionSource, 0.97f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF2A1C10))
+            .clip(RoundedCornerShape(18.dp))
+            .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
+            .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Red.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    performCrispHaptic(context)
+                    performCrispHaptic(context, strong = true)
                     onFix()
                 }
             )
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Icon(
-            imageVector = Icons.Rounded.WarningAmber,
-            contentDescription = null,
-            tint = BrainColors.WarningOrange,
-            modifier = Modifier.size(20.dp)
+        NothingSteppedDot(
+            color = com.brainguard.app.ui.theme.NothingColors.Red,
+            size = 8.dp,
+            pulsing = true
         )
         Spacer(Modifier.width(10.dp))
         Text(
             text = message,
-            color = BrainColors.CreamTop,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Sans,
+            color = com.brainguard.app.ui.theme.NothingColors.White,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
-            text = "Fix",
-            color = BrainColors.EspressoInk,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.ExtraBold,
+            text = "FIX",
+            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Mono,
+            color = com.brainguard.app.ui.theme.NothingColors.Black,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.2.sp,
             modifier = Modifier
-                .clip(CircleShape)
-                .background(BrainColors.CreamTop)
+                .clip(RoundedCornerShape(14.dp))
+                .background(com.brainguard.app.ui.theme.NothingColors.White)
                 .padding(horizontal = 13.dp, vertical = 6.dp)
         )
     }

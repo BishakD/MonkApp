@@ -6,7 +6,7 @@ description: Project invariants, UI/haptics conventions, detection isolation, an
 
 ## Identity & Packaging
 - Display name is **Monk App** (`@string/app_name`), mode name is **Monk Mode** (not "Strict Mode").
-- **Increment the distributed APK version filename by `0.1` on every new change/release** — current is **`MonkApp_v2.1.apk`**, next change is **`MonkApp_v2.2.apk`**, then `MonkApp_v2.3.apk`, etc. Push releases to **GitHub only** (no Drive upload).
+- **Increment the distributed APK version filename by `0.1` on every new change/release** — current is **`MonkApp_v2.2.apk`**, next change is **`MonkApp_v2.3.apk`**, then `MonkApp_v2.4.apk`, etc. Push releases to **GitHub only** (no Drive upload).
 - Keep `applicationId = "com.brainguard.app"` and package namespace `com.brainguard.app` unless the user explicitly asks for a breaking reinstall migration.
 - When renaming/updating branding assets, preserve existing drawable resource names (`brain_healthy`, `brain_strict`, `brain_referee`, etc.) unless refactoring references deliberately.
 
@@ -14,8 +14,9 @@ description: Project invariants, UI/haptics conventions, detection isolation, an
 - In `ReelDetector.kt` and `BrainGuardAccessibilityService.kt`, keep **Instagram** and **YouTube Shorts** pipelines strictly isolated (`inspectYouTubeShorts` + separate `youtubeTracker` vs `reelTracker`). Changes to YouTube must not alter Instagram counting or Stories exclusion logic.
 - Persist `lastScreenClassName` across non-screen widget events on `TYPE_WINDOW_STATE_CHANGED` so Instagram Stories exclusion stays reliable.
 
-## Compose, Material 3 Expressive & Haptics
-- **Never animate `999.dp` with bouncy `MotionScheme.expressive().fastSpatialSpec()`.** Overshoot produces negative corner radii and crashes `RoundedCornerShape`. Use true pill radii (`21.dp`–`24.dp`) and always coerce animated corner radii `>= 0.dp` and animated weights `>= 0.01f`.
+## Compose, Nothing OS UI & Haptics
+- Follow the **`nothing-os-compose`** skill (`.agents/skills/nothing-os-compose/SKILL.md`): pure `#000000` AMOLED background, monochrome inversion (`#FFFFFF`/`#141414`/`#1C1C1C`), signal red `#D71921` (`0–2` per screen), rare solid yellow `#FFC700`, open-source `Doto` (weight 400–500) + `Space Grotesk` + `Space Mono` fonts (never proprietary NDot/NType/Lettera), zero drop shadows, mechanical zero-overshoot easing (no bouncy M3E springs), in-place `200ms` tab crossfade, and sliding pill thumbs.
+- Always coerce animated corner radii `>= 0.dp` and animated weights `>= 0.01f` when animating shapes/layouts.
 - Trigger haptics via `performCrispHaptic(context, strong)` (`VibratorManager` / `Vibrator`) on every interactive control (nav tabs, toggles, steppers, settings icons, Monk Mode buttons). Do **not** use `HapticFeedbackType.TextHandleMove`.
 - Keep `BackHandler` + `subScreenBackStack` working so Android Back/edge-swipe pops sub-screens and sheets instead of exiting the app immediately.
 

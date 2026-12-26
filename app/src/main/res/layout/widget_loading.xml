@@ -8,7 +8,9 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:text="Monk App"
-        android:textColor="@color/espresso_ink"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.14"
+        android:text="MONK"
+        android:textColor="#FFFFFF"
         android:textStyle="bold" />
 </FrameLayout>

@@ -246,7 +246,7 @@ fun FriendsScreen(
 
             if (!isConfigured) {
                 Spacer(Modifier.height(12.dp))
-                DarkCard(containerColor = Color(0xFF2A1C10)) {
+                DarkCard(containerColor = com.brainguard.app.ui.theme.NothingColors.Surface2) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(14.dp)

@@ -1,9 +1,8 @@
 package com.brainguard.app.ui.screens
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,9 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,40 +34,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.brainguard.app.data.BrainMood
 import com.brainguard.app.data.DailyStatEntity
 import com.brainguard.app.data.PlatformCountEntity
 import com.brainguard.app.data.StreakSnapshot
 import com.brainguard.app.data.TrackedPlatform
-import com.brainguard.app.ui.components.BrainMascot
-import com.brainguard.app.ui.components.CircularStatRing
-import com.brainguard.app.ui.components.DarkCard
-import com.brainguard.app.ui.components.ExpressiveCircularWaveRing
-import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
-import com.brainguard.app.ui.components.FlameGlyph
-import com.brainguard.app.ui.components.SectionHeading
-import com.brainguard.app.ui.components.SegmentPosition
+import com.brainguard.app.ui.components.NothingBracketBadge
+import com.brainguard.app.ui.components.NothingCard
+import com.brainguard.app.ui.components.NothingDotSubstrate
+import com.brainguard.app.ui.components.NothingKicker
 import com.brainguard.app.ui.components.expressivePressScale
-import com.brainguard.app.ui.components.mascotDrawableForMood
 import com.brainguard.app.ui.components.performCrispHaptic
-import com.brainguard.app.ui.theme.BrainColors
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
+import com.brainguard.app.ui.theme.NothingMotion
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ProgressScreen(
     todayReels: Int,
@@ -81,496 +69,436 @@ fun ProgressScreen(
     streakSnapshot: StreakSnapshot,
     onOpenStreak: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val isDefaultWarm = scheme.primary == BrainColors.CreamTop
-
     val today = LocalDate.now()
     var weekOffset by remember { mutableIntStateOf(0) }
     val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val weekStart = baseMonday.plusWeeks(weekOffset.toLong())
     val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
-    val statsByDay = allDays.associateBy { it.epochDay }
+    val statsByDay = remember(allDays) { allDays.associateBy { it.epochDay } }
 
     val weekCounts = weekDays.map { d -> statsByDay[d.toEpochDay()]?.totalReels ?: 0 }
     val elapsedDays = weekDays.count { !it.isAfter(today) }.coerceAtLeast(1)
     val weekTotal = weekCounts.sum()
     val weekDailyAvg = weekTotal / elapsedDays
-    val maxBar = (weekCounts.maxOrNull() ?: 1).coerceAtLeast(dailyLimit).coerceAtLeast(10)
-
-    val mood = BrainMood.forCount(weekDailyAvg, dailyLimit)
-    val headline = when {
-        weekDailyAvg == 0 -> "Your calmest week yet"
-        weekDailyAvg <= dailyLimit -> "Right on track this week"
-        weekDailyAvg <= dailyLimit * 1.5f -> "A little over target"
-        else -> "Time to slow the scroll"
-    }
+    val peakDay = weekCounts.maxOrNull() ?: 0
+    val maxScale = peakDay.coerceAtLeast(dailyLimit).coerceAtLeast(10)
 
     val rangeFmt = DateTimeFormatter.ofPattern("MMM d")
-    val rangeText = "${weekStart.format(rangeFmt)} - ${weekStart.plusDays(6).format(rangeFmt)}"
-    val dayLetters = listOf("M", "T", "W", "T", "F", "S", "S")
+    val rangeText = "${weekStart.format(rangeFmt)} – ${weekStart.plusDays(6).format(rangeFmt)}".uppercase()
+    val headline = when {
+        weekDailyAvg == 0 -> "Quiet week so far."
+        weekDailyAvg <= dailyLimit -> "Discipline holds steady."
+        else -> "Above daily threshold."
+    }
 
-    val totalsByPlatform = weeklyPlatformCounts
-        .groupBy { it.platformKey }
-        .mapValues { (_, list) -> list.sumOf { it.count } }
-        .entries
-        .sortedByDescending { it.value }
+    // Platform totals for last 7 days
+    val igTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.INSTAGRAM.key }.sumOf { it.count }
+    val ytTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.YOUTUBE.key }.sumOf { it.count }
+    val fbTotal = weeklyPlatformCounts.filter { it.platformKey == TrackedPlatform.FACEBOOK.key }.sumOf { it.count }
+    val platMax = maxOf(igTotal, ytTotal, fbTotal, 1)
 
-    val prevInteraction = remember { MutableInteractionSource() }
-    val nextInteraction = remember { MutableInteractionSource() }
-    val streakRingInteraction = remember { MutableInteractionSource() }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        if (isDefaultWarm) Color(0x55713A00) else scheme.primaryContainer.copy(alpha = 0.28f),
-                        Color.Transparent,
-                        Color.Transparent
-                    )
-                )
-            )
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .background(NothingColors.Black)
     ) {
-        Spacer(Modifier.height(14.dp))
-
-        BrainMascot(
-            drawableRes = mascotDrawableForMood(mood),
-            size = 128.dp,
-            showShadow = false
+        NothingDotSubstrate(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
         )
 
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            text = headline,
-            color = scheme.onSurface,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-
-        Spacer(Modifier.height(22.dp))
-
-        // 3 Circular Stat Rings Row — Today & This week use M3E CircularWavyProgressIndicator
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(top = 12.dp, bottom = 104.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.weight(1f)
-            ) {
-                ExpressiveCircularWaveRing(
-                    progress = todayReels.toFloat() / dailyLimit.coerceAtLeast(1).toFloat(),
-                    color = if (todayReels > dailyLimit) BrainColors.AlertRed else scheme.primary,
-                    trackColor = scheme.surfaceContainerHighest,
-                    size = 98.dp
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "$todayReels",
-                            color = scheme.onSurface,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-                        )
-                        Text(
-                            text = "of $dailyLimit",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Today",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            Text(
+                text = "Progress",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.8).sp,
+                color = NothingColors.White
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = headline,
+                fontFamily = NothingFonts.Mono,
+                fontSize = 11.sp,
+                letterSpacing = 0.8.sp,
+                color = if (weekDailyAvg > dailyLimit) NothingColors.Red else NothingColors.GreyDim
+            )
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.weight(1f)
-            ) {
-                ExpressiveCircularWaveRing(
-                    progress = weekDailyAvg.toFloat() / dailyLimit.coerceAtLeast(1).toFloat(),
-                    color = if (weekDailyAvg > dailyLimit) BrainColors.WarningOrange else BrainColors.HealthyGreen,
-                    trackColor = scheme.surfaceContainerHighest,
-                    size = 98.dp
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "$weekDailyAvg",
-                            color = scheme.onSurface,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-                        )
-                        Text(
-                            text = "a day",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "This week",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            Spacer(Modifier.height(16.dp))
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .expressivePressScale(streakRingInteraction, pressedScale = 0.92f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable(
-                        interactionSource = streakRingInteraction,
-                        indication = null,
-                        onClick = {
-                            performCrispHaptic(context)
-                            onOpenStreak()
-                        }
-                    )
-            ) {
-                CircularStatRing(
-                    progress = 1f,
-                    ringBrush = BrainColors.StreakRingBrush,
-                    size = 98.dp,
-                    strokeWidth = 6.dp
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FlameGlyph(size = 16.dp)
-                        Text(
-                            text = "${streakSnapshot.currentStreak}",
-                            color = scheme.onSurface,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-                        )
-                        Text(
-                            text = "days",
-                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Streak ›",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Weekly M-S Mini Brain Strip
-        DarkCard(cornerRadius = 26.dp, containerColor = scheme.surfaceContainerLow) {
+            // Week Switcher Pill (Nothing X hairline bar)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.Hairline, CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                weekDays.forEachIndexed { idx, date ->
-                    val isFuture = date.isAfter(today)
-                    val isToday = date == today
-                    val cnt = statsByDay[date.toEpochDay()]?.totalReels ?: 0
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (isToday) scheme.surfaceContainerHigh else Color.Transparent)
-                            .padding(vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = dayLetters[idx],
-                            color = if (isToday) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        if (isFuture) {
-                            Canvas(modifier = Modifier.size(32.dp)) {
-                                drawCircle(
-                                    color = scheme.surfaceContainerHighest,
-                                    style = Stroke(
-                                        width = 3f,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-                                    )
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(text = " ", fontSize = 12.sp)
-                        } else {
-                            val dMood = BrainMood.forCount(cnt, dailyLimit)
-                            Image(
-                                painter = painterResource(mascotDrawableForMood(dMood)),
-                                contentDescription = null,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "$cnt",
-                                color = if (isToday) scheme.onSurface else scheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Weekly 7-day spring-animated Bar Chart
-        DarkCard(cornerRadius = 26.dp, containerColor = scheme.surfaceContainerLow) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .expressivePressScale(prevInteraction, 0.88f)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh)
-                            .clickable(
-                                interactionSource = prevInteraction,
-                                indication = null
-                            ) {
-                                performCrispHaptic(context)
+                val prevInt = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .expressivePressScale(prevInt, 0.9f)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = prevInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, false)
                                 weekOffset -= 1
                             }
-                    ) {
-                        Icon(Icons.Rounded.ChevronLeft, "Previous week", tint = scheme.onSurface)
-                    }
-                    Text(
-                        text = rangeText,
-                        color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .expressivePressScale(nextInteraction, 0.88f)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh)
-                            .clickable(
-                                interactionSource = nextInteraction,
-                                indication = null,
-                                enabled = weekOffset < 0
-                            ) {
-                                performCrispHaptic(context)
+                        )
+                ) {
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous week", tint = NothingColors.White)
+                }
+
+                Text(
+                    text = rangeText,
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    color = NothingColors.White
+                )
+
+                val nextInt = remember { MutableInteractionSource() }
+                val canGoNext = weekOffset < 0
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .expressivePressScale(nextInt, 0.9f)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = canGoNext,
+                            interactionSource = nextInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, false)
                                 weekOffset += 1
                             }
-                    ) {
-                        Icon(
-                            Icons.Rounded.ChevronRight,
-                            "Next week",
-                            tint = if (weekOffset < 0) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.4f)
                         )
-                    }
+                ) {
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = "Next week",
+                        tint = if (canGoNext) NothingColors.White else NothingColors.TextMuted
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Recorder/Weather-inspired Dot-Matrix 7-Day Bar Chart
+            NothingCard(
+                containerColor = NothingColors.Surface1,
+                borderColor = NothingColors.HairlineStrong,
+                contentPadding = 16.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    NothingKicker(text = "Weekly dot matrix")
+                    NothingBracketBadge(text = "CAP $dailyLimit")
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                Row(
+                DotMatrixBarChart(
+                    values = weekCounts,
+                    labels = weekDays.map { it.dayOfWeek.name.take(1) },
+                    isTodayFlags = weekDays.map { it == today },
+                    isFutureFlags = weekDays.map { it.isAfter(today) },
+                    limit = dailyLimit,
+                    maxScale = maxScale,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.Bottom
+                        .height(176.dp)
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    weekDays.forEachIndexed { idx, date ->
-                        val cnt = if (date.isAfter(today)) 0 else weekCounts[idx]
-                        val hFraction = (cnt.toFloat() / maxBar.toFloat()).coerceIn(0f, 1f)
-                        val targetBarHeight = (96f * hFraction)
-                            .coerceAtLeast(if (date.isAfter(today)) 4f else 8f)
-                            .dp
-                        val animatedBarHeight by animateDpAsState(
-                            targetValue = targetBarHeight,
-                            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                            label = "barH_$idx"
-                        )
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Bottom,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (!date.isAfter(today)) {
-                                Text(
-                                    text = "$cnt",
-                                    color = scheme.onSurfaceVariant,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-                                )
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .width(20.dp)
-                                    .height(animatedBarHeight)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            date.isAfter(today) -> scheme.surfaceContainerHighest
-                                            cnt > dailyLimit -> BrainColors.WarningOrange
-                                            else -> scheme.primary
-                                        }
-                                    )
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = dayLetters[idx],
-                                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                    Text(
+                        text = "$weekTotal TOTAL",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.1.sp,
+                        color = NothingColors.GreyDim
+                    )
+                    Text(
+                        text = "DOT > CAP = RED",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 1.0.sp,
+                        color = NothingColors.TextMuted
+                    )
                 }
             }
-        }
 
-        Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(14.dp))
 
-        // Expressive accent summary card
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(
-                    if (isDefaultWarm) BrainColors.CreamButtonBrush
-                    else Brush.verticalGradient(listOf(scheme.primary, scheme.primary.copy(alpha = 0.88f)))
+            // 2-Column Weather Bento Metric Cards
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BentoMetricCard(
+                    kicker = "TODAY",
+                    bigValue = "$todayReels",
+                    subtext = "/ $dailyLimit cap",
+                    alertRed = todayReels > dailyLimit,
+                    modifier = Modifier.weight(1f)
                 )
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+                BentoMetricCard(
+                    kicker = "7D AVG",
+                    bigValue = "$weekDailyAvg",
+                    subtext = "reels / day",
+                    alertRed = weekDailyAvg > dailyLimit,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BentoMetricCard(
+                    kicker = "STREAK",
+                    bigValue = "${streakSnapshot.currentStreak}",
+                    subtext = "best ${streakSnapshot.bestStreak}d",
+                    accentDot = if (streakSnapshot.currentStreak > 0) NothingColors.Yellow else null,
+                    onClick = onOpenStreak,
+                    modifier = Modifier.weight(1f)
+                )
+                BentoMetricCard(
+                    kicker = "PEAK",
+                    bigValue = "$peakDay",
+                    subtext = "this week",
+                    alertRed = peakDay > dailyLimit,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            NothingKicker(
+                text = "By Platform (Last 7 Days)",
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+
+            NothingCard(
+                containerColor = NothingColors.Surface1,
+                contentPadding = 16.dp
+            ) {
+                PlatformMeterRow("INSTAGRAM", igTotal, platMax)
+                Spacer(Modifier.height(14.dp))
+                PlatformMeterRow("YOUTUBE SHORTS", ytTotal, platMax)
+                Spacer(Modifier.height(14.dp))
+                PlatformMeterRow("FACEBOOK / DM", fbTotal, platMax)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoMetricCard(
+    kicker: String,
+    bigValue: String,
+    subtext: String,
+    alertRed: Boolean = false,
+    accentDot: Color? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    NothingCard(
+        containerColor = NothingColors.Surface1,
+        onClick = onClick,
+        modifier = modifier.height(124.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
+            NothingKicker(
+                text = kicker,
+                dotColor = accentDot ?: if (alertRed) NothingColors.Red else null,
+                pulsingDot = false
+            )
             Column {
                 Text(
-                    text = "$weekTotal",
-                    color = scheme.onPrimary,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum")
+                    text = bigValue,
+                    fontFamily = NothingFonts.DotMatrix,
+                    fontSize = 38.sp,
+                    lineHeight = 40.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (alertRed) NothingColors.Red else NothingColors.White,
+                    maxLines = 1
                 )
                 Text(
-                    text = "Total Reels",
-                    color = scheme.onPrimary.copy(alpha = 0.72f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = "$weekDailyAvg",
-                    color = scheme.onPrimary,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = "Daily avg.",
-                    color = scheme.onPrimary.copy(alpha = 0.72f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = subtext.uppercase(),
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.0.sp,
+                    color = NothingColors.TextDim
                 )
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(20.dp))
-
-        SectionHeading(
-            text = "By app this week",
+@Composable
+private fun DotMatrixBarChart(
+    values: List<Int>,
+    labels: List<String>,
+    isTodayFlags: List<Boolean>,
+    isFutureFlags: List<Boolean>,
+    limit: Int,
+    maxScale: Int,
+    modifier: Modifier = Modifier
+) {
+    val rows = 10
+    Column(modifier = modifier) {
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, bottom = 10.dp)
-        )
+                .weight(1f)
+        ) {
+            val cols = values.size.coerceAtLeast(1)
+            val colW = size.width / cols
+            val rowH = size.height / rows
+            val dotR = minOf(colW * 0.17f, rowH * 0.36f)
 
-        if (totalsByPlatform.isEmpty()) {
-            ExpressiveSegmentedSurface(
-                position = SegmentPosition.SINGLE,
-                containerColor = scheme.surfaceContainerLow
-            ) {
-                Text(
-                    text = "No reels counted yet this week — keep it calm!",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
-                )
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                totalsByPlatform.forEachIndexed { idx, (key, count) ->
-                    val platform = TrackedPlatform.fromKey(key)
-                    ExpressiveSegmentedSurface(
-                        position = SegmentPosition.of(totalsByPlatform.size, idx),
-                        containerColor = scheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(platform?.accentColorHex ?: 0xFFFFE9B4))
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = platform?.displayName ?: key,
-                                color = scheme.onSurface,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "$count",
-                                color = scheme.primary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
-                            )
-                        }
+            // Dashed horizontal daily-cap threshold line
+            val limitRatio = (limit.toFloat() / maxScale.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            val limitY = size.height * (1f - limitRatio)
+            drawLine(
+                color = NothingColors.White.copy(alpha = 0.32f),
+                start = Offset(0f, limitY),
+                end = Offset(size.width, limitY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            )
+
+            for (c in 0 until cols) {
+                val valCount = values[c]
+                val isFuture = isFutureFlags[c]
+                val litRows = if (valCount <= 0 || isFuture) 0
+                else ((valCount.toFloat() / maxScale.coerceAtLeast(1)) * rows).toInt().coerceIn(1, rows)
+                val limitRowCutoff = ((limit.toFloat() / maxScale.coerceAtLeast(1)) * rows).toInt()
+                val cx = colW * (c + 0.5f)
+
+                for (r in 0 until rows) {
+                    val cy = size.height - rowH * (r + 0.5f)
+                    val lit = r < litRows
+                    val dotColor = when {
+                        isFuture -> NothingColors.White.copy(alpha = 0.06f)
+                        lit && valCount > limit && r >= limitRowCutoff -> NothingColors.Red
+                        lit -> NothingColors.White
+                        else -> NothingColors.White.copy(alpha = 0.12f)
                     }
+                    drawCircle(
+                        color = dotColor,
+                        radius = if (lit) dotR else dotR * 0.65f,
+                        center = Offset(cx, cy)
+                    )
                 }
             }
         }
 
-        // Clearance for floating M3E pill dock
-        Spacer(
-            Modifier
-                .navigationBarsPadding()
-                .height(104.dp)
-        )
+        Spacer(Modifier.height(10.dp))
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            values.indices.forEach { idx ->
+                val isToday = isTodayFlags[idx]
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (isFutureFlags[idx]) "·" else "${values[idx]}",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 10.sp,
+                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                        color = if (values[idx] > limit && !isFutureFlags[idx]) NothingColors.Red
+                        else if (isToday) NothingColors.White else NothingColors.TextDim,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = labels[idx],
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 10.sp,
+                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isToday) NothingColors.Black else NothingColors.GreyDim,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isToday) NothingColors.White else Color.Transparent)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlatformMeterRow(label: String, count: Int, maxCount: Int) {
+    val frac = (count.toFloat() / maxCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                fontFamily = NothingFonts.Mono,
+                fontSize = 10.5.sp,
+                letterSpacing = 1.2.sp,
+                color = NothingColors.White
+            )
+            NothingBracketBadge(
+                text = "$count",
+                color = if (count > 0) NothingColors.White else NothingColors.TextDim
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(NothingColors.White.copy(alpha = 0.12f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(frac)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(NothingColors.White)
+            )
+        }
     }
 }
