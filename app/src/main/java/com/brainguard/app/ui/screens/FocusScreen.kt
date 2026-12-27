@@ -638,14 +638,15 @@ fun FocusScreen(
                 }
             }
 
-            // Dynamic Favorites section positioned at the very top right below the Play button
+            // Dynamic Favorites section positioned cleanly below the initial hero viewport
+            val initialCatalogTopSpacing = (maxHeightDp * 0.25f).coerceAtLeast(180.dp)
             if (favRows.isNotEmpty()) {
                 item(key = "cat_header_favorites", contentType = "cat_header") {
                     MoodistCategoryHeader(
                         title = "Favorites",
                         icon = Icons.Rounded.Favorite,
                         stemHeight = 46.dp,
-                        topSpacing = 34.dp
+                        topSpacing = initialCatalogTopSpacing
                     )
                 }
                 items(
@@ -665,7 +666,7 @@ fun FocusScreen(
 
             // Complete 8-category Moodist catalog (84 sounds)
             AmbientCatalog.categories.forEachIndexed { catIndex, category ->
-                val headerTopSpacing = if (catIndex == 0 && favRows.isEmpty()) 34.dp else 10.dp
+                val headerTopSpacing = if (catIndex == 0 && favRows.isEmpty()) initialCatalogTopSpacing else 10.dp
                 item(key = "cat_header_${category.id}", contentType = "cat_header") {
                     MoodistCategoryHeader(
                         title = category.title,
