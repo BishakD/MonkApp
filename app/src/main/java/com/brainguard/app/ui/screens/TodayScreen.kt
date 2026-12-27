@@ -415,8 +415,8 @@ fun TodayScreen(
                 // Focus Mode / Pomodoro card redirecting straight to Focus tab
                 NothingCard(
                     onClick = onOpenFocus,
-                    containerColor = if (focusTimerActive) NothingColors.Surface2 else NothingColors.Surface1,
-                    borderColor = if (focusTimerActive) NothingColors.Yellow.copy(alpha = 0.6f) else NothingColors.Hairline,
+                    containerColor = if (focusTimerActive) NothingColors.White else NothingColors.Surface1,
+                    borderColor = if (focusTimerActive) NothingColors.White else NothingColors.Hairline,
                     modifier = Modifier
                         .weight(1f)
                         .height(132.dp)
@@ -431,7 +431,7 @@ fun TodayScreen(
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = NothingColors.White
+                                color = if (focusTimerActive) NothingColors.Black else NothingColors.White
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -439,7 +439,7 @@ fun TodayScreen(
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.2.sp,
-                                color = if (focusTimerActive) NothingColors.Yellow else NothingColors.TextDim
+                                color = if (focusTimerActive) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim
                             )
                         }
                         Row(
@@ -450,13 +450,13 @@ fun TodayScreen(
                             Icon(
                                 imageVector = Icons.Outlined.HourglassEmpty,
                                 contentDescription = null,
-                                tint = if (focusTimerActive) NothingColors.Yellow else NothingColors.White,
+                                tint = if (focusTimerActive) NothingColors.Black else NothingColors.White,
                                 modifier = Modifier.size(20.dp)
                             )
                             Icon(
                                 imageVector = Icons.Rounded.ArrowOutward,
                                 contentDescription = null,
-                                tint = NothingColors.TextDim,
+                                tint = if (focusTimerActive) NothingColors.Black.copy(alpha = 0.72f) else NothingColors.TextDim,
                                 modifier = Modifier.size(16.dp)
                             )
                         }

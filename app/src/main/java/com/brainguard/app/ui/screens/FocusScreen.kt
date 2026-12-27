@@ -783,7 +783,7 @@ fun FocusScreen(
             )
         }
 
-        // Bottom-left circular one-step back icon opening the left Timers side panel
+        // Bottom-left circular stopwatch icon opening the left Timers side panel
         val panelOrbInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
@@ -809,10 +809,10 @@ fun FocusScreen(
                 )
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                imageVector = Icons.Rounded.Timer,
                 contentDescription = "Open timers panel",
                 tint = NothingColors.White,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
 
