@@ -588,6 +588,7 @@ private fun BrainGuardRoot(
 
                                 MainTab.FOCUS -> FocusScreen(
                                     pomodoroManager = app.pomodoroManager,
+                                    ambientSoundManager = app.ambientSoundManager,
                                     onOpenTimersPanel = { showFocusTimersPanel = true }
                                 )
 

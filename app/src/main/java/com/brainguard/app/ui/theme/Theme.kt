@@ -177,6 +177,30 @@ object NothingFonts {
         Font(resId = R.font.old_standard_regular, weight = FontWeight.Bold)
     )
 
+    /** Open-source Fraunces soft serif (SIL OFL 1.1) matching Moodist's hero display typography. */
+    val Fraunces: FontFamily = FontFamily(
+        Font(
+            resId = R.font.fraunces_variable,
+            weight = FontWeight.Normal,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(400),
+                FontVariation.Setting("opsz", 72f),
+                FontVariation.Setting("SOFT", 0f),
+                FontVariation.Setting("WONK", 0f)
+            )
+        ),
+        Font(
+            resId = R.font.fraunces_variable,
+            weight = FontWeight.Medium,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(500),
+                FontVariation.Setting("opsz", 72f),
+                FontVariation.Setting("SOFT", 0f),
+                FontVariation.Setting("WONK", 0f)
+            )
+        )
+    )
+
     /** Bundled Roboto (Nothing OS system font option) for all body, labels, and small UI text. */
     val Sans: FontFamily = FontFamily(
         Font(

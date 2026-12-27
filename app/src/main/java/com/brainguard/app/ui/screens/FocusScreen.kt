@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -44,17 +47,42 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FilterVintage
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardCommandKey
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -77,23 +105,34 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.brainguard.app.R
+import com.brainguard.app.pomodoro.AmbientSoundManager
+import com.brainguard.app.pomodoro.AmbientSoundState
+import com.brainguard.app.pomodoro.AmbientStarterMix
 import com.brainguard.app.pomodoro.PomodoroActiveState
 import com.brainguard.app.pomodoro.PomodoroManager
 import com.brainguard.app.pomodoro.PomodoroPhase
@@ -103,7 +142,6 @@ import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
 import com.brainguard.app.ui.components.NothingCard
-import com.brainguard.app.ui.components.NothingDotSubstrate
 import com.brainguard.app.ui.components.NothingKicker
 import com.brainguard.app.ui.components.NothingPillButton
 import com.brainguard.app.ui.components.NothingSteppedDot
@@ -118,21 +156,32 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Minimal Nothing OS Recorder–inspired Focus (Pomodoro) screen on pure #000000 AMOLED.
- * - Main page stays empty when idle (header + bottom-left timers drawer orb + bottom-right yellow '+' orb).
- * - When a timer is active/completed, the live dial / completion card renders on the main page.
- * - Saved timer tiles live in [FocusTimersSidePanel], accessible from the left round button.
+ * Focus screen featuring the Moodist-inspired ambient hero background fading smoothly
+ * into pure #000000 AMOLED black by 3/4 screen height:
+ * - Centered Fraunces title ("Ambient Sounds\nFor Focus and Calm") and "84 ambient sounds" pill
+ *   (no logo icon, no "Free and open-source." line, no browse/category text).
+ * - Centered Play/Pause pill positioned at 3/4 of the screen height from the top.
+ * - Top-right magnifying glass search icon (visual placeholder, haptic only for now).
+ * - Bottom-left circular one-step back arrow icon opening [FocusTimersSidePanel].
+ * - Bottom-right "Play a mix" inverted pill popover and circular 3-line menu popover.
+ * - Active Pomodoro dial / completion card cleanly overlays the screen while a timer is running.
  */
 @Composable
 fun FocusScreen(
     pomodoroManager: PomodoroManager,
+    ambientSoundManager: AmbientSoundManager,
     onOpenTimersPanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activeState by pomodoroManager.activeState.collectAsState()
+    val ambientState by ambientSoundManager.state.collectAsState()
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showMixPopover by remember { mutableStateOf(false) }
+    var showMenuPopover by remember { mutableStateOf(false) }
+
+    val hasPomodoroOverlay = activeState != null
 
     LaunchedEffect(activeState?.status) {
         pomodoroManager.ensureServiceSynced()
@@ -143,146 +192,394 @@ fun FocusScreen(
         nowMillis = System.currentTimeMillis()
     }
 
-    Box(
+    BackHandler(enabled = showMixPopover || showMenuPopover) {
+        showMixPopover = false
+        showMenuPopover = false
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(NothingColors.Black)
     ) {
-        NothingDotSubstrate(
+        val heroHeight = maxHeight * 0.75f
+        val heroTopPadding = (maxHeight * 0.21f).coerceAtLeast(88.dp)
+        val playButtonTop = (maxHeight * 0.75f - 23.dp)
+            .coerceIn(0.dp, (maxHeight - 196.dp).coerceAtLeast(0.dp))
+        val menuMaxHeight = (maxHeight - 238.dp).coerceAtLeast(220.dp)
+
+        // Full-bleed hero image spanning top 75% of screen height, fading to pure AMOLED black
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp)
-        )
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = 172.dp
-            )
+                .height(heroHeight)
+                .align(Alignment.TopCenter)
         ) {
-            item(key = "header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Focus",
-                        fontFamily = NothingFonts.Heading,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = 0.sp,
-                        color = NothingColors.White
-                    )
-                    if (activeState != null && activeState?.status != PomodoroStatus.COMPLETED) {
-                        val ringing = activeState?.status == PomodoroStatus.RINGING
-                        val isBreak = activeState?.currentSegment?.phase == PomodoroPhase.BREAK
-                        NothingKicker(
-                            text = when {
-                                ringing -> "CHIME"
-                                activeState?.status == PomodoroStatus.PAUSED -> "PAUSED"
-                                isBreak -> "BREAK"
-                                else -> "LIVE"
-                            },
-                            dotColor = if (isBreak && !ringing) NothingColors.Yellow else NothingColors.Red,
-                            pulsingDot = activeState?.status == PomodoroStatus.RUNNING || ringing
+            Image(
+                painter = painterResource(id = R.drawable.focus_hero_bg),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = androidx.compose.ui.BiasAlignment(0.12f, 0f),
+                modifier = Modifier.fillMaxSize()
+            )
+            // Progressive vertical scrim: crisp dark tint on top -> very dark mid-screen -> AMOLED black at 3/4
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color(0x5209090B),
+                            0.36f to Color(0x6609090B),
+                            0.52f to Color(0xA6000000),
+                            0.67f to Color(0xD9000000),
+                            0.82f to Color(0xF5000000),
+                            0.95f to NothingColors.Black,
+                            1.00f to NothingColors.Black
                         )
-                    }
+                    )
+            )
+        }
+
+        if (!hasPomodoroOverlay) {
+            // Centered Moodist-inspired hero headline + 84 ambient sounds badge (no logo, no subtitle)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = heroTopPadding, start = 24.dp, end = 24.dp)
+                    .align(Alignment.TopCenter)
+            ) {
+                Text(
+                    text = "Ambient Sounds\nFor Focus and Calm",
+                    fontFamily = NothingFonts.Fraunces,
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 40.sp,
+                    letterSpacing = (-0.8).sp,
+                    textAlign = TextAlign.Center,
+                    color = NothingColors.White
+                )
+
+                Spacer(Modifier.height(22.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0x5709090B))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                ) {
+                    SoundwaveGlyph(
+                        color = NothingColors.White,
+                        modifier = Modifier.size(width = 14.dp, height = 13.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NothingColors.White
+                                )
+                            ) {
+                                append("84")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.Normal,
+                                    color = NothingColors.White.copy(alpha = 0.85f)
+                                )
+                            ) {
+                                append(" ambient sounds")
+                            }
+                        },
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 13.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1
+                    )
                 }
             }
 
-            val currentActive = activeState
-            if (currentActive != null && currentActive.status != PomodoroStatus.COMPLETED) {
-                item(key = "active_dial") {
-                    Spacer(Modifier.height(14.dp))
-                    NothingRecorderDialCard(
-                        state = currentActive,
-                        nowMillis = nowMillis,
-                        onPause = {
-                            performCrispHaptic(context, false)
-                            pomodoroManager.pause()
-                        },
-                        onResume = {
-                            performCrispHaptic(context, true)
-                            pomodoroManager.resume()
-                        },
-                        onSkip = {
-                            performCrispHaptic(context, false)
-                            pomodoroManager.skipSegment()
-                        },
-                        onReset = {
-                            performCrispHaptic(context, false)
-                            pomodoroManager.reset()
-                        },
-                        onStopRingAdvance = {
-                            performCrispHaptic(context, true)
-                            pomodoroManager.stopRingAndAdvance()
-                        },
-                        onStop = {
-                            performCrispHaptic(context, true)
-                            pomodoroManager.stopAndDismiss()
+            // Center Play/Pause button positioned at 3/4 screen height from the top (where AMOLED black starts)
+            val playInt = remember { MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = playButtonTop)
+                    .width(136.dp)
+                    .height(46.dp)
+                    .expressivePressScale(playInt, 0.96f)
+                    .clip(CircleShape)
+                    .background(NothingColors.White)
+                    .border(1.dp, NothingColors.Black, CircleShape)
+                    .clickable(
+                        interactionSource = playInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = true)
+                            ambientSoundManager.togglePlayPause()
                         }
                     )
-                }
-            } else if (currentActive?.status == PomodoroStatus.COMPLETED) {
-                item(key = "completed") {
-                    Spacer(Modifier.height(14.dp))
-                    NothingCard(
-                        containerColor = NothingColors.Surface1,
-                        borderColor = NothingColors.Yellow.copy(alpha = 0.6f)
+            ) {
+                Icon(
+                    imageVector = if (ambientState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (ambientState.isPlaying) "Pause ambient sounds" else "Play ambient sounds",
+                    tint = NothingColors.Black,
+                    modifier = Modifier.size(21.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (ambientState.isPlaying) "Pause" else "Play",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = NothingColors.Black,
+                    maxLines = 1
+                )
+            }
+        } else {
+            // Subtle dark scrim when a Pomodoro dial / completion card is active over the Focus hero
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 172.dp
+                )
+            ) {
+                item(key = "header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 54.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        NothingKicker(
-                            text = "Session complete",
-                            dotColor = NothingColors.Yellow
-                        )
-                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "${currentActive.label} · ${PomodoroSchedule.formatCompactDuration(currentActive.totalMinutes)}",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "Focus",
+                            fontFamily = NothingFonts.Heading,
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.sp,
                             color = NothingColors.White
                         )
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NothingPillButton(
-                                text = "Dismiss",
-                                onClick = { pomodoroManager.stopAndDismiss() },
-                                style = NothingButtonStyle.GHOST_HAIRLINE,
-                                height = 42.dp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            NothingPillButton(
-                                text = "Restart",
-                                onClick = {
-                                    pomodoroManager.startPreset(
-                                        PomodoroPreset(
-                                            id = currentActive.presetId,
-                                            label = currentActive.label,
-                                            focusMinutes = currentActive.focusMinutes,
-                                            breakMinutes = currentActive.breakMinutes,
-                                            totalMinutes = currentActive.totalMinutes
-                                        )
-                                    )
+                        if (activeState != null && activeState?.status != PomodoroStatus.COMPLETED) {
+                            val ringing = activeState?.status == PomodoroStatus.RINGING
+                            val isBreak = activeState?.currentSegment?.phase == PomodoroPhase.BREAK
+                            NothingKicker(
+                                text = when {
+                                    ringing -> "CHIME"
+                                    activeState?.status == PomodoroStatus.PAUSED -> "PAUSED"
+                                    isBreak -> "BREAK"
+                                    else -> "LIVE"
                                 },
-                                style = NothingButtonStyle.PRIMARY_INVERTED,
-                                height = 42.dp,
-                                modifier = Modifier.weight(1f)
+                                dotColor = if (isBreak && !ringing) NothingColors.Yellow else NothingColors.Red,
+                                pulsingDot = activeState?.status == PomodoroStatus.RUNNING || ringing
                             )
+                        }
+                    }
+                }
+
+                val currentActive = activeState
+                if (currentActive != null && currentActive.status != PomodoroStatus.COMPLETED) {
+                    item(key = "active_dial") {
+                        Spacer(Modifier.height(14.dp))
+                        NothingRecorderDialCard(
+                            state = currentActive,
+                            nowMillis = nowMillis,
+                            onPause = {
+                                performCrispHaptic(context, false)
+                                pomodoroManager.pause()
+                            },
+                            onResume = {
+                                performCrispHaptic(context, true)
+                                pomodoroManager.resume()
+                            },
+                            onSkip = {
+                                performCrispHaptic(context, false)
+                                pomodoroManager.skipSegment()
+                            },
+                            onReset = {
+                                performCrispHaptic(context, false)
+                                pomodoroManager.reset()
+                            },
+                            onStopRingAdvance = {
+                                performCrispHaptic(context, true)
+                                pomodoroManager.stopRingAndAdvance()
+                            },
+                            onStop = {
+                                performCrispHaptic(context, true)
+                                pomodoroManager.stopAndDismiss()
+                            }
+                        )
+                    }
+                } else if (currentActive?.status == PomodoroStatus.COMPLETED) {
+                    item(key = "completed") {
+                        Spacer(Modifier.height(14.dp))
+                        NothingCard(
+                            containerColor = NothingColors.Surface1,
+                            borderColor = NothingColors.Yellow.copy(alpha = 0.6f)
+                        ) {
+                            NothingKicker(
+                                text = "Session complete",
+                                dotColor = NothingColors.Yellow
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "${currentActive.label} · ${PomodoroSchedule.formatCompactDuration(currentActive.totalMinutes)}",
+                                fontFamily = NothingFonts.Sans,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NothingColors.White
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                NothingPillButton(
+                                    text = "Dismiss",
+                                    onClick = { pomodoroManager.stopAndDismiss() },
+                                    style = NothingButtonStyle.GHOST_HAIRLINE,
+                                    height = 42.dp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                NothingPillButton(
+                                    text = "Restart",
+                                    onClick = {
+                                        pomodoroManager.startPreset(
+                                            PomodoroPreset(
+                                                id = currentActive.presetId,
+                                                label = currentActive.label,
+                                                focusMinutes = currentActive.focusMinutes,
+                                                breakMinutes = currentActive.breakMinutes,
+                                                totalMinutes = currentActive.totalMinutes
+                                            )
+                                        )
+                                    },
+                                    style = NothingButtonStyle.PRIMARY_INVERTED,
+                                    height = 42.dp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Left circular orb mirroring the yellow '+' orb — opens the Timers side panel
+        // Top-right magnifying glass Search icon (no functionality yet as requested)
+        val searchInt = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 12.dp, end = 16.dp)
+                .size(42.dp)
+                .expressivePressScale(searchInt, 0.92f)
+                .clip(CircleShape)
+                .background(Color(0x5709090B))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                .clickable(
+                    interactionSource = searchInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search",
+                tint = NothingColors.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // Tap-outside dismiss overlay while either popover is open
+        if (showMixPopover || showMenuPopover) {
+            val dismissInt = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = dismissInt,
+                        indication = null,
+                        onClick = {
+                            showMixPopover = false
+                            showMenuPopover = false
+                        }
+                    )
+            )
+        }
+
+        // "Play a mix" popover anchored above the bottom-right controls
+        AnimatedVisibility(
+            visible = showMixPopover,
+            enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
+            exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 154.dp)
+        ) {
+            PlayAMixPopover(
+                mixes = ambientSoundManager.starterMixes,
+                ambientState = ambientState,
+                onSelectMix = { mix ->
+                    performCrispHaptic(context, strong = true)
+                    if (ambientState.activeMixId == mix.id && ambientState.isPlaying) {
+                        ambientSoundManager.togglePlayPause()
+                    } else {
+                        ambientSoundManager.playMix(mix)
+                    }
+                    showMixPopover = false
+                }
+            )
+        }
+
+        // Full Focus options menu popover anchored above the bottom-right 3-line menu icon
+        AnimatedVisibility(
+            visible = showMenuPopover,
+            enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
+            exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 154.dp)
+        ) {
+            FocusOptionsMenuPopover(
+                maxHeight = menuMaxHeight,
+                hasActiveSound = ambientState.hasActiveSound,
+                onDismiss = { showMenuPopover = false },
+                onYourPresets = {
+                    showMenuPopover = false
+                    showMixPopover = true
+                },
+                onShuffleSounds = {
+                    showMenuPopover = false
+                    ambientSoundManager.shuffleMix()
+                },
+                onPomodoro = {
+                    showMenuPopover = false
+                    onOpenTimersPanel()
+                }
+            )
+        }
+
+        // Bottom-left circular one-step back icon opening the Timers side panel
         val panelOrbInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
@@ -290,24 +587,343 @@ fun FocusScreen(
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
                 .padding(start = 20.dp, bottom = 94.dp)
-                .size(56.dp)
+                .size(48.dp)
                 .expressivePressScale(panelOrbInt, 0.92f)
                 .clip(CircleShape)
-                .background(NothingColors.Surface3)
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
                 .clickable(
                     interactionSource = panelOrbInt,
                     indication = null,
                     onClick = {
                         performCrispHaptic(context, strong = false)
+                        showMixPopover = false
+                        showMenuPopover = false
                         onOpenTimersPanel()
                     }
                 )
         ) {
             Icon(
-                imageVector = Icons.Rounded.FormatListBulleted,
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Open timers panel",
                 tint = NothingColors.White,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(21.dp)
+            )
+        }
+
+        // Bottom-right controls: "Play a mix" inverted pill + circular 3-line Menu/Close icon
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 94.dp)
+        ) {
+            val mixInt = remember { MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .height(48.dp)
+                    .expressivePressScale(mixInt, 0.96f)
+                    .clip(CircleShape)
+                    .background(NothingColors.White)
+                    .clickable(
+                        interactionSource = mixInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = false)
+                            showMenuPopover = false
+                            showMixPopover = !showMixPopover
+                        }
+                    )
+                    .padding(horizontal = 18.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = NothingColors.Black,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Play a mix",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = NothingColors.Black,
+                    maxLines = 1
+                )
+            }
+
+            val menuInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .expressivePressScale(menuInt, 0.92f)
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                    .clickable(
+                        interactionSource = menuInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = false)
+                            showMixPopover = false
+                            showMenuPopover = !showMenuPopover
+                        }
+                    )
+            ) {
+                Icon(
+                    imageVector = if (showMenuPopover) Icons.Rounded.Close else Icons.Rounded.Menu,
+                    contentDescription = if (showMenuPopover) "Close options menu" else "Open options menu",
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Crisp 7-bar centered soundwave glyph matching Moodist's "84 ambient sounds" badge icon. */
+@Composable
+private fun SoundwaveGlyph(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val barHeights = floatArrayOf(0.28f, 0.52f, 0.80f, 1.0f, 0.72f, 0.48f, 0.26f)
+        val count = barHeights.size
+        val strokeWidth = (size.width / 13f).coerceAtLeast(1.2f)
+        val step = (size.width - strokeWidth) / (count - 1).coerceAtLeast(1)
+        val centerY = size.height / 2f
+
+        for (i in 0 until count) {
+            val x = strokeWidth / 2f + step * i
+            val halfH = (size.height * barHeights[i]) / 2f
+            drawLine(
+                color = color,
+                start = Offset(x, centerY - halfH),
+                end = Offset(x, centerY + halfH),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayAMixPopover(
+    mixes: List<AmbientStarterMix>,
+    ambientState: AmbientSoundState,
+    onSelectMix: (AmbientStarterMix) -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = Modifier
+            .width(296.dp)
+            .clip(shape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .padding(vertical = 8.dp, horizontal = 6.dp)
+    ) {
+        Text(
+            text = "Choose a mix, then adjust the sounds.",
+            fontFamily = NothingFonts.Sans,
+            fontSize = 13.sp,
+            color = NothingColors.GreyDim,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        )
+
+        mixes.forEach { mix ->
+            val isThisPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying
+            val rowInt = remember(mix.id) { MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isThisPlaying) NothingColors.Surface2 else Color.Transparent)
+                    .clickable(
+                        interactionSource = rowInt,
+                        indication = null,
+                        onClick = { onSelectMix(mix) }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 11.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = mix.name,
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NothingColors.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = mix.description,
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 12.5.sp,
+                        color = NothingColors.GreyDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Icon(
+                    imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isThisPlaying) "Pause ${mix.name}" else "Play ${mix.name}",
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusOptionsMenuPopover(
+    maxHeight: Dp,
+    hasActiveSound: Boolean,
+    onDismiss: () -> Unit,
+    onYourPresets: () -> Unit,
+    onShuffleSounds: () -> Unit,
+    onPomodoro: () -> Unit
+) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(10.dp)
+    val noop: () -> Unit = {
+        performCrispHaptic(context, strong = false)
+        onDismiss()
+    }
+
+    Column(
+        modifier = Modifier
+            .width(268.dp)
+            .heightIn(max = maxHeight)
+            .clip(shape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 6.dp)
+    ) {
+        FocusMenuItem(Icons.AutoMirrored.Rounded.QueueMusic, "Your Presets", onClick = {
+            performCrispHaptic(context, false)
+            onYourPresets()
+        })
+        FocusMenuItem(Icons.Rounded.Share, "Share Sounds", enabled = hasActiveSound, onClick = noop)
+        FocusMenuItem(Icons.Rounded.Shuffle, "Shuffle Sounds", onClick = {
+            performCrispHaptic(context, true)
+            onShuffleSounds()
+        })
+        FocusMenuItem(Icons.Rounded.DarkMode, "Sleep Timer", onClick = noop)
+
+        FocusMenuDivider()
+
+        FocusMenuItem(Icons.Rounded.Timer, "Countdown Timer", onClick = noop)
+        FocusMenuItem(Icons.Rounded.Schedule, "Pomodoro", onClick = {
+            performCrispHaptic(context, false)
+            onPomodoro()
+        })
+        FocusMenuItem(Icons.Rounded.HistoryToggleOff, "Flowmodoro", onClick = noop)
+        FocusMenuItem(Icons.AutoMirrored.Rounded.Notes, "Notepad", onClick = noop)
+        FocusMenuItem(Icons.Rounded.CheckCircleOutline, "Todo Checklist", onClick = noop)
+        FocusMenuItem(Icons.Rounded.FilterVintage, "Breathing Exercise", onClick = noop)
+
+        FocusMenuDivider()
+
+        FocusMenuItem(Icons.Rounded.Headphones, "Binaural Beats", onClick = noop)
+        FocusMenuItem(Icons.Rounded.GraphicEq, "Isochronic Tones", onClick = noop)
+        FocusMenuItem(Icons.Rounded.MusicNote, "Lofi Music Player", onClick = noop)
+        FocusMenuItem(Icons.Rounded.Sensors, "Music Radio", onClick = noop)
+
+        FocusMenuDivider()
+
+        FocusMenuItem(Icons.Rounded.Settings, "Settings", onClick = noop)
+        FocusMenuItem(Icons.Rounded.Laptop, "System theme", showActiveDot = true, onClick = noop)
+        FocusMenuItem(Icons.Rounded.LightMode, "Light theme", onClick = noop)
+        FocusMenuItem(Icons.Rounded.Bedtime, "Dark theme", onClick = noop)
+
+        FocusMenuDivider()
+
+        FocusMenuItem(Icons.Rounded.KeyboardCommandKey, "Shortcuts", onClick = noop)
+
+        FocusMenuDivider()
+
+        FocusMenuItem(Icons.Rounded.LocalCafe, "Buy Me a Coffee", showExternal = true, onClick = noop)
+        FocusMenuItem(Icons.Rounded.Code, "Source Code", showExternal = true, onClick = noop)
+    }
+}
+
+@Composable
+private fun FocusMenuDivider() {
+    HorizontalDivider(
+        thickness = 0.75.dp,
+        color = NothingColors.Hairline,
+        modifier = Modifier.padding(vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun FocusMenuItem(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    showActiveDot: Boolean = false,
+    showExternal: Boolean = false,
+    onClick: () -> Unit
+) {
+    val contentColor = if (enabled) NothingColors.White.copy(alpha = 0.90f) else NothingColors.TextMuted
+    val rowInt = remember(label) { MutableInteractionSource() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = rowInt,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 11.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(13.dp))
+        Text(
+            text = label,
+            fontFamily = NothingFonts.Sans,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Normal,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (showExternal) Modifier.weight(1f) else Modifier
+        )
+        if (showActiveDot) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(NothingColors.White)
+            )
+        }
+        if (showExternal) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = null,
+                tint = NothingColors.TextDim,
+                modifier = Modifier.size(14.dp)
             )
         }
     }
