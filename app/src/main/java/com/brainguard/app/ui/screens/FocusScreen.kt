@@ -1,9 +1,14 @@
 package com.brainguard.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
@@ -112,26 +119,20 @@ import kotlin.math.roundToInt
 
 /**
  * Minimal Nothing OS Recorder–inspired Focus (Pomodoro) screen on pure #000000 AMOLED.
- * - No subtext under the "Focus" heading.
- * - Stacked timer tiles with a single play/pause button on the right.
- * - Right-to-left swipe reveals a signal-red bin beneath (4/5 haptic arm + release delete,
- *   full-width immediate delete).
- * - Tapping anywhere on a tile outside the play/pause button opens its configuration editor.
- * - Preserves the solid yellow '+' circular orb in the bottom-right corner.
+ * - Main page stays empty when idle (header + bottom-left timers drawer orb + bottom-right yellow '+' orb).
+ * - When a timer is active/completed, the live dial / completion card renders on the main page.
+ * - Saved timer tiles live in [FocusTimersSidePanel], accessible from the left round button.
  */
 @Composable
 fun FocusScreen(
     pomodoroManager: PomodoroManager,
+    onOpenTimersPanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val presets by pomodoroManager.presets.collectAsState()
     val activeState by pomodoroManager.activeState.collectAsState()
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
-    var openPresetId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeState?.status) {
         pomodoroManager.ensureServiceSynced()
@@ -140,15 +141,6 @@ fun FocusScreen(
             delay(200L)
         }
         nowMillis = System.currentTimeMillis()
-    }
-
-    BackHandler(enabled = showAddDialog || editingPreset != null || openPresetId != null) {
-        if (showAddDialog || editingPreset != null) {
-            showAddDialog = false
-            editingPreset = null
-        } else {
-            openPresetId = null
-        }
     }
 
     Box(
@@ -288,169 +280,321 @@ fun FocusScreen(
                     }
                 }
             }
-
-            item(key = "presets_kicker") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp, bottom = 10.dp, start = 4.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Timers",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = NothingColors.GreyDim
-                    )
-                    NothingBracketBadge(text = "${presets.size}")
-                }
-            }
-
-            if (presets.isEmpty()) {
-                item(key = "empty") {
-                    NothingCard(containerColor = NothingColors.Surface1) {
-                        Text(
-                            text = "No timers saved.",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 15.sp,
-                            color = NothingColors.White
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "TAP + TO CREATE A TIMER.",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 10.sp,
-                            color = NothingColors.TextDim
-                        )
-                    }
-                }
-            } else {
-                itemsIndexed(presets, key = { _, p -> p.id }) { index, preset ->
-                    val isFirst = index == 0
-                    val isLast = index == presets.lastIndex
-                    val topCorner = if (isFirst) 20.dp else 4.dp
-                    val bottomCorner = if (isLast) 20.dp else 4.dp
-                    val isActive = currentActive?.presetId == preset.id &&
-                        currentActive.status != PomodoroStatus.COMPLETED
-                    val isRunning = isActive && currentActive?.status == PomodoroStatus.RUNNING
-
-                    Box(
-                        modifier = Modifier
-                            .animateItem(
-                                placementSpec = tween(
-                                    durationMillis = NothingMotion.EXPAND_MS,
-                                    easing = NothingMotion.DecelEase
-                                )
-                            )
-                            .padding(bottom = if (isLast) 0.dp else 2.dp)
-                    ) {
-                        SwipeableMinimalTimerTile(
-                            preset = preset,
-                            isActive = isActive,
-                            isRunning = isRunning,
-                            isOpen = openPresetId == preset.id,
-                            onOpenChange = { open ->
-                                openPresetId = if (open) preset.id
-                                else if (openPresetId == preset.id) null
-                                else openPresetId
-                            },
-                            topCorner = topCorner,
-                            bottomCorner = bottomCorner,
-                            onEdit = {
-                                if (openPresetId != null) {
-                                    openPresetId = null
-                                } else {
-                                    performCrispHaptic(context, false)
-                                    editingPreset = preset
-                                }
-                            },
-                            onTogglePlayPause = {
-                                openPresetId = null
-                                performCrispHaptic(context, true)
-                                if (isActive && currentActive?.status == PomodoroStatus.PAUSED) {
-                                    pomodoroManager.resume()
-                                } else if (isActive && currentActive?.status == PomodoroStatus.RUNNING) {
-                                    pomodoroManager.pause()
-                                } else {
-                                    pomodoroManager.startPreset(preset)
-                                }
-                            },
-                            onDelete = {
-                                if (openPresetId == preset.id) openPresetId = null
-                                pomodoroManager.deletePreset(preset.id)
-                            }
-                        )
-                    }
-                }
-            }
         }
 
-        // Essential Space–inspired rare solid YELLOW '+' circular orb above floating pill nav
-        val fabInt = remember { MutableInteractionSource() }
+        // Left circular orb mirroring the yellow '+' orb — opens the Timers side panel
+        val panelOrbInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 94.dp)
+                .padding(start = 20.dp, bottom = 94.dp)
                 .size(56.dp)
-                .expressivePressScale(fabInt, 0.92f)
+                .expressivePressScale(panelOrbInt, 0.92f)
                 .clip(CircleShape)
-                .background(NothingColors.Yellow)
+                .background(NothingColors.Surface3)
                 .clickable(
-                    interactionSource = fabInt,
+                    interactionSource = panelOrbInt,
                     indication = null,
                     onClick = {
-                        performCrispHaptic(context, strong = true)
-                        showAddDialog = true
+                        performCrispHaptic(context, strong = false)
+                        onOpenTimersPanel()
                     }
                 )
         ) {
             Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Add Pomodoro timer",
-                tint = NothingColors.Black,
-                modifier = Modifier.size(28.dp)
+                imageVector = Icons.Rounded.FormatListBulleted,
+                contentDescription = "Open timers panel",
+                tint = NothingColors.White,
+                modifier = Modifier.size(24.dp)
             )
         }
     }
+}
 
-    if (showAddDialog) {
-        NothingTimerEditorDialog(
-            editingPreset = null,
-            onDismiss = { showAddDialog = false },
-            onSave = { label, focus, brk, total, startNow ->
-                pomodoroManager.addPreset(
-                    label = label,
-                    focusMinutes = focus,
-                    breakMinutes = brk,
-                    totalMinutes = total,
-                    startImmediately = startNow
-                )
-                showAddDialog = false
-            }
-        )
+/**
+ * Full-height left side panel displaying the borderless stacked timer tiles
+ * and the yellow '+' circular orb in its bottom-right corner.
+ * Rendered above the bottom navigation dock in MainActivity so it slides cleanly
+ * over the entire screen with mechanical zero-overshoot easing.
+ */
+@Composable
+fun FocusTimersSidePanel(
+    visible: Boolean,
+    pomodoroManager: PomodoroManager,
+    onDismiss: () -> Unit,
+    onAddTimer: () -> Unit,
+    onEditTimer: (PomodoroPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val presets by pomodoroManager.presets.collectAsState()
+    val activeState by pomodoroManager.activeState.collectAsState()
+    var openPresetId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(visible) {
+        if (!visible) openPresetId = null
     }
 
-    val targetEdit = editingPreset
-    if (targetEdit != null) {
-        NothingTimerEditorDialog(
-            editingPreset = targetEdit,
-            onDismiss = { editingPreset = null },
-            onSave = { label, focus, brk, total, startNow ->
-                pomodoroManager.updatePreset(
-                    presetId = targetEdit.id,
-                    label = label,
-                    focusMinutes = focus,
-                    breakMinutes = brk,
-                    totalMinutes = total,
-                    startImmediately = startNow
+    BackHandler(enabled = visible) {
+        if (openPresetId != null) {
+            openPresetId = null
+        } else {
+            onDismiss()
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Dimmed scrim behind the side panel
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(NothingMotion.EXPAND_MS, easing = NothingMotion.DecelEase)),
+            exit = fadeOut(tween(NothingMotion.EXPAND_MS, easing = NothingMotion.StandardEase))
+        ) {
+            val scrimInt = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .clickable(
+                        interactionSource = scrimInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = false)
+                            onDismiss()
+                        }
+                    )
+            )
+        }
+
+        // Left sliding panel containing the borderless timer tiles + yellow '+' orb
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInHorizontally(
+                initialOffsetX = { -it },
+                animationSpec = tween(NothingMotion.SLIDE_MS, easing = NothingMotion.DecelEase)
+            ),
+            exit = slideOutHorizontally(
+                targetOffsetX = { -it },
+                animationSpec = tween(NothingMotion.EXPAND_MS, easing = NothingMotion.StandardEase)
+            ),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            val panelInt = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth(0.86f)
+                    .widthIn(max = 360.dp)
+                    .fillMaxHeight()
+                    .background(NothingColors.Black)
+                    .clickable(
+                        interactionSource = panelInt,
+                        indication = null,
+                        onClick = {
+                            if (openPresetId != null) openPresetId = null
+                        }
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                    ) {
+                        // Panel header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Timers",
+                                    fontFamily = NothingFonts.Heading,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp,
+                                    color = NothingColors.White
+                                )
+                                NothingBracketBadge(text = "${presets.size}")
+                            }
+
+                            val closeInt = remember { MutableInteractionSource() }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .expressivePressScale(closeInt, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(NothingColors.Surface3)
+                                    .clickable(
+                                        interactionSource = closeInt,
+                                        indication = null,
+                                        onClick = {
+                                            performCrispHaptic(context, strong = false)
+                                            onDismiss()
+                                        }
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close timers panel",
+                                    tint = NothingColors.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        val currentActive = activeState
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .navigationBarsPadding(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = 172.dp
+                            )
+                        ) {
+                            if (presets.isEmpty()) {
+                                item(key = "empty") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(NothingColors.Surface1)
+                                            .padding(20.dp)
+                                    ) {
+                                        Text(
+                                            text = "No timers saved.",
+                                            fontFamily = NothingFonts.Sans,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = NothingColors.White
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "TAP + TO CREATE A TIMER.",
+                                            fontFamily = NothingFonts.Mono,
+                                            fontSize = 10.sp,
+                                            color = NothingColors.TextDim
+                                        )
+                                    }
+                                }
+                            } else {
+                                itemsIndexed(presets, key = { _, p -> p.id }) { index, preset ->
+                                    val isFirst = index == 0
+                                    val isLast = index == presets.lastIndex
+                                    val topCorner = if (isFirst) 20.dp else 4.dp
+                                    val bottomCorner = if (isLast) 20.dp else 4.dp
+                                    val isActive = currentActive?.presetId == preset.id &&
+                                        currentActive.status != PomodoroStatus.COMPLETED
+                                    val isRunning = isActive && currentActive?.status == PomodoroStatus.RUNNING
+
+                                    Box(
+                                        modifier = Modifier
+                                            .animateItem(
+                                                placementSpec = tween(
+                                                    durationMillis = NothingMotion.EXPAND_MS,
+                                                    easing = NothingMotion.DecelEase
+                                                )
+                                            )
+                                            .padding(bottom = if (isLast) 0.dp else 3.dp)
+                                    ) {
+                                        SwipeableMinimalTimerTile(
+                                            preset = preset,
+                                            isActive = isActive,
+                                            isRunning = isRunning,
+                                            isOpen = openPresetId == preset.id,
+                                            onOpenChange = { open ->
+                                                openPresetId = if (open) preset.id
+                                                else if (openPresetId == preset.id) null
+                                                else openPresetId
+                                            },
+                                            topCorner = topCorner,
+                                            bottomCorner = bottomCorner,
+                                            onEdit = {
+                                                if (openPresetId != null) {
+                                                    openPresetId = null
+                                                } else {
+                                                    performCrispHaptic(context, false)
+                                                    onEditTimer(preset)
+                                                }
+                                            },
+                                            onTogglePlayPause = {
+                                                openPresetId = null
+                                                performCrispHaptic(context, true)
+                                                if (isActive && currentActive?.status == PomodoroStatus.PAUSED) {
+                                                    pomodoroManager.resume()
+                                                    onDismiss()
+                                                } else if (isActive && currentActive?.status == PomodoroStatus.RUNNING) {
+                                                    pomodoroManager.pause()
+                                                } else {
+                                                    pomodoroManager.startPreset(preset)
+                                                    onDismiss()
+                                                }
+                                            },
+                                            onDelete = {
+                                                if (openPresetId == preset.id) openPresetId = null
+                                                pomodoroManager.deletePreset(preset.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Essential Space–inspired solid YELLOW '+' circular orb kept at the same bottom-right position
+                    val fabInt = remember { MutableInteractionSource() }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 20.dp, bottom = 94.dp)
+                            .size(56.dp)
+                            .expressivePressScale(fabInt, 0.92f)
+                            .clip(CircleShape)
+                            .background(NothingColors.Yellow)
+                            .clickable(
+                                interactionSource = fabInt,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context, strong = true)
+                                    onAddTimer()
+                                }
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add Pomodoro timer",
+                            tint = NothingColors.Black,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
+                // Subtle vertical right edge divider separating drawer from dimmed canvas
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(1.dp)
+                        .background(NothingColors.Hairline)
                 )
-                editingPreset = null
             }
-        )
+        }
     }
 }
 
@@ -600,11 +744,6 @@ private fun SwipeableMinimalTimerTile(
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .clip(tileShape)
                 .background(if (isActive) NothingColors.Surface2 else NothingColors.Surface1)
-                .border(
-                    width = 1.dp,
-                    color = if (isActive) NothingColors.White.copy(alpha = 0.28f) else NothingColors.Hairline,
-                    shape = tileShape
-                )
                 .pointerInput(preset.id) {
                     var dragOffsetPx = 0f
                     detectHorizontalDragGestures(
@@ -728,7 +867,7 @@ private fun SwipeableMinimalTimerTile(
                         }
                     }
                 )
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -999,7 +1138,7 @@ private fun DialIconButton(
  * - Save & Save & Start / Start buttons with generous spacing
  */
 @Composable
-private fun NothingTimerEditorDialog(
+fun NothingTimerEditorDialog(
     editingPreset: PomodoroPreset?,
     onDismiss: () -> Unit,
     onSave: (label: String, focusMinutes: Int, breakMinutes: Int, totalMinutes: Int, startNow: Boolean) -> Unit
