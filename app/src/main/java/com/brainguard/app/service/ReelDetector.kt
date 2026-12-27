@@ -39,7 +39,7 @@ object ReelDetector {
     private const val PAGE_SUBTREE_MAX_NODES = 180
     private const val YOUTUBE_PAGE_SUBTREE_MAX_NODES = 340
     private const val SETTLED_COVERAGE_THRESHOLD = 0.85f
-    private const val YOUTUBE_SETTLED_COVERAGE_THRESHOLD = 0.58f
+    private const val YOUTUBE_SETTLED_COVERAGE_THRESHOLD = 0.78f
 
     // Strict full-screen Reels pager IDs on Instagram (only these override non-reel page markers!)
     private val INSTAGRAM_STRICT_PAGER_IDS = listOf(
@@ -265,12 +265,15 @@ object ReelDetector {
         "shorts_surface"
     )
 
-    private val YOUTUBE_SHORT_IDS = YOUTUBE_STRONG_CONTAINER_IDS + YOUTUBE_SIZED_CONTAINER_IDS + listOf(
+    private val YOUTUBE_PROGRESS_BAR_IDS = listOf(
         "reel_progress_bar",
-        "reel_pivot_button",
-        "shorts_pivot_button",
+        "reel_time_bar"
+    )
+
+    // Strictly Shorts-player chrome IDs (excludes bottom-nav/shelf-ambiguous IDs like
+    // reel_pivot_button, shorts_pivot_button, reel_navigation, reel_scrim, reel_channel_bar)
+    private val YOUTUBE_SHORT_IDS = YOUTUBE_STRONG_CONTAINER_IDS + YOUTUBE_SIZED_CONTAINER_IDS + YOUTUBE_PROGRESS_BAR_IDS + listOf(
         "reel_player_underlay",
-        "reel_time_bar",
         "reel_right_action_bar",
         "reel_dyn_like",
         "reel_dyn_share",
@@ -278,11 +281,91 @@ object ReelDetector {
         "reel_dyn_remix",
         "reel_multi_format_link",
         "reel_main_title",
-        "reel_channel_bar",
         "reel_sound_metadata",
-        "reel_player_header",
-        "reel_scrim",
-        "reel_navigation"
+        "reel_player_header"
+    )
+
+    // Non-player subtrees (bottom nav bar, Home/Profile Shorts carousels/shelves, account & channel headers).
+    // Descendants inside these zones must never trigger Shorts container/chrome/right-rail signals or tokens.
+    private val YOUTUBE_NON_PLAYER_ZONE_IDS = listOf(
+        "pivot_bar",
+        "bottom_navigation",
+        "navigation_bar",
+        "reel_shelf",
+        "shorts_shelf",
+        "reel_multiple_items_shelf",
+        "reel_item_container",
+        "shorts_grid",
+        "shelf_header",
+        "chip_cloud",
+        "feed_filter_bar",
+        "account_menu",
+        "account_switcher",
+        "account_header",
+        "account_list",
+        "channel_header",
+        "channel_profile",
+        "profile_header",
+        "library_page",
+        "you_tab_content",
+        "settings_container",
+        "manage_account"
+    )
+
+    private val YOUTUBE_PROFILE_ACCOUNT_IDS = listOf(
+        "account_menu",
+        "account_switcher",
+        "account_header",
+        "account_list",
+        "channel_header",
+        "channel_profile",
+        "profile_header",
+        "library_page",
+        "you_tab_content",
+        "settings_container",
+        "manage_account"
+    )
+
+    private val YOUTUBE_NON_SHORTS_FEED_IDS = listOf(
+        "feed_filter_bar",
+        "chip_cloud",
+        "reel_multiple_items_shelf",
+        "shorts_shelf",
+        "reel_shelf",
+        "shorts_grid",
+        "search_edit_text",
+        "search_box",
+        "browse_tab_layout"
+    )
+
+    private val YOUTUBE_PROFILE_ACCOUNT_PHRASES = setOf(
+        "view channel",
+        "switch account",
+        "google account",
+        "manage your google account",
+        "turn on incognito",
+        "your data in youtube",
+        "help & feedback",
+        "watch history",
+        "your videos",
+        "your movies",
+        "movies & tv",
+        "your clips",
+        "your downloads",
+        "create a channel",
+        "liked videos",
+        "watch later",
+        "get youtube premium",
+        "time watched",
+        "paid memberships",
+        "purchases and memberships",
+        "manage subscriptions",
+        "edit channel",
+        "customize channel"
+    )
+
+    private val YOUTUBE_CHANNEL_TAB_LABELS = setOf(
+        "videos", "shorts", "live", "playlists", "podcasts", "posts", "community", "releases"
     )
 
     private val YOUTUBE_FINGERPRINT_IDS = listOf(
@@ -306,20 +389,23 @@ object ReelDetector {
     )
 
     private val YOUTUBE_STOP_WORDS = setOf(
-        "like", "likes", "dislike", "dislikes", "comment", "comments", "share", "shares",
+        "like", "likes", "liked", "unlike", "dislike", "dislikes", "disliked",
+        "comment", "comments", "share", "shares",
         "remix", "sound", "sounds", "music", "original", "audio", "shorts", "short", "video",
         "videos", "youtube", "subscribe", "subscribed", "channel", "view", "views", "reply",
         "replies", "more", "actions", "action", "menu", "options", "close", "back", "pause",
         "play", "mute", "unmute", "captions", "caption", "transcript", "description", "save",
-        "saved", "playlist", "copy", "link", "report", "interested", "not", "live", "chat",
-        "shopping", "products", "product", "tagged", "download", "offline", "seek", "slider",
+        "saved", "playlist", "playlists", "copy", "link", "report", "interested", "not", "live", "chat",
+        "shopping", "products", "product", "tagged", "download", "downloads", "offline", "seek", "slider",
         "elapsed", "duration", "time", "total", "percent", "million", "thousand", "hundred",
         "hour", "hours", "minute", "minutes", "second", "seconds", "day", "days", "week",
         "weeks", "month", "months", "year", "years", "ago", "new", "tap", "player", "pivot",
         "people", "other", "along", "with", "this", "that", "from", "your", "about", "home",
         "subscriptions", "search", "explore", "library", "you", "create", "follow", "following",
         "sponsored", "suggested", "turn", "use", "button", "open", "full", "screen", "next",
-        "previous", "reel", "reels"
+        "previous", "reel", "reels", "account", "profile", "history", "settings", "notifications",
+        "morphe", "revanced", "sponsorblock", "sponsor", "segment", "skip", "intro", "outro",
+        "interaction", "reminder", "quality", "speed", "playback", "loop", "autodub", "translated"
     )
 
     private val FACEBOOK_REEL_IDS = listOf(
@@ -873,12 +959,16 @@ object ReelDetector {
         var hasStrongContainer = false
         var hasShortsChromeId = false
         var isStandardWatchPage = false
+        var isAccountOrProfileSurface = false
+        var isNonShortsSurface = false
+        var hasChannelSubscriberCue = false
+        var hasChannelVideosCue = false
+        val channelTabHits = HashSet<String>()
         var selectedShortsTab = false
         var selectedNonShortsTab = false
         var foundFullScreenPager = false
         var rightRailActionCount = 0
         val rightRailSeen = HashSet<String>()
-        var pagerIndex: Int? = null
         var bestPagerNode: AccessibilityNodeInfo? = null
         val bestPagerRect = Rect()
         var bestPagerPriority = 0
@@ -888,17 +978,25 @@ object ReelDetector {
         val rect = Rect()
         val minPagerHeight = (screenHeightPx * 0.55f).toInt().coerceAtLeast(380)
         val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.72f).toInt() else 0
-        val rightRailLeftCutoff = if (screenWidthPx > 0) (screenWidthPx * 0.65f).toInt() else 0
+        val rightRailLeftCutoff = if (screenWidthPx > 0) (screenWidthPx * 0.72f).toInt() else 0
+        val rightRailMaxWidth = if (screenWidthPx > 0) (screenWidthPx * 0.30f).toInt() else Int.MAX_VALUE
+        val rightRailMaxHeight = (screenHeightPx * 0.16f).toInt().coerceAtLeast(180)
         val rightRailTopCutoff = (screenHeightPx * 0.25f).toInt()
-        val bottomChromeCutoff = (screenHeightPx * 0.96f).toInt()
+        val rightRailBottomCutoff = (screenHeightPx * 0.95f).toInt()
+        val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
         val screenBottomLimit = screenHeightPx + 120
         val watchUpperBottomLimit = (screenHeightPx * 0.65f).toInt()
+        val channelTabBottomLimit = (screenHeightPx * 0.58f).toInt()
+        val channelHeaderBottomLimit = (screenHeightPx * 0.50f).toInt()
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val zoneQueue = ArrayDeque<Boolean>()
         queue.add(root)
+        zoneQueue.add(false)
         var visited = 0
         while (queue.isNotEmpty() && visited < YOUTUBE_MAX_NODES) {
             val node = queue.removeFirst()
+            val parentInNonPlayerZone = zoneQueue.removeFirst()
             visited++
 
             val isRoot = node === root
@@ -913,40 +1011,10 @@ object ReelDetector {
             val textLower = rawText.lowercase()
             val descLower = rawDesc.lowercase()
 
-            // Exclude standard 16:9 horizontal YouTube watch page (require upper-player bounds so miniplayer/bottom controls never poison Shorts)
-            if (!isStandardWatchPage) {
-                val watchIdHit = viewId.isNotEmpty() && YOUTUBE_WATCH_PAGE_IDS.any { viewId.contains(it) }
-                val watchLabelHit = textLower == "enter fullscreen" || descLower == "enter fullscreen" ||
-                    descLower == "exit fullscreen" || descLower == "minimize player" ||
-                    descLower == "collapse player" || descLower.startsWith("autoplay is ")
-                if (watchIdHit) {
-                    node.getBoundsInScreen(rect)
-                    if (rect.width() > 0 && rect.height() > 0 && rect.bottom <= watchUpperBottomLimit) {
-                        isStandardWatchPage = true
-                    }
-                } else if (watchLabelHit) {
-                    isStandardWatchPage = true
-                }
-            }
+            val inNonPlayerZone = parentInNonPlayerZone ||
+                (viewId.isNotEmpty() && isYouTubeNonPlayerZoneViewId(viewId))
 
-            // Detect YouTube Shorts viewer containers & chrome IDs (no 55% height trap on chrome!)
-            if (viewId.isNotEmpty()) {
-                if (!hasStrongContainer) {
-                    if (YOUTUBE_STRONG_CONTAINER_IDS.any { viewId.contains(it) }) {
-                        hasStrongContainer = true
-                    } else if (YOUTUBE_SIZED_CONTAINER_IDS.any { viewId.contains(it) }) {
-                        node.getBoundsInScreen(rect)
-                        if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
-                            hasStrongContainer = true
-                        }
-                    }
-                }
-                if (!hasShortsChromeId && YOUTUBE_SHORT_IDS.any { viewId.contains(it) }) {
-                    hasShortsChromeId = true
-                }
-            }
-
-            // Detect YouTube bottom navigation tab selection
+            // Detect YouTube bottom navigation tab selection even inside pivot_bar
             if (node.isSelected) {
                 if (descLower == "shorts" || descLower.startsWith("shorts ") || textLower == "shorts" ||
                     viewId.contains("pivot_bar_shorts") || viewId.contains("shorts_tab")
@@ -957,94 +1025,160 @@ object ReelDetector {
                     descLower == "subscriptions" || textLower == "subscriptions" ||
                     descLower == "you" || textLower == "you" ||
                     descLower == "library" || textLower == "library" ||
-                    descLower == "explore" || textLower == "explore"
+                    descLower == "explore" || textLower == "explore" ||
+                    descLower == "account" || textLower == "account" ||
+                    descLower == "profile" || textLower == "profile" ||
+                    descLower == "notifications" || textLower == "notifications" ||
+                    descLower == "downloads" || textLower == "downloads"
                 ) {
                     selectedNonShortsTab = true
                 }
             }
 
-            // Deduplicated right vertical action rail detection (fallback when YouTube Litho hides resource IDs)
-            if (rightRailLeftCutoff > 0 && (descLower.isNotEmpty() || textLower.isNotEmpty())) {
-                val cue = descLower.ifEmpty { textLower }
-                val actionKey = when {
-                    cue.startsWith("dislike") -> "dislike"
-                    cue.startsWith("like") || cue.endsWith(" likes") || cue.endsWith(" like") -> "like"
-                    cue == "comment" || cue == "comments" || cue.contains("comment") -> "comment"
-                    cue.startsWith("share") -> "share"
-                    cue.contains("remix") -> "remix"
-                    cue.contains("use this sound") || cue == "sound" -> "sound"
-                    cue.contains("more actions") || cue.contains("pivot") -> "more"
-                    else -> null
+            val hasBounds = rawText.isNotEmpty() || rawDesc.isNotEmpty() || viewId.isNotEmpty() ||
+                nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")
+            if (hasBounds) {
+                node.getBoundsInScreen(rect)
+            } else {
+                rect.setEmpty()
+            }
+            val onscreen = isOnscreenRect(rect, screenWidthPx, screenHeightPx)
+
+            // Detect Profile / You / Account / Channel / Home-carousel non-Shorts surfaces
+            if (onscreen) {
+                if (!isAccountOrProfileSurface && isYouTubeProfileOrAccountCue(textLower, descLower, viewId)) {
+                    isAccountOrProfileSurface = true
                 }
-                if (actionKey != null && actionKey !in rightRailSeen) {
-                    node.getBoundsInScreen(rect)
-                    if (rect.left >= rightRailLeftCutoff && rect.top >= rightRailTopCutoff && rect.bottom <= screenBottomLimit) {
+                if (!isNonShortsSurface && viewId.isNotEmpty() && isYouTubeNonShortsFeedViewId(viewId)) {
+                    isNonShortsSurface = true
+                }
+                if (rect.top <= channelHeaderBottomLimit && (textLower.isNotEmpty() || descLower.isNotEmpty())) {
+                    val cue = textLower.ifEmpty { descLower }
+                    if (!hasChannelSubscriberCue && YOUTUBE_CHANNEL_SUBSCRIBER_REGEX.containsMatchIn(cue)) {
+                        hasChannelSubscriberCue = true
+                    }
+                    if (!hasChannelVideosCue && YOUTUBE_CHANNEL_VIDEO_REGEX.containsMatchIn(cue)) {
+                        hasChannelVideosCue = true
+                    }
+                }
+                if (rect.top <= channelTabBottomLimit && channelTabHits.size < 2) {
+                    val tabLabel = textLower.ifEmpty { descLower }
+                    if (tabLabel in YOUTUBE_CHANNEL_TAB_LABELS) {
+                        channelTabHits.add(tabLabel)
+                    }
+                }
+            }
+
+            // Exclude standard 16:9 horizontal YouTube watch page (require upper-player bounds so miniplayer/bottom controls never poison Shorts)
+            if (!isStandardWatchPage) {
+                val watchIdHit = viewId.isNotEmpty() && YOUTUBE_WATCH_PAGE_IDS.any { viewId.contains(it) }
+                val watchLabelHit = textLower == "enter fullscreen" || descLower == "enter fullscreen" ||
+                    descLower == "exit fullscreen" || descLower == "minimize player" ||
+                    descLower == "collapse player" || descLower.startsWith("autoplay is ")
+                if (watchIdHit) {
+                    if (rect.width() > 0 && rect.height() > 0 && rect.bottom <= watchUpperBottomLimit) {
+                        isStandardWatchPage = true
+                    }
+                } else if (watchLabelHit && onscreen) {
+                    isStandardWatchPage = true
+                }
+            }
+
+            // Only evaluate player containers, chrome IDs, right-rail actions, pagers, and tokens
+            // when the node is genuinely onscreen and NOT inside nav bars, shelves, carousels, or profile headers.
+            if (!inNonPlayerZone && onscreen) {
+                if (viewId.isNotEmpty()) {
+                    if (!hasStrongContainer) {
+                        val isStrongCandidate = YOUTUBE_STRONG_CONTAINER_IDS.any { viewId.contains(it) } ||
+                            YOUTUBE_SIZED_CONTAINER_IDS.any { viewId.contains(it) }
+                        if (isStrongCandidate &&
+                            visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight)
+                        ) {
+                            hasStrongContainer = true
+                        }
+                    }
+                    if (!hasShortsChromeId && YOUTUBE_SHORT_IDS.any { viewId.contains(it) }) {
+                        val isProgressBar = YOUTUBE_PROGRESS_BAR_IDS.any { viewId.contains(it) }
+                        if (isProgressBar) {
+                            hasShortsChromeId = true
+                        } else if (rect.top < bottomChromeCutoff &&
+                            (!YOUTUBE_STRONG_CONTAINER_IDS.any { viewId.contains(it) } &&
+                                !YOUTUBE_SIZED_CONTAINER_IDS.any { viewId.contains(it) } ||
+                                visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight))
+                        ) {
+                            hasShortsChromeId = true
+                        }
+                    }
+                }
+
+                // Strict right vertical action rail detection (rejects "More actions", "pivot", "Liked videos", and long titles)
+                if (rightRailLeftCutoff > 0 && (descLower.isNotEmpty() || textLower.isNotEmpty())) {
+                    val cue = descLower.ifEmpty { textLower }
+                    val actionKey = isYouTubeRightRailAction(cue)
+                    if (actionKey != null && actionKey !in rightRailSeen &&
+                        rect.left >= rightRailLeftCutoff &&
+                        rect.width() <= rightRailMaxWidth &&
+                        rect.height() in 1..rightRailMaxHeight &&
+                        rect.top >= rightRailTopCutoff &&
+                        rect.bottom <= rightRailBottomCutoff
+                    ) {
                         rightRailSeen.add(actionKey)
                         rightRailActionCount++
                     }
                 }
-            }
 
-            // Skip comments RecyclerView so scrolling comments doesn't become the active Shorts pager,
-            // but never skip an explicit Shorts pager ID.
-            val isExplicitPagerId = viewId.contains("reel_recycler") || viewId.contains("shorts_pager")
-            val isCommentsContainer = !isExplicitPagerId && (
-                viewId.contains("comment") ||
-                    viewId.contains("engagement_panel") ||
-                    descLower == "comments"
-                )
-            if (!isCommentsContainer && (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview"))) {
-                node.getBoundsInScreen(rect)
-                if (rect.height() >= minPagerHeight && rect.width() >= minPagerWidth && rect.width() > 0) {
-                    foundFullScreenPager = true
-                    val priority = when {
-                        isExplicitPagerId -> 3
-                        nodeClass.contains("viewpager") -> 2
-                        else -> 1
-                    }
-                    if (priority > bestPagerPriority) {
-                        bestPagerPriority = priority
-                        bestPagerNode = node
-                        bestPagerRect.set(rect)
-                    }
-                    if (pagerIndex == null) {
-                        node.collectionItemInfo?.let { item ->
-                            if (item.rowIndex >= 0) {
-                                pagerIndex = item.rowIndex
-                            }
+                // Skip comments RecyclerView so scrolling comments doesn't become the active Shorts pager,
+                // but never skip an explicit Shorts pager ID.
+                val isExplicitPagerId = viewId.contains("reel_recycler") || viewId.contains("shorts_pager")
+                val isCommentsContainer = !isExplicitPagerId && (
+                    viewId.contains("comment") ||
+                        viewId.contains("engagement_panel") ||
+                        descLower == "comments"
+                    )
+                if (!isCommentsContainer && (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview"))) {
+                    if (visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight)) {
+                        foundFullScreenPager = true
+                        val priority = when {
+                            isExplicitPagerId -> 3
+                            nodeClass.contains("viewpager") -> 2
+                            else -> 1
+                        }
+                        if (priority > bestPagerPriority) {
+                            bestPagerPriority = priority
+                            bestPagerNode = node
+                            bestPagerRect.set(rect)
                         }
                     }
                 }
-            } else if (pagerIndex == null && !isCommentsContainer) {
-                node.collectionItemInfo?.let { item ->
-                    if (item.rowIndex >= 0) {
-                        node.getBoundsInScreen(rect)
-                        if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
-                            pagerIndex = item.rowIndex
-                        }
-                    }
-                }
-            }
 
-            if (rawText.isNotEmpty() || rawDesc.isNotEmpty()) {
-                val isPriorityNode = viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }
-                val hasAtHandle = rawText.contains("@") || rawDesc.contains("@")
-                node.getBoundsInScreen(rect)
-                if (rect.bottom > 0 && rect.top < screenBottomLimit) {
-                    if (isPriorityNode || hasAtHandle) {
-                        if (rawText.length in 2..160) priorityParts.add(rawText)
-                        if (rawDesc.length in 2..160) priorityParts.add(rawDesc)
-                    } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenBottomLimit) {
-                        if (rawText.length in 3..140) fallbackParts.add(rawText)
-                        if (rawDesc.length in 4..140) fallbackParts.add(rawDesc)
+                if (rawText.isNotEmpty() || rawDesc.isNotEmpty()) {
+                    val isPriorityNode = viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }
+                    val hasAtHandle = rawText.contains("@") || rawDesc.contains("@")
+                    if (rect.bottom > 0 && rect.top < screenBottomLimit) {
+                        if (isPriorityNode || hasAtHandle) {
+                            if (rawText.length in 2..160) priorityParts.add(rawText)
+                            if (rawDesc.length in 2..160) priorityParts.add(rawDesc)
+                        } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenBottomLimit) {
+                            if (rawText.length in 3..140) fallbackParts.add(rawText)
+                            if (rawDesc.length in 4..140) fallbackParts.add(rawDesc)
+                        }
                     }
                 }
             }
 
             val count = node.childCount.coerceAtMost(50)
             for (i in 0 until count) {
-                node.getChild(i)?.let { queue.add(it) }
+                node.getChild(i)?.let {
+                    queue.add(it)
+                    zoneQueue.add(inNonPlayerZone)
+                }
             }
+        }
+
+        if (!isAccountOrProfileSurface &&
+            ((hasChannelSubscriberCue && hasChannelVideosCue) || channelTabHits.size >= 2)
+        ) {
+            isAccountOrProfileSurface = true
         }
 
         val inViewer = shouldCountAsYouTubeShort(
@@ -1055,7 +1189,9 @@ object ReelDetector {
             hasShortsChromeId = hasShortsChromeId,
             rightRailActionCount = rightRailActionCount,
             foundFullScreenPager = foundFullScreenPager,
-            classHintMatch = classHintMatch
+            classHintMatch = classHintMatch,
+            isAccountOrProfileSurface = isAccountOrProfileSurface,
+            isNonShortsSurface = isNonShortsSurface
         )
         if (!inViewer) {
             return ReelSnapshot(inViewer = false)
@@ -1067,7 +1203,7 @@ object ReelDetector {
             DetectionConfidence.MEDIUM
         }
 
-        var resolvedIndex = pagerIndex
+        var resolvedIndex: Int? = null
         var fromPager = false
         var resolvedPriority = priorityParts
         var resolvedFallback = fallbackParts
@@ -1109,27 +1245,28 @@ object ReelDetector {
                 resolvedPriority = pagePriority
                 resolvedFallback = pageFallback
             }
+        } else {
+            bestPagerNode?.collectionItemInfo?.let { item ->
+                if (item.rowIndex >= 0) {
+                    resolvedIndex = item.rowIndex
+                }
+            }
         }
 
-        // Combine priority (@handle + Shorts title/channel IDs) with cleaned fallback so short-titled
-        // Shorts still carry unique fingerprints even when Litho strips IDs.
-        val combinedSource = if (resolvedPriority.isNotEmpty()) {
-            val merged = LinkedHashSet<String>()
-            merged.addAll(resolvedPriority)
-            if (resolvedPriority.size < 3) merged.addAll(resolvedFallback)
-            merged
-        } else {
-            resolvedFallback
-        }
+        // Always keep priority + fallback combined monotonically so Litho/Morphe binding a 3rd
+        // priority node never drops fallback tokens and splits one Short into two counts.
+        val combinedSource = LinkedHashSet<String>()
+        combinedSource.addAll(resolvedPriority)
+        combinedSource.addAll(resolvedFallback)
         val tokens = extractYouTubeStableTokens(combinedSource)
 
-        val hashInput = buildString {
-            if (tokens.isNotEmpty()) {
-                append(tokens.sorted().joinToString("|"))
-            }
-            if (resolvedIndex != null) {
-                append("#yt=").append(resolvedIndex)
-            }
+        // Hash purely on tokens when available so index flicker (null <-> 0) still hits exact hash dedup.
+        val hashInput = if (tokens.isNotEmpty()) {
+            tokens.sorted().joinToString("|")
+        } else if (resolvedIndex != null) {
+            "#yt=$resolvedIndex"
+        } else {
+            ""
         }
         val hash = if (hashInput.isNotBlank()) sha256Short(hashInput) else null
 
@@ -1153,20 +1290,107 @@ object ReelDetector {
         hasShortsChromeId: Boolean,
         rightRailActionCount: Int,
         foundFullScreenPager: Boolean,
-        classHintMatch: Boolean
+        classHintMatch: Boolean,
+        isAccountOrProfileSurface: Boolean = false,
+        isNonShortsSurface: Boolean = false
     ): Boolean = when {
-        // Explicit Shorts container or selected Shorts tab always wins over lingering watch/miniplayer cues
-        hasStrongShortsContainer -> true
-        selectedShortsTab && !selectedNonShortsTab -> true
+        // Profile / "You" / Account menu / Channel page NEVER counts as a Short
+        isAccountOrProfileSurface -> false
+        // Home feed / Shorts shelf / carousel / search page with non-Shorts chrome NEVER counts
+        isNonShortsSurface && (selectedNonShortsTab || (!hasStrongShortsContainer && rightRailActionCount < 3)) -> false
+        // Explicit full-screen Shorts container (when not on a lingering non-Shorts tab without Shorts chrome)
+        hasStrongShortsContainer && (!selectedNonShortsTab || hasShortsChromeId || rightRailActionCount >= 2) -> true
+        selectedShortsTab && !selectedNonShortsTab && !isNonShortsSurface -> true
         // Standard 16:9 watch page (when neither strong Shorts container nor Shorts tab is active)
         isStandardWatchPage -> false
-        // Shorts chrome IDs or dense 4-button vertical Shorts rail work even when opened from Home/Search
-        hasShortsChromeId -> true
-        rightRailActionCount >= 4 && foundFullScreenPager -> true
-        selectedNonShortsTab -> false
+        // Strictly filtered, onscreen Shorts player chrome IDs (outside nav/shelves)
+        hasShortsChromeId && !isNonShortsSurface -> true
+        // Strict right-edge Shorts action stack + full-screen pager
+        rightRailActionCount >= 4 && foundFullScreenPager && !isNonShortsSurface -> true
+        selectedNonShortsTab || isNonShortsSurface -> false
         rightRailActionCount >= 3 && foundFullScreenPager -> true
-        classHintMatch && (foundFullScreenPager || rightRailActionCount >= 2) -> true
+        classHintMatch && (hasShortsChromeId || rightRailActionCount >= 2) -> true
         else -> false
+    }
+
+    private val YOUTUBE_COUNT_LIKE_REGEX = Regex("""^\d[\d.,]*\s*[kmb]?\s+likes?$""")
+    private val YOUTUBE_COUNT_DISLIKE_REGEX = Regex("""^\d[\d.,]*\s*[kmb]?\s+dislikes?$""")
+    private val YOUTUBE_COUNT_COMMENT_REGEX = Regex("""^\d[\d.,]*\s*[kmb]?\s+comments?$""")
+    private val YOUTUBE_CHANNEL_SUBSCRIBER_REGEX = Regex("""\b\d[\d.,]*\s*[kmb]?\s+subscribers?\b""")
+    private val YOUTUBE_CHANNEL_VIDEO_REGEX = Regex("""\b\d[\d.,]*\s*[kmb]?\s+videos?\b""")
+    private val YOUTUBE_VIEW_COMMENTS_REGEX = Regex("""^view\s+[\d.,]+\s*[kmb]?\s+comments?$""")
+
+    internal fun isYouTubeRightRailAction(cueLower: String): String? {
+        if (cueLower.length !in 4..96) return null
+        if (cueLower == "liked videos" || cueLower.startsWith("more actions") || cueLower.contains("pivot")) {
+            return null
+        }
+        return when {
+            cueLower == "dislike" || cueLower == "disliked" ||
+                cueLower.startsWith("dislike this") || cueLower.startsWith("remove dislike") ||
+                YOUTUBE_COUNT_DISLIKE_REGEX.matches(cueLower) -> "dislike"
+            cueLower == "like" || cueLower == "liked" || cueLower == "unlike" ||
+                cueLower.startsWith("like this") || cueLower.startsWith("unlike this") ||
+                cueLower == "like short" || cueLower == "like video" ||
+                YOUTUBE_COUNT_LIKE_REGEX.matches(cueLower) -> "like"
+            cueLower == "comment" || cueLower == "comments" ||
+                cueLower.startsWith("view comments") || cueLower.startsWith("open comments") ||
+                YOUTUBE_VIEW_COMMENTS_REGEX.matches(cueLower) ||
+                YOUTUBE_COUNT_COMMENT_REGEX.matches(cueLower) -> "comment"
+            cueLower == "share" || cueLower.startsWith("share this") ||
+                cueLower == "share short" || cueLower == "share video" -> "share"
+            cueLower == "remix" || cueLower.startsWith("remix this") ||
+                cueLower == "remix short" || cueLower == "remix video" -> "remix"
+            cueLower == "sound" || cueLower == "original sound" ||
+                cueLower.startsWith("use this sound") || cueLower.startsWith("sound by ") -> "sound"
+            else -> null
+        }
+    }
+
+    internal fun isYouTubeNonPlayerZoneViewId(viewIdLower: String): Boolean =
+        YOUTUBE_NON_PLAYER_ZONE_IDS.any { viewIdLower.contains(it) }
+
+    internal fun isYouTubeNonShortsFeedViewId(viewIdLower: String): Boolean =
+        YOUTUBE_NON_SHORTS_FEED_IDS.any { viewIdLower.contains(it) }
+
+    internal fun isYouTubeProfileOrAccountCue(
+        textLower: String,
+        descLower: String,
+        viewIdLower: String
+    ): Boolean {
+        if (viewIdLower.isNotEmpty() && YOUTUBE_PROFILE_ACCOUNT_IDS.any { viewIdLower.contains(it) }) {
+            return true
+        }
+        return textLower in YOUTUBE_PROFILE_ACCOUNT_PHRASES ||
+            descLower in YOUTUBE_PROFILE_ACCOUNT_PHRASES ||
+            textLower.startsWith("manage your google account") ||
+            descLower.startsWith("manage your google account") ||
+            textLower.startsWith("switch account") ||
+            descLower.startsWith("switch account")
+    }
+
+    private fun isOnscreenRect(rect: Rect, screenWidthPx: Int, screenHeightPx: Int): Boolean {
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        val maxW = if (screenWidthPx > 0) screenWidthPx else Int.MAX_VALUE
+        val maxH = if (screenHeightPx > 0) screenHeightPx + 120 else Int.MAX_VALUE
+        return rect.right > 0 && rect.left < maxW && rect.bottom > 0 && rect.top < maxH
+    }
+
+    private fun visibleIntersectionMeets(
+        rect: Rect,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        minWidth: Int,
+        minHeight: Int
+    ): Boolean {
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        val visLeft = rect.left.coerceAtLeast(0)
+        val visTop = rect.top.coerceAtLeast(0)
+        val visRight = if (screenWidthPx > 0) rect.right.coerceAtMost(screenWidthPx) else rect.right
+        val visBottom = if (screenHeightPx > 0) rect.bottom.coerceAtMost(screenHeightPx + 120) else rect.bottom
+        val visW = visRight - visLeft
+        val visH = visBottom - visTop
+        return visH >= minHeight && (minWidth == 0 || visW >= minWidth)
     }
 
     private fun collectYouTubePageTokens(
@@ -1186,6 +1410,8 @@ object ReelDetector {
             if (node !== pageRoot && !node.isVisibleToUser) continue
 
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            if (viewId.isNotEmpty() && isYouTubeNonPlayerZoneViewId(viewId)) continue
+
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             if (text.isNotEmpty() || desc.isNotEmpty()) {
@@ -1210,9 +1436,9 @@ object ReelDetector {
     }
 
     /**
-     * YouTube Shorts-specific token cleaner that removes noisy Litho accessibility boilerplate
-     * (like "Like this video along with 123,456 other people") while keeping creator @handles,
-     * channel names, and Short titles intact so consecutive Shorts never falsely dedup.
+     * YouTube Shorts-specific token cleaner that removes noisy Litho/Morphe accessibility boilerplate
+     * (like "Like this video along with 123,456 other people", RYD counts, SponsorBlock labels)
+     * while keeping creator @handles, channel names, and Short titles intact so consecutive Shorts never falsely dedup.
      */
     internal fun extractYouTubeStableTokens(parts: Collection<String>): Set<String> {
         val result = LinkedHashSet<String>()
@@ -1227,20 +1453,30 @@ object ReelDetector {
                 continue
             }
             if (cleaned.startsWith("like this video") ||
+                cleaned.startsWith("unlike this video") ||
                 cleaned.startsWith("dislike this video") ||
+                cleaned.startsWith("remove dislike") ||
                 cleaned.startsWith("share this video") ||
                 cleaned.startsWith("remix this") ||
                 cleaned.startsWith("use this sound") ||
                 cleaned.startsWith("view comments") ||
+                cleaned.startsWith("open comments") ||
                 cleaned.startsWith("turn on captions") ||
+                cleaned.startsWith("turn off captions") ||
                 cleaned.startsWith("save to playlist") ||
                 cleaned.startsWith("tap to ") ||
                 cleaned.startsWith("seek slider") ||
                 cleaned.startsWith("not interested") ||
+                cleaned.startsWith("skip sponsor") ||
+                cleaned.startsWith("skip intro") ||
+                cleaned.startsWith("skip outro") ||
+                cleaned.startsWith("playback speed") ||
+                cleaned.startsWith("copy link") ||
                 cleaned == "original sound" ||
                 cleaned == "more actions" ||
                 cleaned == "shorts player" ||
-                metricLineRegex.matches(cleaned)
+                metricLineRegex.matches(cleaned) ||
+                YOUTUBE_VIEW_COMMENTS_REGEX.matches(cleaned)
             ) {
                 continue
             }

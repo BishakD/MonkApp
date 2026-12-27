@@ -681,4 +681,131 @@ class ReelDetectorTest {
             )
         )
     }
+
+    @Test
+    fun youtubeProfileChannelHomeCarouselNeverCountAsShorts() {
+        // Profile / "You" / Account menu / Channel page -> rejected even if stale Shorts nodes exist
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("view channel", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("switch account", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("", "manage your google account", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("watch history", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("liked videos", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("", "", "app.morphe.android.youtube:id/account_menu"))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("", "", "app.morphe.android.youtube:id/channel_header"))
+        assertFalse(ReelDetector.isYouTubeProfileOrAccountCue("funny cat video", "", "app.morphe.android.youtube:id/reel_main_title"))
+
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = true,
+                selectedShortsTab = true,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = true,
+                rightRailActionCount = 4,
+                foundFullScreenPager = true,
+                classHintMatch = true,
+                isAccountOrProfileSurface = true,
+                isNonShortsSurface = false
+            )
+        )
+
+        // Home feed / Shorts carousel / shelf -> rejected even with stale container or non-Shorts tab
+        assertTrue(ReelDetector.isYouTubeNonPlayerZoneViewId("app.morphe.android.youtube:id/pivot_bar"))
+        assertTrue(ReelDetector.isYouTubeNonPlayerZoneViewId("app.morphe.android.youtube:id/reel_multiple_items_shelf"))
+        assertTrue(ReelDetector.isYouTubeNonPlayerZoneViewId("app.morphe.android.youtube:id/shorts_shelf"))
+        assertTrue(ReelDetector.isYouTubeNonPlayerZoneViewId("app.morphe.android.youtube:id/feed_filter_bar"))
+        assertTrue(ReelDetector.isYouTubeNonShortsFeedViewId("app.morphe.android.youtube:id/chip_cloud"))
+        assertTrue(ReelDetector.isYouTubeNonShortsFeedViewId("app.morphe.android.youtube:id/reel_shelf"))
+        assertFalse(ReelDetector.isYouTubeNonPlayerZoneViewId("app.morphe.android.youtube:id/reel_player_page_container"))
+
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = true,
+                selectedShortsTab = false,
+                selectedNonShortsTab = true,
+                hasShortsChromeId = true,
+                rightRailActionCount = 0,
+                foundFullScreenPager = true,
+                classHintMatch = true,
+                isAccountOrProfileSurface = false,
+                isNonShortsSurface = true
+            )
+        )
+
+        // Stale empty strong container behind Home/You tab (no chrome ID, no right-rail) -> rejected!
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = true,
+                selectedShortsTab = false,
+                selectedNonShortsTab = true,
+                hasShortsChromeId = false,
+                rightRailActionCount = 0,
+                foundFullScreenPager = true,
+                classHintMatch = true,
+                isAccountOrProfileSurface = false,
+                isNonShortsSurface = false
+            )
+        )
+
+        // Sticky classHintMatch alone on Home/Profile RecyclerView must NOT count
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = false,
+                selectedShortsTab = false,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = false,
+                rightRailActionCount = 0,
+                foundFullScreenPager = true,
+                classHintMatch = true
+            )
+        )
+    }
+
+    @Test
+    fun youtubeRightRailAndMorpheTokensRejectHomeCardNoise() {
+        // Real Shorts right-rail buttons match
+        assertEquals("like", ReelDetector.isYouTubeRightRailAction("like this video along with 123,456 other people"))
+        assertEquals("like", ReelDetector.isYouTubeRightRailAction("42k likes"))
+        assertEquals("dislike", ReelDetector.isYouTubeRightRailAction("dislike this video"))
+        assertEquals("dislike", ReelDetector.isYouTubeRightRailAction("1.2k dislikes"))
+        assertEquals("comment", ReelDetector.isYouTubeRightRailAction("view 845 comments"))
+        assertEquals("share", ReelDetector.isYouTubeRightRailAction("share this video"))
+        assertEquals("remix", ReelDetector.isYouTubeRightRailAction("remix this short"))
+        assertEquals("sound", ReelDetector.isYouTubeRightRailAction("original sound"))
+
+        // Home/Profile/Carousel noise must NEVER match
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("more actions"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("more actions for this video"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("pivot to shorts"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("liked videos"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("likely the best phone of 2026"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("read my comment on this movie"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("share your thoughts below"))
+        assertEquals(null, ReelDetector.isYouTubeRightRailAction("midnight remix official audio"))
+
+        // Morphe / SponsorBlock / RYD volatile text is stripped from Short tokens
+        val tokens = ReelDetector.extractYouTubeStableTokens(
+            listOf(
+                "Skip sponsor segment",
+                "Playback speed 1.5x",
+                "View 1,234 comments",
+                "12K dislikes",
+                "Copy link",
+                "Morphe settings",
+                "@creator_cat",
+                "Sleeping tabby nap"
+            )
+        )
+        assertFalse("sponsor" in tokens)
+        assertFalse("morphe" in tokens)
+        assertFalse("dislikes" in tokens)
+        assertFalse("comments" in tokens)
+        assertTrue("@creator_cat" in tokens)
+        assertTrue("sleeping" in tokens)
+        assertTrue("tabby" in tokens)
+        assertTrue("nap" in tokens)
+    }
 }

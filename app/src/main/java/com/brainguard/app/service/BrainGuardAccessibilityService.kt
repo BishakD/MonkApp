@@ -54,14 +54,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         historySize = 60
     )
 
-    // Dedicated YouTube Shorts tracker (tuned for Litho chrome + pager index advances)
+    // Dedicated YouTube Shorts tracker (tuned against Litho/Morphe updates & transient redraws)
     private val youtubeTracker = ReelViewTracker(
-        dwellMillis = 100L,
-        flushExposedMillis = 45L,
-        historySize = 60,
-        sameReelOverlapThreshold = 0.72,
-        distinctIndexOverlapThreshold = 0.95,
-        distinctTrustedIndexOverlapThreshold = 0.96,
+        dwellMillis = 260L,
+        flushExposedMillis = 120L,
+        historySize = 80,
+        sameReelOverlapThreshold = 0.55,
+        distinctIndexOverlapThreshold = 0.86,
+        distinctTrustedIndexOverlapThreshold = 0.87,
         allowShortTitleDistinctIndex = true
     )
 
@@ -412,11 +412,30 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             if (dx > 0 && dy == 0) {
                 return
             }
-            isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
+            val evtScrollClass = event.className?.toString()?.lowercase().orEmpty()
+            val isYtNonPagerScroll = platform == TrackedPlatform.YOUTUBE && (
+                evtScrollClass.contains("seekbar") ||
+                    evtScrollClass.contains("horizontal") ||
+                    evtScrollClass.contains("comment") ||
+                    evtScrollClass.contains("tab") ||
+                    evtScrollClass.contains("textview") ||
+                    evtScrollClass.contains("edittext") ||
+                    evtScrollClass.contains("webview") ||
+                    evtScrollClass.contains("listview")
+                )
+            val isYtExplicitPagerClass = evtScrollClass.contains("reelrecycler") || evtScrollClass.contains("viewpager")
+            if (platform == TrackedPlatform.YOUTUBE && dy == 0 && !isYtExplicitPagerClass && (isYtNonPagerScroll || dx == 0)) {
+                isVerticalScroll = false
+            } else {
+                isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
+            }
             // Capture scroll index while confirmed inside a full-screen viewer.
-            // YouTube's pager frequently reports scrollDeltaY == 0 alongside valid fromIndex/toIndex.
+            // On YouTube/Morphe, only accept real vertical scrolls or explicit pager classes so
+            // layout passes / comments / carousels with scrollDeltaY == 0 never corrupt pendingScrollIndex.
             val verticalDeltaOk = if (platform == TrackedPlatform.YOUTUBE) {
-                event.scrollDeltaY != 0 || event.scrollDeltaX == 0
+                !isYtNonPagerScroll &&
+                    (event.itemCount <= 0 || event.toIndex < event.itemCount) &&
+                    (event.scrollDeltaY != 0 || (event.scrollDeltaX == 0 && isYtExplicitPagerClass))
             } else {
                 event.scrollDeltaY != 0
             }
@@ -433,6 +452,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val isScreenClass = evtClass != null && isScreenLevelClass(evtClass)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isScreenClass) {
             lastScreenClassName = evtClass
+            if (platform == TrackedPlatform.YOUTUBE) {
+                pendingScrollIndex = null
+            }
             if (platform == TrackedPlatform.INSTAGRAM && ReelDetector.isInstagramStoryClass(evtClass.lowercase())) {
                 cancelPendingInspect()
                 cancelDwellTimer()
@@ -779,7 +801,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private fun scheduleDwellCommit() {
         dwellRunnable?.let { mainHandler.removeCallbacks(it) }
         val activePlatform = activeTrackedPlatform ?: return
-        val delayMs = if (activePlatform == TrackedPlatform.YOUTUBE) 115L else 140L
+        val delayMs = if (activePlatform == TrackedPlatform.YOUTUBE) 280L else 140L
         val r = Runnable {
             dwellRunnable = null
             if (systemShadeOpen) return@Runnable

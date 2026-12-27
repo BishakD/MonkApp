@@ -266,4 +266,54 @@ class ReelViewTrackerTest {
         if (tracker.onDwellTick(2720L) != null) total++
         assertEquals(3, total)
     }
+
+    @Test
+    fun youtubeMorpheSingleShortUpdatesAndBackNavigationNeverDoubleCount() {
+        val ytTracker = ReelViewTracker(
+            dwellMillis = 260L,
+            flushExposedMillis = 120L,
+            historySize = 80,
+            sameReelOverlapThreshold = 0.55,
+            distinctIndexOverlapThreshold = 0.86,
+            distinctTrustedIndexOverlapThreshold = 0.87,
+            allowShortTitleDistinctIndex = true
+        )
+        // Exact production tuning: short #1 loads partial tokens, gets Litho/Morphe additions
+        // and a bogus index jump, then user taps Profile (viewer closed) and presses Back -> MUST stay 1!
+        val s1Initial = snap("@catstudio", "tabby", "sleeping", "sunny", "window", "cozy", "afternoon", "purr", "nap", index = 0)
+        val s1AfterMorpheUpdate = snap("@catstudio", "tabby", "sleeping", "sunny", "window", "cozy", "afternoon", "purr", "extra", index = 1)
+        val s1TransientFlicker = snap("loading", "preview", index = null)
+        val s2 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "distinct_second", index = 2)
+        val s3 = snap("shared1", "shared2", "shared3", "shared4", "shared5", "distinct_third", index = 3)
+
+        var total = 0
+        // Short #1 settles -> +1
+        total += ytTracker.onSnapshot("youtube", s1Initial, 0, 0L)
+        assertNull(ytTracker.onDwellTick(150L)) // too early (< 260ms)
+        if (ytTracker.onDwellTick(280L) != null) total++
+        assertEquals(1, total)
+
+        // Litho/Morphe updates 1 token + spurious index jump (8/9 = 0.889 >= 0.88) -> MUST NOT double-count!
+        total += ytTracker.onSnapshot("youtube", s1AfterMorpheUpdate, 1, 600L)
+        if (ytTracker.onDwellTick(950L) != null) total++
+        assertEquals(1, total)
+
+        // Brief 70ms transition flicker (< 120ms flush) before closing to Profile -> MUST NOT count!
+        total += ytTracker.onSnapshot("youtube", s1TransientFlicker, null, 1200L)
+        ytTracker.onViewerClosed()
+        assertNull(ytTracker.onDwellTick(1600L))
+        assertEquals(1, total)
+
+        // User taps Back from Profile onto the exact same Short #1 -> STILL 1!
+        total += ytTracker.onSnapshot("youtube", s1Initial, 0, 1800L)
+        if (ytTracker.onDwellTick(2200L) != null) total++
+        assertEquals(1, total)
+
+        // Swiping to genuinely distinct Shorts with heavy shared chrome (5/6 = 0.833 < 0.88) still counts!
+        total += ytTracker.onSnapshot("youtube", s2, 2, 2500L)
+        if (ytTracker.onDwellTick(2800L) != null) total++
+        total += ytTracker.onSnapshot("youtube", s3, 3, 3100L)
+        if (ytTracker.onDwellTick(3400L) != null) total++
+        assertEquals(3, total)
+    }
 }
