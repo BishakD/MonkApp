@@ -259,6 +259,7 @@ fun FocusScreen(
     val ambientState by ambientSoundManager.state.collectAsState()
 
     var showMixPopover by remember { mutableStateOf(false) }
+    var showActiveSoundsPopover by remember { mutableStateOf(false) }
     var showMenuPopover by remember { mutableStateOf(false) }
     var showPresetsDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
@@ -290,6 +291,7 @@ fun FocusScreen(
     val gesturesBlocked by rememberUpdatedState(
         searchExpanded ||
             showMixPopover ||
+            showActiveSoundsPopover ||
             showMenuPopover ||
             showPresetsDialog ||
             showSleepTimerDialog ||
@@ -297,7 +299,7 @@ fun FocusScreen(
             panelController.isTargetOpen
     )
 
-    BackHandler(enabled = searchExpanded || showMixPopover || showMenuPopover || showPresetsDialog || showSleepTimerDialog || showTodoDialog) {
+    BackHandler(enabled = searchExpanded || showMixPopover || showActiveSoundsPopover || showMenuPopover || showPresetsDialog || showSleepTimerDialog || showTodoDialog) {
         when {
             showPresetsDialog || showSleepTimerDialog || showTodoDialog -> {
                 showPresetsDialog = false
@@ -310,6 +312,7 @@ fun FocusScreen(
             }
             else -> {
                 showMixPopover = false
+                showActiveSoundsPopover = false
                 showMenuPopover = false
             }
         }
@@ -423,7 +426,7 @@ fun FocusScreen(
         val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
 
         val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
-        val menuMaxHeightDp = (maxHeightDp - 286.dp).coerceAtLeast(220.dp)
+        val menuMaxHeightDp = (maxHeightDp - 326.dp).coerceAtLeast(220.dp)
 
         // Scrollable full Focus page: Hero -> Play anchor -> Favorites -> 8 Moodist categories (84 sounds)
         LazyColumn(
@@ -667,7 +670,7 @@ fun FocusScreen(
         }
 
         // Tap-outside scrim while search bar or popovers are open
-        if (searchExpanded || showMixPopover || showMenuPopover) {
+        if (searchExpanded || showMixPopover || showActiveSoundsPopover || showMenuPopover) {
             val dismissInt = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
@@ -680,6 +683,7 @@ fun FocusScreen(
                             searchExpanded = false
                             searchQuery = ""
                             showMixPopover = false
+                            showActiveSoundsPopover = false
                             showMenuPopover = false
                         }
                     )
@@ -696,6 +700,7 @@ fun FocusScreen(
             ambientState = ambientState,
             onExpand = {
                 showMixPopover = false
+                showActiveSoundsPopover = false
                 showMenuPopover = false
                 searchExpanded = true
             },
@@ -716,7 +721,7 @@ fun FocusScreen(
                 .padding(top = 9.dp, end = 16.dp)
         )
 
-        // "Play a mix" popover anchored above the bottom-right icon stack
+        // "Play a mix" popover anchored above the bottom-right 3-icon stack
         AnimatedVisibility(
             visible = showMixPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -724,7 +729,7 @@ fun FocusScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 190.dp)
+                .padding(end = 20.dp, bottom = 248.dp)
         ) {
             PlayAMixPopover(
                 mixes = ambientSoundManager.allMixes(ambientState),
@@ -741,7 +746,32 @@ fun FocusScreen(
             )
         }
 
-        // Trimmed 4-item Focus options menu popover anchored above the bottom-right icon stack
+        // Active sounds popover showing how many noises are active with individual remove + Close all
+        AnimatedVisibility(
+            visible = showActiveSoundsPopover,
+            enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
+            exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 248.dp)
+        ) {
+            ActiveSoundsPopover(
+                maxHeight = menuMaxHeightDp,
+                ambientState = ambientState,
+                onRemoveSound = { soundId ->
+                    performCrispHaptic(context, strong = false)
+                    ambientSoundManager.unselectSound(soundId)
+                },
+                onCloseAll = {
+                    performCrispHaptic(context, strong = true)
+                    ambientSoundManager.stopAllAndClear()
+                    showActiveSoundsPopover = false
+                }
+            )
+        }
+
+        // Trimmed 4-item Focus options menu popover anchored above the bottom-right 3-icon stack
         AnimatedVisibility(
             visible = showMenuPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -749,7 +779,7 @@ fun FocusScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 190.dp)
+                .padding(end = 20.dp, bottom = 248.dp)
         ) {
             val sleepBadge = ambientState.sleepTimerEndMillis?.let { end ->
                 val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
@@ -802,6 +832,7 @@ fun FocusScreen(
                     onClick = {
                         performCrispHaptic(context, strong = false)
                         showMixPopover = false
+                        showActiveSoundsPopover = false
                         showMenuPopover = false
                         searchExpanded = false
                         onOpenTimersPanel()
@@ -816,7 +847,8 @@ fun FocusScreen(
             )
         }
 
-        // Bottom-right vertical icon stack: circular "Play a mix" icon directly above Menu/Close icon
+        // Bottom-right vertical icon stack: "Play a mix" -> Active Sounds (count + Close all) -> Menu
+        val activeSoundCount = ambientState.selectedVolumes.size
         Column(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -838,6 +870,7 @@ fun FocusScreen(
                         indication = null,
                         onClick = {
                             performCrispHaptic(context, strong = false)
+                            showActiveSoundsPopover = false
                             showMenuPopover = false
                             searchExpanded = false
                             showMixPopover = !showMixPopover
@@ -850,6 +883,79 @@ fun FocusScreen(
                     tint = NothingColors.Black,
                     modifier = Modifier.size(22.dp)
                 )
+            }
+
+            // Middle icon: Active noises count & quick "Close all" popover
+            val activeInt = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .expressivePressScale(activeInt, 0.92f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(NothingColors.Surface1)
+                        .border(
+                            1.dp,
+                            if (activeSoundCount > 0 || showActiveSoundsPopover) {
+                                NothingColors.White.copy(alpha = 0.36f)
+                            } else {
+                                NothingColors.HairlineStrong
+                            },
+                            CircleShape
+                        )
+                        .clickable(
+                            interactionSource = activeInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                showMixPopover = false
+                                showMenuPopover = false
+                                searchExpanded = false
+                                showActiveSoundsPopover = !showActiveSoundsPopover
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (showActiveSoundsPopover) Icons.Rounded.Close else Icons.Rounded.GraphicEq,
+                        contentDescription = if (showActiveSoundsPopover) {
+                            "Close active sounds panel"
+                        } else {
+                            "Active sounds ($activeSoundCount)"
+                        },
+                        tint = if (activeSoundCount > 0 || showActiveSoundsPopover) {
+                            NothingColors.White
+                        } else {
+                            NothingColors.White.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                if (activeSoundCount > 0 && !showActiveSoundsPopover) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(NothingColors.White)
+                            .border(1.dp, NothingColors.Black, CircleShape)
+                    ) {
+                        Text(
+                            text = if (activeSoundCount > 9) "9+" else "$activeSoundCount",
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NothingColors.Black,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             val menuInt = remember { MutableInteractionSource() }
@@ -867,6 +973,7 @@ fun FocusScreen(
                         onClick = {
                             performCrispHaptic(context, strong = false)
                             showMixPopover = false
+                            showActiveSoundsPopover = false
                             searchExpanded = false
                             showMenuPopover = !showMenuPopover
                         }
@@ -1331,6 +1438,141 @@ private fun PlayAMixPopover(
                     modifier = Modifier.size(19.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSoundsPopover(
+    maxHeight: Dp,
+    ambientState: AmbientSoundState,
+    onRemoveSound: (String) -> Unit,
+    onCloseAll: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val activeEntries = remember(ambientState.selectedVolumes) {
+        ambientState.selectedVolumes.entries.mapNotNull { (id, vol) ->
+            AmbientCatalog.byId[id]?.let { item -> item to vol }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(268.dp)
+            .heightIn(max = maxHeight)
+            .clip(shape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .padding(vertical = 10.dp, horizontal = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "Active sounds",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NothingColors.White
+            )
+            NothingBracketBadge(
+                text = "${activeEntries.size}",
+                color = if (activeEntries.isNotEmpty()) NothingColors.White else NothingColors.TextDim
+            )
+        }
+
+        if (activeEntries.isEmpty()) {
+            Text(
+                text = "No noises playing.",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 13.sp,
+                color = NothingColors.GreyDim,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+            )
+        } else {
+            Spacer(Modifier.height(4.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                activeEntries.forEach { (item, volume) ->
+                    val pct = (volume * 100f).roundToInt().coerceIn(0, 100)
+                    val removeInt = remember(item.id) { MutableInteractionSource() }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = NothingColors.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = item.label,
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 14.sp,
+                            color = NothingColors.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "$pct%",
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 10.5.sp,
+                            color = NothingColors.GreyDim
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(NothingColors.Surface2)
+                                .clickable(
+                                    interactionSource = removeInt,
+                                    indication = null,
+                                    onClick = { onRemoveSound(item.id) }
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Stop ${item.label}",
+                                tint = NothingColors.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = NothingColors.Hairline,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            NothingPillButton(
+                text = "Close all",
+                style = NothingButtonStyle.DESTRUCTIVE_RED,
+                height = 40.dp,
+                strongHaptic = true,
+                onClick = onCloseAll,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+            )
         }
     }
 }
