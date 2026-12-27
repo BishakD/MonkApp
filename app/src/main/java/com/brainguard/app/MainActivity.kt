@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -298,7 +299,9 @@ private fun BrainGuardRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val todayStat = allDays.firstOrNull { it.epochDay == today.toEpochDay() }
+    val todayStat = remember(allDays, today) {
+        allDays.firstOrNull { it.epochDay == today.toEpochDay() }
+    }
     val todayReels = todayStat?.totalReels ?: 0
     val strictModeActive = settings.isStrictLockActive()
 
@@ -359,6 +362,7 @@ private fun BrainGuardRoot(
 
         val spatialInt = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
         val effectsFloat = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val tabStateHolder = rememberSaveableStateHolder()
 
         AnimatedContent(
             targetState = subScreen,
@@ -508,106 +512,108 @@ private fun BrainGuardRoot(
                             label = "tabTransition",
                             modifier = Modifier.fillMaxSize()
                         ) { tab ->
-                            when (tab) {
-                                MainTab.TODAY -> TodayScreen(
-                                    todayReels = todayReels,
-                                    dailyLimit = settings.dailyLimit,
-                                    currentStreak = streakSnapshot.currentStreak,
-                                    strictLockUntilMillis = settings.strictLockUntilMillis,
-                                    reelsLockUntilMillis = settings.reelsLockUntilMillis,
-                                    pillHidden = settings.isPillHidden(),
-                                    pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
-                                    missingPermissionText = missingBanner,
-                                    focusTimerActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
-                                    focusStatusLabel = when (pomodoroActive?.status) {
-                                        PomodoroStatus.RUNNING -> "RUNNING"
-                                        PomodoroStatus.PAUSED -> "PAUSED"
-                                        PomodoroStatus.RINGING -> "TIME'S UP"
-                                        else -> "POMODORO"
-                                    },
-                                    isVisible = true,
-                                    onFixPermissions = {
-                                        when {
-                                            !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
-                                            !overlayOk -> PermissionUtils.openOverlaySettings(context)
-                                            else -> PermissionUtils.requestIgnoreBatteryOptimizations(context)
-                                        }
-                                    },
-                                    onTurnOnCounter = {
-                                        scope.launch { app.prefs.showPillAgain() }
-                                    },
-                                    onOpenStreak = { navigateToSub(SubScreen.STREAK) },
-                                    onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
-                                    onLockReels = { selectTab(MainTab.BLOCKS) },
-                                    onOpenFocus = { selectTab(MainTab.FOCUS) },
-                                    onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
-                                )
+                            tabStateHolder.SaveableStateProvider(key = tab.name) {
+                                when (tab) {
+                                    MainTab.TODAY -> TodayScreen(
+                                        todayReels = todayReels,
+                                        dailyLimit = settings.dailyLimit,
+                                        currentStreak = streakSnapshot.currentStreak,
+                                        strictLockUntilMillis = settings.strictLockUntilMillis,
+                                        reelsLockUntilMillis = settings.reelsLockUntilMillis,
+                                        pillHidden = settings.isPillHidden(),
+                                        pillHiddenUntilMillis = settings.pillHiddenUntilMillis,
+                                        missingPermissionText = missingBanner,
+                                        focusTimerActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
+                                        focusStatusLabel = when (pomodoroActive?.status) {
+                                            PomodoroStatus.RUNNING -> "RUNNING"
+                                            PomodoroStatus.PAUSED -> "PAUSED"
+                                            PomodoroStatus.RINGING -> "TIME'S UP"
+                                            else -> "POMODORO"
+                                        },
+                                        isVisible = true,
+                                        onFixPermissions = {
+                                            when {
+                                                !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
+                                                !overlayOk -> PermissionUtils.openOverlaySettings(context)
+                                                else -> PermissionUtils.requestIgnoreBatteryOptimizations(context)
+                                            }
+                                        },
+                                        onTurnOnCounter = {
+                                            scope.launch { app.prefs.showPillAgain() }
+                                        },
+                                        onOpenStreak = { navigateToSub(SubScreen.STREAK) },
+                                        onOpenSettings = { navigateToSub(SubScreen.SETTINGS) },
+                                        onLockReels = { selectTab(MainTab.BLOCKS) },
+                                        onOpenFocus = { selectTab(MainTab.FOCUS) },
+                                        onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
+                                    )
 
-                                MainTab.PROGRESS -> ProgressScreen(
-                                    todayReels = todayReels,
-                                    dailyLimit = settings.dailyLimit,
-                                    allDays = allDays,
-                                    todayPlatformCounts = todayPlatformCounts,
-                                    streakSnapshot = streakSnapshot,
-                                    onOpenStreak = { navigateToSub(SubScreen.STREAK) }
-                                )
+                                    MainTab.PROGRESS -> ProgressScreen(
+                                        todayReels = todayReels,
+                                        dailyLimit = settings.dailyLimit,
+                                        allDays = allDays,
+                                        todayPlatformCounts = todayPlatformCounts,
+                                        streakSnapshot = streakSnapshot,
+                                        onOpenStreak = { navigateToSub(SubScreen.STREAK) }
+                                    )
 
-                                MainTab.FOCUS -> FocusScreen(
-                                    pomodoroManager = app.pomodoroManager,
-                                    ambientSoundManager = app.ambientSoundManager,
-                                    panelController = focusPanelController,
-                                    onOpenTimersPanel = { focusPanelController.open() }
-                                )
+                                    MainTab.FOCUS -> FocusScreen(
+                                        pomodoroManager = app.pomodoroManager,
+                                        ambientSoundManager = app.ambientSoundManager,
+                                        panelController = focusPanelController,
+                                        onOpenTimersPanel = { focusPanelController.open() }
+                                    )
 
-                                MainTab.BLOCKS -> BlocksScreen(
-                                    settings = settings,
-                                    rules = rules,
-                                    strictApps = strictApps,
-                                    sleepApps = sleepApps,
-                                    todayReels = todayReels,
-                                    onToggleRule = { rule, enabled ->
-                                        if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
-                                            scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
-                                        }
-                                    },
-                                    onEditRule = { rule ->
-                                        if (!(settings.isStrictLockActive() && rule.enabled)) {
-                                            editingRule = rule
+                                    MainTab.BLOCKS -> BlocksScreen(
+                                        settings = settings,
+                                        rules = rules,
+                                        strictApps = strictApps,
+                                        sleepApps = sleepApps,
+                                        todayReels = todayReels,
+                                        onToggleRule = { rule, enabled ->
+                                            if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
+                                                scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
+                                            }
+                                        },
+                                        onEditRule = { rule ->
+                                            if (!(settings.isStrictLockActive() && rule.enabled)) {
+                                                editingRule = rule
+                                                showRuleEditor = true
+                                            }
+                                        },
+                                        onAddRule = {
+                                            editingRule = null
                                             showRuleEditor = true
+                                        },
+                                        onToggleSleepWindow = { enabled ->
+                                            scope.launch { app.prefs.setSleepWindowEnabled(enabled) }
+                                        },
+                                        onUpdateSleepWindow = { startMin, endMin, blockReels ->
+                                            scope.launch { app.prefs.setSleepWindowTimes(startMin, endMin, blockReels) }
+                                        },
+                                        onToggleStrictBlockReels = { enabled ->
+                                            if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
+                                                scope.launch { app.prefs.setStrictLockBlockReels(enabled) }
+                                            }
+                                        },
+                                        onOpenAppPicker = { bucket ->
+                                            pickerBucket = bucket
+                                            navigateToSub(SubScreen.APP_PICKER)
+                                        },
+                                        onStartStrictLock = { mins, blockReels ->
+                                            val until = System.currentTimeMillis() + mins * 60_000L
+                                            scope.launch { app.prefs.startStrictLock(until, blockReels) }
                                         }
-                                    },
-                                    onAddRule = {
-                                        editingRule = null
-                                        showRuleEditor = true
-                                    },
-                                    onToggleSleepWindow = { enabled ->
-                                        scope.launch { app.prefs.setSleepWindowEnabled(enabled) }
-                                    },
-                                    onUpdateSleepWindow = { startMin, endMin, blockReels ->
-                                        scope.launch { app.prefs.setSleepWindowTimes(startMin, endMin, blockReels) }
-                                    },
-                                    onToggleStrictBlockReels = { enabled ->
-                                        if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
-                                            scope.launch { app.prefs.setStrictLockBlockReels(enabled) }
-                                        }
-                                    },
-                                    onOpenAppPicker = { bucket ->
-                                        pickerBucket = bucket
-                                        navigateToSub(SubScreen.APP_PICKER)
-                                    },
-                                    onStartStrictLock = { mins, blockReels ->
-                                        val until = System.currentTimeMillis() + mins * 60_000L
-                                        scope.launch { app.prefs.startStrictLock(until, blockReels) }
-                                    }
-                                )
+                                    )
 
-                                MainTab.FRIENDS -> FriendsScreen(
-                                    app = app,
-                                    todayReels = todayReels,
-                                    dailyLimit = settings.dailyLimit,
-                                    currentStreak = streakSnapshot.currentStreak,
-                                    allDays = allDays
-                                )
+                                    MainTab.FRIENDS -> FriendsScreen(
+                                        app = app,
+                                        todayReels = todayReels,
+                                        dailyLimit = settings.dailyLimit,
+                                        currentStreak = streakSnapshot.currentStreak,
+                                        allDays = allDays
+                                    )
+                                }
                             }
                         }
 

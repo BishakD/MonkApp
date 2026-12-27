@@ -1,6 +1,7 @@
 package com.brainguard.app.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -18,13 +19,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val PREFS_NAME = "nekonap_cat"
@@ -41,11 +48,15 @@ private enum class CatPose {
     GROOM_BELLY  // One leg up, one down: licks belly -> looks at camera -> scratches belly
 }
 
-private data class PixelSprite(
+private class PixelSprite(
     val width: Int,
     val height: Int,
     val pixels: IntArray
 ) {
+    val bitmap: ImageBitmap by lazy {
+        Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
     companion object {
         fun fromGrid(lines: List<String>): PixelSprite {
             val h = lines.size
@@ -268,23 +279,14 @@ private fun DrawScope.drawPixelSprite(
     pixelSize: Float,
     alpha: Float = 1f
 ) {
-    val sz = Size(pixelSize + 0.45f, pixelSize + 0.45f)
-    val pixels = sprite.pixels
-    val w = sprite.width
-    val h = sprite.height
-    for (y in 0 until h) {
-        val rowOffset = y * w
-        val py = top + y * pixelSize
-        for (x in 0 until w) {
-            val argb = pixels[rowOffset + x]
-            if (argb != 0) {
-                val px = left + x * pixelSize
-                drawRect(
-                    color = Color(argb).copy(alpha = ((argb ushr 24) / 255f) * alpha),
-                    topLeft = Offset(px, py),
-                    size = sz
-                )
-            }
-        }
-    }
+    if (alpha <= 0f) return
+    val dstW = (sprite.width * pixelSize).roundToInt().coerceAtLeast(1)
+    val dstH = (sprite.height * pixelSize).roundToInt().coerceAtLeast(1)
+    drawImage(
+        image = sprite.bitmap,
+        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+        dstSize = IntSize(dstW, dstH),
+        alpha = alpha.coerceIn(0f, 1f),
+        filterQuality = FilterQuality.None
+    )
 }

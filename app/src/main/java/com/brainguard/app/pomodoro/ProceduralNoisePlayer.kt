@@ -84,12 +84,61 @@ class NoiseSampleGenerator(
     }
 }
 
+internal interface NoiseAudioSink {
+    fun isInitialized(): Boolean
+    fun isPlayingState(): Boolean
+    fun play()
+    fun pause()
+    fun flush()
+    fun release()
+    fun setMaxGain(gain: Float)
+    fun writeNonBlocking(pcm: ShortArray, offset: Int, size: Int): Int
+}
+
+private class AndroidAudioTrackSink(private val track: AudioTrack) : NoiseAudioSink {
+    override fun isInitialized(): Boolean = track.state == AudioTrack.STATE_INITIALIZED
+    override fun isPlayingState(): Boolean = track.playState == AudioTrack.PLAYSTATE_PLAYING
+    override fun play() {
+        track.play()
+    }
+
+    override fun pause() {
+        track.pause()
+    }
+
+    override fun flush() {
+        track.flush()
+    }
+
+    override fun release() {
+        track.release()
+    }
+
+    override fun setMaxGain(gain: Float) {
+        track.setVolume(gain)
+    }
+
+    override fun writeNonBlocking(pcm: ShortArray, offset: Int, size: Int): Int =
+        track.write(pcm, offset, size, AudioTrack.WRITE_NON_BLOCKING)
+}
+
 /**
  * Streaming AudioTrack player backed by [NoiseSampleGenerator].
  * Eliminates every loop seam, decode gap, and download requirement for white, pink, and brown noise.
  */
-class ProceduralNoisePlayer(val type: ProceduralNoiseType) {
-    private val generator = NoiseSampleGenerator(type)
+class ProceduralNoisePlayer internal constructor(
+    val type: ProceduralNoiseType,
+    private val sink: NoiseAudioSink?,
+    private val generator: NoiseSampleGenerator = NoiseSampleGenerator(type),
+    startWorkerImmediately: Boolean = true
+) {
+    constructor(type: ProceduralNoiseType) : this(
+        type = type,
+        sink = createAndroidSink(),
+        generator = NoiseSampleGenerator(type),
+        startWorkerImmediately = true
+    )
+
     private val lock = Object()
 
     @Volatile
@@ -101,62 +150,99 @@ class ProceduralNoisePlayer(val type: ProceduralNoiseType) {
     @Volatile
     private var released: Boolean = false
 
-    private val audioTrack: AudioTrack?
+    @Volatile
+    private var failed: Boolean = false
+
+    @Volatile
+    private var pauseEpoch: Long = 0L
+
+    private var trackStarted: Boolean = false
+    private var threadStarted: Boolean = false
+    private var sinkReleased: Boolean = false
+
     private val workerThread: Thread?
 
     val isPlaying: Boolean
-        get() = playing && !released
+        get() = playing && !released && !failed
 
     init {
-        val sampleRate = SAMPLE_RATE_HZ
-        val minBytes = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(CHUNK_SAMPLES * 2)
-        val bufferBytes = maxOf(minBytes * 4, CHUNK_SAMPLES * 4 * 2)
-
-        val track = runCatching {
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(bufferBytes)
-                .build()
-        }.getOrNull()
-
-        audioTrack = track
-        workerThread = if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
-            Thread({ runLoop(track) }, "NoiseGen-${type.soundId}").apply {
+        if (sink != null && sink.isInitialized()) {
+            val initSink = sink
+            runCatching { initSink.setMaxGain(1f) }
+            val thread = Thread({ runLoop(initSink) }, "NoiseGen-${type.soundId}").apply {
                 isDaemon = true
-                start()
+            }
+            workerThread = thread
+            if (startWorkerImmediately) {
+                try {
+                    threadStarted = true
+                    thread.start()
+                } catch (t: Throwable) {
+                    threadStarted = false
+                    sinkReleased = true
+                    failed = true
+                    runCatching { initSink.release() }
+                    throw t
+                }
             }
         } else {
-            runCatching { track?.release() }
-            null
+            sinkReleased = true
+            runCatching { sink?.release() }
+            workerThread = null
         }
     }
 
-    fun isReady(): Boolean = workerThread != null
+    /** Starts the worker thread when constructed with `startWorkerImmediately = false` in tests. */
+    internal fun startWorker() {
+        var toStart: Thread? = null
+        var releaseNow = false
+        synchronized(lock) {
+            if (threadStarted) return
+            if (released) {
+                if (!sinkReleased) {
+                    sinkReleased = true
+                    releaseNow = true
+                }
+            } else {
+                threadStarted = true
+                toStart = workerThread
+            }
+        }
+        val thread = toStart
+        if (thread != null) {
+            try {
+                thread.start()
+            } catch (t: Throwable) {
+                val releaseOnFail: Boolean
+                synchronized(lock) {
+                    threadStarted = false
+                    failed = true
+                    if (!sinkReleased) {
+                        sinkReleased = true
+                        releaseOnFail = true
+                    } else {
+                        releaseOnFail = false
+                    }
+                }
+                if (releaseOnFail) {
+                    runCatching { sink?.release() }
+                }
+                throw t
+            }
+        } else if (releaseNow) {
+            runCatching { sink?.release() }
+        }
+    }
+
+    fun isReady(): Boolean = workerThread != null && !released && !failed
 
     fun setVolume(volume: Float) {
-        targetVolume = volume.coerceIn(0f, 1f)
+        targetVolume = if (volume.isNaN()) 0f else volume.coerceIn(0f, 1f)
     }
 
     fun start() {
-        if (released || audioTrack == null) return
         synchronized(lock) {
+            if (released || failed || workerThread == null) return
             playing = true
             lock.notifyAll()
         }
@@ -165,80 +251,203 @@ class ProceduralNoisePlayer(val type: ProceduralNoiseType) {
     fun pause() {
         synchronized(lock) {
             playing = false
-            lock.notifyAll()
-        }
-        runCatching {
-            audioTrack?.let { track ->
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.pause()
-                }
+            pauseEpoch += 1L
+            if (trackStarted) {
+                runCatching { sink?.pause() }
+                trackStarted = false
             }
+            lock.notifyAll()
         }
     }
 
     fun release() {
+        var releaseNow = false
         synchronized(lock) {
             if (released) return
             released = true
             playing = false
+            pauseEpoch += 1L
             lock.notifyAll()
-        }
-        runCatching {
-            audioTrack?.let { track ->
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.pause()
+            if (workerThread == null || !threadStarted) {
+                if (!sinkReleased) {
+                    sinkReleased = true
+                    releaseNow = true
                 }
-                track.flush()
             }
         }
-        runCatching { workerThread?.join(250L) }
-        runCatching { audioTrack?.release() }
+        if (releaseNow) {
+            runCatching { sink?.release() }
+        }
     }
 
-    private fun runLoop(track: AudioTrack) {
+    private fun runLoop(activeSink: NoiseAudioSink) {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         val pcm = ShortArray(CHUNK_SAMPLES)
         var currentGain = 0f
+        var observedPauseEpoch = pauseEpoch
+        var consecutiveErrors = 0
 
-        while (!released) {
-            if (!playing) {
-                currentGain = 0f
-                synchronized(lock) {
+        try {
+            while (!released) {
+                var localPauseEpoch = 0L
+                var becameStarted = false
+                val shouldContinue = synchronized(lock) {
                     while (!playing && !released) {
+                        currentGain = 0f
+                        observedPauseEpoch = pauseEpoch
+                        if (trackStarted) {
+                            runCatching { activeSink.pause() }
+                            trackStarted = false
+                        }
                         runCatching { lock.wait() }
                     }
+                    if (released) return@synchronized false
+                    if (observedPauseEpoch != pauseEpoch) {
+                        currentGain = 0f
+                        observedPauseEpoch = pauseEpoch
+                    }
+                    localPauseEpoch = observedPauseEpoch
+                    val alreadyPlaying = runCatching { activeSink.isPlayingState() }.getOrDefault(false)
+                    if (!trackStarted || !alreadyPlaying) {
+                        runCatching { activeSink.play() }
+                        val nowStarted = runCatching { activeSink.isPlayingState() }.getOrDefault(false)
+                        if (nowStarted && !trackStarted) {
+                            becameStarted = true
+                        }
+                        trackStarted = nowStarted
+                    }
+                    true
                 }
-                if (released) break
-                runCatching {
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        track.play()
+                if (!shouldContinue) break
+                if (becameStarted) {
+                    consecutiveErrors = 0
+                }
+
+                if (!trackStarted) {
+                    consecutiveErrors += 1
+                    if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                        failed = true
+                        break
+                    }
+                    synchronized(lock) {
+                        if (playing && !released && pauseEpoch == localPauseEpoch) {
+                            runCatching { lock.wait(ERROR_BACKOFF_MS) }
+                        }
+                    }
+                    continue
+                }
+
+                val goal = if (playing && pauseEpoch == localPauseEpoch) targetVolume else 0f
+                for (i in 0 until CHUNK_SAMPLES) {
+                    currentGain += (goal - currentGain) * GAIN_SLEW_ALPHA
+                    val scaled = (generator.nextSample() * currentGain * Short.MAX_VALUE)
+                        .toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[i] = scaled.toShort()
+                }
+
+                var offset = 0
+                var encounteredError = false
+                while (offset < pcm.size && playing && !released && pauseEpoch == localPauseEpoch) {
+                    val written = runCatching {
+                        activeSink.writeNonBlocking(pcm, offset, pcm.size - offset)
+                    }.getOrDefault(-1)
+                    when {
+                        written > 0 -> {
+                            offset += written
+                            consecutiveErrors = 0
+                        }
+                        written == 0 -> {
+                            synchronized(lock) {
+                                if (playing && !released && pauseEpoch == localPauseEpoch) {
+                                    runCatching { lock.wait(BUFFER_FULL_WAIT_MS) }
+                                }
+                            }
+                        }
+                        else -> {
+                            encounteredError = true
+                            if (written == AudioTrack.ERROR_DEAD_OBJECT) {
+                                failed = true
+                            } else {
+                                consecutiveErrors += 1
+                                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                                    failed = true
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+
+                if (failed) break
+                if (encounteredError) {
+                    synchronized(lock) {
+                        if (playing && !released && pauseEpoch == localPauseEpoch) {
+                            runCatching { lock.wait(ERROR_BACKOFF_MS) }
+                        }
                     }
                 }
             }
-
-            val goal = if (playing) targetVolume else 0f
-            for (i in 0 until CHUNK_SAMPLES) {
-                currentGain += (goal - currentGain) * GAIN_SLEW_ALPHA
-                val scaled = (generator.nextSample() * currentGain * Short.MAX_VALUE)
-                    .toInt()
-                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                pcm[i] = scaled.toShort()
+        } finally {
+            val shouldRelease: Boolean
+            synchronized(lock) {
+                playing = false
+                trackStarted = false
+                if (!sinkReleased) {
+                    sinkReleased = true
+                    shouldRelease = true
+                } else {
+                    shouldRelease = false
+                }
             }
-
-            if (released || !playing) continue
-            val written = runCatching {
-                track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-            }.getOrDefault(-1)
-            if (written < 0 && !released) {
-                // Back off briefly if the HAL reports an error or teardown is racing
-                runCatching { Thread.sleep(20L) }
+            if (shouldRelease) {
+                runCatching { activeSink.pause() }
+                runCatching { activeSink.flush() }
+                runCatching { activeSink.release() }
             }
         }
     }
 
     companion object {
         const val SAMPLE_RATE_HZ = 48_000
-        private const val CHUNK_SAMPLES = 2_048
-        private const val GAIN_SLEW_ALPHA = 0.002f
+        internal const val CHUNK_SAMPLES = 2_048
+        internal const val GAIN_SLEW_ALPHA = 0.002f
+        private const val BUFFER_FULL_WAIT_MS = 10L
+        private const val ERROR_BACKOFF_MS = 20L
+        private const val MAX_CONSECUTIVE_ERRORS = 10
+
+        private fun createAndroidSink(): NoiseAudioSink? {
+            val sampleRate = SAMPLE_RATE_HZ
+            val minBytes = runCatching {
+                AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+            }.getOrDefault(CHUNK_SAMPLES * 2).coerceAtLeast(CHUNK_SAMPLES * 2)
+            val bufferBytes = maxOf(minBytes * 4, CHUNK_SAMPLES * 4 * 2)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(bufferBytes)
+                    .build()
+            }.getOrNull() ?: return null
+
+            return AndroidAudioTrackSink(track)
+        }
     }
 }

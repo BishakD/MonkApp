@@ -235,7 +235,11 @@ fun DailyLimitSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(values) { idx, value ->
+                    itemsIndexed(
+                        items = values,
+                        key = { _, value -> value },
+                        contentType = { _, _ -> "limit_value" }
+                    ) { idx, value ->
                         val distance = abs(idx - selectedIndex)
                         val isSelected = distance == 0
                         val alpha = when (distance) {

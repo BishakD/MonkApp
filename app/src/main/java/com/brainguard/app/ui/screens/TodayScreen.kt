@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,15 +86,16 @@ fun TodayScreen(
     val context = LocalContext.current
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+    // Wake only at the next exact expiry so InteractiveNekoCat and static chrome do not recompose every second.
     LaunchedEffect(strictLockUntilMillis, reelsLockUntilMillis, pillHiddenUntilMillis) {
-        while (strictLockUntilMillis > System.currentTimeMillis() ||
-            reelsLockUntilMillis > System.currentTimeMillis() ||
-            (pillHiddenUntilMillis > System.currentTimeMillis() && pillHiddenUntilMillis != Long.MAX_VALUE)
-        ) {
-            nowMillis = System.currentTimeMillis()
-            delay(1000L)
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            val nextExpiry = listOf(strictLockUntilMillis, reelsLockUntilMillis, pillHiddenUntilMillis)
+                .filter { it > now && it != Long.MAX_VALUE }
+                .minOrNull() ?: break
+            delay((nextExpiry - now).coerceAtLeast(50L) + 25L)
         }
-        nowMillis = System.currentTimeMillis()
     }
 
     val strictActive = strictLockUntilMillis > nowMillis
@@ -171,10 +173,11 @@ fun TodayScreen(
                         Spacer(Modifier.width(7.dp))
                         Text(
                             text = "${currentStreak}D",
-                            fontFamily = NothingFonts.DotMatrix,
+                            fontFamily = NothingFonts.Sans,
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = NothingColors.White
+                            fontWeight = FontWeight.SemiBold,
+                            color = NothingColors.White,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                     }
 
@@ -231,13 +234,7 @@ fun TodayScreen(
                                 pulsingDot = false
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (pillHiddenUntilMillis == Long.MAX_VALUE) "Hidden until resumed"
-                                else "Resumes in ${formatCountdownShort(pillHiddenUntilMillis - nowMillis)}",
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 11.sp,
-                                color = NothingColors.GreyDim
-                            )
+                            CounterPausedCountdownText(pillHiddenUntilMillis = pillHiddenUntilMillis)
                         }
                         Spacer(Modifier.width(10.dp))
                         NothingPillButton(
@@ -273,28 +270,7 @@ fun TodayScreen(
                     enter = fadeIn(tween(NothingMotion.CROSSFADE_MS)),
                     exit = fadeOut(tween(NothingMotion.FAST_MS))
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(NothingColors.Surface2)
-                            .border(1.dp, NothingColors.Red.copy(alpha = 0.65f), CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                    ) {
-                        NothingSteppedDot(color = NothingColors.Red, size = 6.dp, pulsing = true)
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "NAP MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
-                                digitFontSize = 12.sp
-                            ),
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp,
-                            color = NothingColors.White
-                        )
-                    }
+                    NapModeCountdownPill(activeLockUntil = activeLockUntil)
                 }
 
                 if (!monkModeOn) {
@@ -327,10 +303,11 @@ fun TodayScreen(
                     Column(modifier = Modifier.padding(bottom = 12.dp)) {
                         Text(
                             text = "/ $dailyLimit",
-                            fontFamily = NothingFonts.DotMatrix,
+                            fontFamily = NothingFonts.Sans,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = NothingColors.GreyDim
+                            fontWeight = FontWeight.Medium,
+                            color = NothingColors.GreyDim,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                         Text(
                             text = "REELS TODAY",
@@ -486,14 +463,12 @@ fun TodayScreen(
                                 color = NothingColors.White
                             )
                             Text(
-                                text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                    "$dailyLimit REELS / DAY",
-                                    digitFontSize = 11.5.sp
-                                ),
+                                text = "$dailyLimit REELS / DAY",
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.1.sp,
-                                color = NothingColors.TextDim
+                                color = NothingColors.TextDim,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                             )
                         }
                     }
@@ -506,6 +481,63 @@ fun TodayScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CounterPausedCountdownText(pillHiddenUntilMillis: Long) {
+    var nowMillis by remember(pillHiddenUntilMillis) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(pillHiddenUntilMillis) {
+        if (pillHiddenUntilMillis == Long.MAX_VALUE) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            val remaining = pillHiddenUntilMillis - now
+            if (remaining <= 0L) break
+            val waitMs = (remaining % 60_000L).let { if (it == 0L) 60_000L else it }
+            delay(waitMs.coerceAtLeast(250L) + 50L)
+        }
+    }
+    Text(
+        text = if (pillHiddenUntilMillis == Long.MAX_VALUE) "Hidden until resumed"
+        else "Resumes in ${formatCountdownShort(pillHiddenUntilMillis - nowMillis)}",
+        fontFamily = NothingFonts.Mono,
+        fontSize = 11.sp,
+        color = NothingColors.GreyDim,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    )
+}
+
+@Composable
+private fun NapModeCountdownPill(activeLockUntil: Long) {
+    var nowMillis by remember(activeLockUntil) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeLockUntil) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            if (now >= activeLockUntil) break
+            delay(1000L)
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(NothingColors.Surface2)
+            .border(1.dp, NothingColors.Red.copy(alpha = 0.65f), CircleShape)
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+    ) {
+        NothingSteppedDot(color = NothingColors.Red, size = 6.dp, pulsing = true)
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = "NAP MODE  ·  ${formatCountdownClock(activeLockUntil - nowMillis)}",
+            fontFamily = NothingFonts.Mono,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.2.sp,
+            color = NothingColors.White,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+        )
     }
 }
 

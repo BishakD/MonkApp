@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -445,14 +446,12 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(22.dp))
         Text(
-            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                "NEKONAP v${BuildConfig.VERSION_NAME}",
-                digitFontSize = 11.5.sp
-            ),
+            text = "NEKONAP v${BuildConfig.VERSION_NAME}",
             fontFamily = NothingFonts.Mono,
             color = NothingColors.TextMuted,
             fontSize = 10.sp,
             letterSpacing = 1.4.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
         Spacer(
@@ -526,13 +525,11 @@ private fun StackedRowItem(
         )
         if (value.isNotEmpty()) {
             Text(
-                text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                    value,
-                    digitFontSize = 13.sp
-                ),
+                text = value,
                 fontFamily = NothingFonts.Mono,
                 color = valueColor,
-                fontSize = 11.5.sp
+                fontSize = 11.5.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
             Spacer(Modifier.width(6.dp))
         }

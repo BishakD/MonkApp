@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -232,23 +233,19 @@ fun StreakScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "${snapshot.freezesLeft} $saverWord remaining",
-                                digitFontSize = 16.sp
-                            ),
+                            text = "${snapshot.freezesLeft} $saverWord remaining",
                             fontFamily = NothingFonts.Sans,
                             color = NothingColors.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                         Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "2 / month · Refills 1st",
-                                digitFontSize = 11.5.sp
-                            ),
+                            text = "2 / month · Refills 1st",
                             fontFamily = NothingFonts.Mono,
                             color = NothingColors.TextDim,
-                            fontSize = 10.sp
+                            fontSize = 10.sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                     }
                 }
@@ -262,10 +259,11 @@ fun StreakScreen(
                     )
                     Text(
                         text = "${snapshot.bestStreak}D",
-                        fontFamily = NothingFonts.DotMatrix,
+                        fontFamily = NothingFonts.Sans,
                         color = NothingColors.White,
                         fontSize = 22.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                     )
                 }
             }
@@ -274,14 +272,12 @@ fun StreakScreen(
         Spacer(Modifier.height(16.dp))
 
         Text(
-            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
-                digitFontSize = 12.sp
-            ),
+            text = "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
             fontFamily = NothingFonts.Mono,
             color = NothingColors.TextDim,
             fontSize = 10.5.sp,
             textAlign = TextAlign.Center,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.padding(horizontal = 12.dp)
         )
 
@@ -336,10 +332,11 @@ private fun CalendarDayCell(
         ) {
             Text(
                 text = "$dayNum",
-                fontFamily = NothingFonts.DotMatrix,
+                fontFamily = NothingFonts.Sans,
                 color = if (isToday) NothingColors.White else NothingColors.TextDim,
                 fontSize = 12.sp,
-                fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal
+                fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
     }

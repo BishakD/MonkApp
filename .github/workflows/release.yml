@@ -49,7 +49,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDist --no-daemon
 
       - name: Cleanup keystore
         if: always()
@@ -60,7 +60,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           APK_NAME="NekoNap_${TAG}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          cp app/build/outputs/apk/dist/app-dist.apk "$APK_NAME"
           ls -lh "$APK_NAME"
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
 

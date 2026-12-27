@@ -2,13 +2,8 @@ package com.brainguard.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -39,32 +34,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
+import kotlinx.coroutines.delay
 
 /**
  * Subtle 1px dot-grid substrate inspired by Nothing OS Playground & Essential Space.
@@ -123,26 +120,22 @@ fun NothingSteppedDot(
     pulsing: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val alpha = if (pulsing) {
-        val inf = rememberInfiniteTransition(label = "ledPulse")
-        val frac by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "ledStepFrac"
-        )
-        NothingMotion.steppedPulse(frac)
-    } else 1f
+    var step by remember(pulsing) { mutableIntStateOf(0) }
+    LaunchedEffect(pulsing) {
+        if (!pulsing) return@LaunchedEffect
+        while (true) {
+            delay(250L)
+            step = (step + 1) and 3
+        }
+    }
+    val stepAlpha = if (pulsing) NothingMotion.steppedPulse(step / 4f) else 1f
 
     Box(
         modifier = modifier
             .size(size)
-            .alpha(alpha)
-            .clip(CircleShape)
-            .background(color)
+            .drawBehind {
+                drawCircle(color = color.copy(alpha = stepAlpha))
+            }
     )
 }
 
@@ -176,30 +169,6 @@ fun NothingKicker(
     }
 }
 
-/** Regex matching numeric runs including inline `:`, `.`, and `/`. */
-private val DOT_NUMBER_REGEX = Regex("""\d[\d:./]*""")
-
-/**
- * Renders every numeric run inside [text] (digits plus inline `:`, `.`, `/`)
- * using [NothingFonts.DotMatrix] (Bitcount Prop Single round dot-matrix) while
- * leaving surrounding text untouched.
- */
-fun annotatedDotNumbers(
-    text: String,
-    digitFontSize: TextUnit = TextUnit.Unspecified
-): AnnotatedString = buildAnnotatedString {
-    append(text)
-    val style = SpanStyle(
-        fontFamily = NothingFonts.DotMatrix,
-        fontWeight = FontWeight.Normal,
-        fontSize = digitFontSize,
-        letterSpacing = 0.sp
-    )
-    DOT_NUMBER_REGEX.findAll(text).forEach { match ->
-        addStyle(style, match.range.first, match.range.last + 1)
-    }
-}
-
 /** Essential Playground–style bracketed mono counter, e.g. `[ 42 ]`. */
 @Composable
 fun NothingBracketBadge(
@@ -208,13 +177,14 @@ fun NothingBracketBadge(
     color: Color = NothingColors.GreyDim
 ) {
     Text(
-        text = annotatedDotNumbers("[ $text ]", digitFontSize = 12.5.sp),
+        text = "[ $text ]",
         fontFamily = NothingFonts.Mono,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.8.sp,
         color = color,
         maxLines = 1,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         modifier = modifier
     )
 }
@@ -230,33 +200,40 @@ fun NothingCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val context = LocalContext.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val alpha by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) NothingMotion.PRESS_ALPHA else 1f,
-        animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase),
-        label = "ncAlpha"
-    )
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.expressivePressScale(interaction, NothingMotion.PRESS_SCALE) else Modifier)
+    val interactiveModifier = if (onClick != null) {
+        val context = LocalContext.current
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val alpha by animateFloatAsState(
+            targetValue = if (pressed) NothingMotion.PRESS_ALPHA else 1f,
+            animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase),
+            label = "ncAlpha"
+        )
+        Modifier
+            .expressivePressScale(interaction, NothingMotion.PRESS_SCALE)
             .alpha(alpha)
             .clip(shape)
             .background(containerColor)
             .border(1.dp, borderColor, shape)
-            .then(
-                if (onClick != null) Modifier.clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = {
-                        performCrispHaptic(context, false)
-                        onClick()
-                    }
-                ) else Modifier
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = {
+                    performCrispHaptic(context, false)
+                    onClick()
+                }
             )
+    } else {
+        Modifier
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, borderColor, shape)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(interactiveModifier)
             .padding(contentPadding),
         content = content
     )

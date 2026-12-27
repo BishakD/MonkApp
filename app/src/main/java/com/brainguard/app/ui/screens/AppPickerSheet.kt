@@ -189,7 +189,11 @@ fun AppPickerSheet(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.5.dp)
         ) {
-            itemsIndexed(filtered, key = { _, app -> app.packageName }) { idx, app ->
+            itemsIndexed(
+                items = filtered,
+                key = { _, app -> app.packageName },
+                contentType = { _, _ -> "app_row" }
+            ) { idx, app ->
                 val isLocked = app.packageName in lockedPackages
                 val isSelected = app.packageName in selectedPkgs || isLocked
                 val iconBitmap = remember(app.packageName) {

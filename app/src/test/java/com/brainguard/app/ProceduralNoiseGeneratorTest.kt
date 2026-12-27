@@ -62,4 +62,25 @@ class ProceduralNoiseGeneratorTest {
         // Old moodist_brown_noise.wav jumped ~0.50 full-scale at 9.51s; continuous brown stays silky smooth
         assertTrue("Brown noise max sample jump too large: $brownMaxStep", brownMaxStep < 0.08f)
     }
+
+    @Test
+    fun zeroSeedStillProducesNonZeroFiniteNoise() {
+        for (type in ProceduralNoiseType.entries) {
+            val gen = NoiseSampleGenerator(type, seed = 0L)
+            var nonZero = false
+            repeat(512) {
+                val s = gen.nextSample()
+                assertTrue("$type sample must be finite", s.isFinite())
+                assertTrue("$type sample out of range: $s", s in -1f..1f)
+                if (s != 0f) nonZero = true
+            }
+            assertTrue("$type with seed=0 must not lock up at zero", nonZero)
+        }
+    }
+
+    @Test
+    fun unknownSoundIdReturnsNull() {
+        assertEquals(null, ProceduralNoiseType.fromSoundId("light-rain"))
+        assertEquals(null, ProceduralNoiseType.fromSoundId(""))
+    }
 }

@@ -3,6 +3,7 @@ package com.brainguard.app.pomodoro
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import androidx.compose.runtime.Immutable
 import com.brainguard.app.service.AmbientPlaybackService
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -21,8 +22,10 @@ import okhttp3.Request
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.random.Random
 
+@Immutable
 data class AmbientStarterMix(
     val id: String,
     val name: String,
@@ -31,12 +34,14 @@ data class AmbientStarterMix(
     val isCustom: Boolean = false
 )
 
+@Immutable
 data class FocusTodoItem(
     val id: String,
     val text: String,
     val done: Boolean = false
 )
 
+@Immutable
 data class AmbientSoundState(
     val isPlaying: Boolean = false,
     val activeMixId: String? = null,
@@ -66,26 +71,7 @@ data class AmbientSoundState(
  */
 class AmbientSoundManager private constructor(private val appContext: Context) {
 
-    val starterMixes: List<AmbientStarterMix> = listOf(
-        AmbientStarterMix(
-            id = "deep_focus",
-            name = "Deep focus",
-            description = "Brown noise · Light rain",
-            volumes = mapOf("brown-noise" to 0.50f, "light-rain" to 0.35f)
-        ),
-        AmbientStarterMix(
-            id = "rainy_cafe",
-            name = "Rainy café",
-            description = "Café · Rain on window",
-            volumes = mapOf("cafe" to 0.75f, "rain-on-window" to 0.15f)
-        ),
-        AmbientStarterMix(
-            id = "slow_evening",
-            name = "Slow evening",
-            description = "Waves · Campfire",
-            volumes = mapOf("waves" to 0.50f, "campfire" to 0.35f)
-        )
-    )
+    val starterMixes: List<AmbientStarterMix> = defaultStarterMixes
 
     private val gson = Gson()
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -102,10 +88,34 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     private val players = mutableMapOf<String, MediaPlayer>()
     private val noisePlayers = mutableMapOf<String, ProceduralNoisePlayer>()
-    private val downloadJobs = mutableMapOf<String, Job>()
+    private val pendingJobs = mutableMapOf<String, Job>()
+    private val soundTokens = mutableMapOf<String, Long>()
+    private var tokenCounter: Long = 0L
+    private var shuffleJob: Job? = null
+    private var shuffleToken: Long = 0L
     private var fadeJob: Job? = null
     private var sleepJob: Job? = null
     private var masterFactor: Float = 1f
+
+    private fun beginSoundToken(soundId: String): Long {
+        val tok = ++tokenCounter
+        soundTokens[soundId] = tok
+        return tok
+    }
+
+    private fun isTokenActive(soundId: String, token: Long): Boolean =
+        soundTokens[soundId] == token
+
+    private fun invalidateSound(soundId: String) {
+        soundTokens[soundId] = ++tokenCounter
+        pendingJobs.remove(soundId)?.cancel()
+    }
+
+    private fun cancelPendingShuffle() {
+        shuffleToken += 1L
+        shuffleJob?.cancel()
+        shuffleJob = null
+    }
 
     private fun loadInitialState(): AmbientSoundState {
         val rawFavs = prefs.getString(KEY_FAVORITES, "").orEmpty()
@@ -332,6 +342,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     fun selectSound(soundId: String, defaultVolume: Float = 0.50f, autoPlay: Boolean = true) {
         if (!AmbientCatalog.byId.containsKey(soundId)) return
+        cancelPendingShuffle()
         val current = _state.value
         val wasPlaying = current.isPlaying
         val nextVolumes = current.selectedVolumes.toMutableMap()
@@ -359,7 +370,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     fun unselectSound(soundId: String) {
-        downloadJobs.remove(soundId)?.cancel()
+        cancelPendingShuffle()
         releasePlayer(soundId)
         val current = _state.value
         val nextVolumes = current.selectedVolumes - soundId
@@ -376,26 +387,37 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     fun setSoundVolume(soundId: String, volume: Float) {
-        val clamped = volume.coerceIn(0f, 1f)
+        val clamped = if (volume.isNaN()) 0f else volume.coerceIn(0f, 1f)
         val current = _state.value
-        if (soundId !in current.selectedVolumes) return
-        val nextVolumes = current.selectedVolumes.toMutableMap()
-        nextVolumes[soundId] = clamped
-        _state.value = current.copy(selectedVolumes = nextVolumes)
+        val prev = current.selectedVolumes[soundId] ?: return
         val effective = (clamped * masterFactor).coerceIn(0f, 1f)
         players[soundId]?.let { player ->
             runCatching { player.setVolume(effective, effective) }
         }
         noisePlayers[soundId]?.setVolume(effective)
+        if (abs(prev - clamped) < 0.0005f) return
+        val nextVolumes = current.selectedVolumes.toMutableMap()
+        nextVolumes[soundId] = clamped
+        _state.value = current.copy(selectedVolumes = nextVolumes)
     }
 
     fun playMix(mix: AmbientStarterMix) {
+        cancelPendingShuffle()
+        applyMix(mix)
+    }
+
+    private fun applyMix(mix: AmbientStarterMix) {
         fadeJob?.cancel()
-        downloadJobs.values.forEach { it.cancel() }
-        downloadJobs.clear()
 
         val targetIds = mix.volumes.keys
-        (players.keys + noisePlayers.keys).toSet().filter { it !in targetIds }.forEach { releasePlayer(it) }
+        val trackedIds = (players.keys + noisePlayers.keys + pendingJobs.keys).toSet()
+        trackedIds.forEach { id ->
+            if (id !in targetIds) {
+                releasePlayer(id)
+            } else {
+                invalidateSound(id)
+            }
+        }
 
         masterFactor = 0f
         _state.value = _state.value.copy(
@@ -435,10 +457,9 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     fun stopAllAndClear() {
+        cancelPendingShuffle()
         fadeJob?.cancel()
-        downloadJobs.values.forEach { it.cancel() }
-        downloadJobs.clear()
-        (players.keys + noisePlayers.keys).toSet().forEach { releasePlayer(it) }
+        (players.keys + noisePlayers.keys + pendingJobs.keys).toSet().forEach { releasePlayer(it) }
         masterFactor = 1f
         sleepJob?.cancel()
         sleepJob = null
@@ -453,38 +474,48 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     fun shuffleMix() {
-        val current = _state.value
-        // Prefer instant offline-ready sounds (procedural + bundled + cached) so shuffle plays right away
-        val readyIds = AmbientCatalog.allSounds.filter { item ->
-            ProceduralNoiseType.fromSoundId(item.id) != null ||
-                item.bundledRawRes != null ||
-                File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > 1024L }
-        }.map { it.id }
+        val requestToken = ++shuffleToken
+        shuffleJob?.cancel()
+        shuffleJob = scope.launch {
+            // Scan offline-ready sounds (procedural + bundled + cached) off the main thread
+            val readyIds = withContext(Dispatchers.IO) {
+                AmbientCatalog.allSounds.filter { item ->
+                    ProceduralNoiseType.fromSoundId(item.id) != null ||
+                        item.bundledRawRes != null ||
+                        File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > 1024L }
+                }.map { it.id }
+            }
+            if (shuffleToken != requestToken) return@launch
+            shuffleJob = null
 
-        val mixes = allMixes(current)
-        val useRandomPair = readyIds.size >= 2 && Random.nextBoolean()
-        if (useRandomPair) {
-            val shuffled = readyIds.shuffled()
-            val pick = shuffled.take(2)
-            val vols = mapOf(
-                pick[0] to Random.nextInt(35, 76) / 100f,
-                pick[1] to Random.nextInt(20, 60) / 100f
-            )
-            playMix(
-                AmbientStarterMix(
-                    id = "shuffle_${System.currentTimeMillis()}",
-                    name = "Shuffled mix",
-                    description = pick.mapNotNull { AmbientCatalog.byId[it]?.label }.joinToString(" · "),
-                    volumes = vols
+            val current = _state.value
+            val mixes = allMixes(current)
+            val useRandomPair = readyIds.size >= 2 && Random.nextBoolean()
+            if (useRandomPair) {
+                val pick = readyIds.shuffled().take(2)
+                val vols = mapOf(
+                    pick[0] to Random.nextInt(35, 76) / 100f,
+                    pick[1] to Random.nextInt(20, 60) / 100f
                 )
-            )
-        } else {
-            val candidates = mixes.filter { it.id != current.activeMixId }.ifEmpty { mixes }
-            playMix(candidates[Random.nextInt(candidates.size)])
+                applyMix(
+                    AmbientStarterMix(
+                        id = "shuffle_${System.currentTimeMillis()}",
+                        name = "Shuffled mix",
+                        description = pick.mapNotNull { AmbientCatalog.byId[it]?.label }.joinToString(" · "),
+                        volumes = vols
+                    )
+                )
+            } else {
+                val candidates = mixes.filter { it.id != current.activeMixId }.ifEmpty { mixes }
+                if (candidates.isNotEmpty()) {
+                    applyMix(candidates[Random.nextInt(candidates.size)])
+                }
+            }
         }
     }
 
     private fun resumeAll() {
+        cancelPendingShuffle()
         fadeJob?.cancel()
         masterFactor = 0f
         _state.value = _state.value.copy(isPlaying = true)
@@ -496,6 +527,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     private fun pauseAll(fadeDurationMs: Long = 280L) {
+        cancelPendingShuffle()
         fadeJob?.cancel()
         _state.value = _state.value.copy(isPlaying = false)
         notifyServiceIfNeeded()
@@ -556,21 +588,63 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         if (noiseType != null) {
             val effective = (targetVolume * masterFactor).coerceIn(0f, 1f)
             val existingNoise = noisePlayers[soundId]
-            if (existingNoise != null && existingNoise.isReady()) {
-                existingNoise.setVolume(effective)
-                if (_state.value.isPlaying && !existingNoise.isPlaying) existingNoise.start()
-                return
+            if (existingNoise != null) {
+                if (existingNoise.isReady()) {
+                    existingNoise.setVolume(effective)
+                    if (_state.value.isPlaying && !existingNoise.isPlaying) existingNoise.start()
+                    return
+                } else {
+                    noisePlayers.remove(soundId)?.release()
+                }
             }
-            existingNoise?.release()
-            val created = ProceduralNoisePlayer(noiseType)
-            if (created.isReady()) {
-                noisePlayers[soundId] = created
-                created.setVolume(effective)
-                if (_state.value.isPlaying) created.start()
-                return
+            if (pendingJobs.containsKey(soundId)) return
+            val token = beginSoundToken(soundId)
+            val noiseHolder = arrayOfNulls<ProceduralNoisePlayer>(1)
+            val mediaHolder = arrayOfNulls<MediaPlayer>(1)
+            var noiseAttached = false
+            var mediaAttached = false
+            val job = scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        noiseHolder[0] = ProceduralNoisePlayer(noiseType)
+                    }
+                    val created = noiseHolder[0]
+                    val current = _state.value
+                    if (!isTokenActive(soundId, token) || soundId !in current.selectedVolumes) {
+                        return@launch
+                    }
+                    if (created != null && created.isReady()) {
+                        noisePlayers.remove(soundId)?.release()
+                        noisePlayers[soundId] = created
+                        noiseAttached = true
+                        val latestVol = current.selectedVolumes[soundId] ?: targetVolume
+                        created.setVolume((latestVol * masterFactor).coerceIn(0f, 1f))
+                        if (current.isPlaying) created.start()
+                        return@launch
+                    }
+                    // Fall through to bundled/cached MediaPlayer only if AudioTrack init fails
+                    mediaAttached = prepareMediaPlayerSuspend(soundId, token, mediaHolder)
+                } finally {
+                    if (isTokenActive(soundId, token)) {
+                        pendingJobs.remove(soundId)
+                    }
+                    if (!noiseAttached) {
+                        noiseHolder[0]?.release()
+                    }
+                    if (!mediaAttached) {
+                        mediaHolder[0]?.let { p ->
+                            runCatching {
+                                p.reset()
+                                p.release()
+                            }
+                        }
+                    }
+                }
             }
-            created.release()
-            // Fall through to bundled/cached MediaPlayer only if AudioTrack init fails
+            if (job.isActive) {
+                pendingJobs[soundId] = job
+            }
+            return
         }
 
         val existing = players[soundId]
@@ -578,71 +652,119 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             val v = (targetVolume * masterFactor).coerceIn(0f, 1f)
             runCatching {
                 existing.setVolume(v, v)
-                if (!existing.isPlaying) existing.start()
+                if (_state.value.isPlaying && !existing.isPlaying) existing.start()
             }
             return
         }
 
-        val item = AmbientCatalog.byId[soundId] ?: return
+        if (pendingJobs.containsKey(soundId)) return
+        if (!AmbientCatalog.byId.containsKey(soundId)) return
+        val token = beginSoundToken(soundId)
+        val mediaHolder = arrayOfNulls<MediaPlayer>(1)
+        var mediaAttached = false
+        val job = scope.launch {
+            try {
+                mediaAttached = prepareMediaPlayerSuspend(soundId, token, mediaHolder)
+            } finally {
+                if (isTokenActive(soundId, token)) {
+                    pendingJobs.remove(soundId)
+                }
+                if (!mediaAttached) {
+                    mediaHolder[0]?.let { p ->
+                        runCatching {
+                            p.reset()
+                            p.release()
+                        }
+                    }
+                }
+            }
+        }
+        if (job.isActive) {
+            pendingJobs[soundId] = job
+        }
+    }
+
+    private suspend fun prepareMediaPlayerSuspend(
+        soundId: String,
+        token: Long,
+        mediaHolder: Array<MediaPlayer?>
+    ): Boolean {
+        val item = AmbientCatalog.byId[soundId] ?: return false
         if (item.bundledRawRes != null) {
-            val player = createPlayerFromRaw(item.bundledRawRes)
-            if (player != null) {
+            withContext(Dispatchers.IO) {
+                mediaHolder[0] = createPlayerFromRaw(item.bundledRawRes)
+            }
+            if (!isTokenActive(soundId, token) || soundId !in _state.value.selectedVolumes) {
+                return false
+            }
+            val player = mediaHolder[0]
+            return if (player != null) {
                 attachAndStart(soundId, player)
+                true
             } else {
                 markError(soundId)
+                false
             }
-            return
         }
 
         val cachedFile = File(cacheDir, "${item.id}.${item.fileExtension}")
-        if (cachedFile.exists() && cachedFile.length() > 1024L) {
-            val player = createPlayerFromFile(cachedFile)
-            if (player != null) {
-                attachAndStart(soundId, player)
-                return
-            } else {
-                cachedFile.delete()
+        withContext(Dispatchers.IO) {
+            if (cachedFile.exists() && cachedFile.length() > 1024L) {
+                val p = createPlayerFromFile(cachedFile)
+                if (p != null) {
+                    mediaHolder[0] = p
+                } else {
+                    cachedFile.delete()
+                }
             }
         }
+        if (!isTokenActive(soundId, token) || soundId !in _state.value.selectedVolumes) {
+            return false
+        }
+        mediaHolder[0]?.let { cachedPlayer ->
+            attachAndStart(soundId, cachedPlayer)
+            return true
+        }
 
-        if (downloadJobs.containsKey(soundId)) return
         _state.value = _state.value.copy(
             loadingIds = _state.value.loadingIds + soundId,
             errorIds = _state.value.errorIds - soundId
         )
-        val job = scope.launch {
-            val downloaded = withContext(Dispatchers.IO) {
-                downloadToCache(item, cachedFile)
-            }
-            downloadJobs.remove(soundId)
-            val current = _state.value
-            if (soundId !in current.selectedVolumes) {
-                _state.value = current.copy(loadingIds = current.loadingIds - soundId)
-                return@launch
-            }
+        withContext(Dispatchers.IO) {
+            val downloaded = downloadToCache(item, cachedFile)
             if (downloaded != null) {
-                val player = createPlayerFromFile(downloaded)
-                if (player != null) {
-                    _state.value = _state.value.copy(
-                        loadingIds = _state.value.loadingIds - soundId,
-                        errorIds = _state.value.errorIds - soundId
-                    )
-                    if (_state.value.isPlaying) {
-                        attachAndStart(soundId, player)
-                    } else {
-                        players[soundId] = player
-                    }
-                    return@launch
-                }
+                mediaHolder[0] = createPlayerFromFile(downloaded)
             }
-            markError(soundId)
         }
-        downloadJobs[soundId] = job
+        val current = _state.value
+        if (!isTokenActive(soundId, token)) return false
+        if (soundId !in current.selectedVolumes) {
+            _state.value = current.copy(loadingIds = current.loadingIds - soundId)
+            return false
+        }
+        val player = mediaHolder[0]
+        if (player != null) {
+            _state.value = current.copy(
+                loadingIds = current.loadingIds - soundId,
+                errorIds = current.errorIds - soundId
+            )
+            attachAndStart(soundId, player)
+            return true
+        }
+        markError(soundId)
+        return false
     }
 
     private fun attachAndStart(soundId: String, player: MediaPlayer) {
         val currentVol = _state.value.selectedVolumes[soundId] ?: 0.5f
         val effective = (currentVol * masterFactor).coerceIn(0f, 1f)
+        players.remove(soundId)?.let { old ->
+            runCatching {
+                if (old.isPlaying) old.stop()
+                old.reset()
+                old.release()
+            }
+        }
         players[soundId] = player
         runCatching {
             player.setVolume(effective, effective)
@@ -693,35 +815,40 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             .build()
 
     private fun createPlayerFromRaw(resId: Int): MediaPlayer? {
+        var player: MediaPlayer? = null
         return try {
             val afd = appContext.resources.openRawResourceFd(resId) ?: return null
-            MediaPlayer().apply {
-                setAudioAttributes(buildAudioAttributes())
-                afd.use { d ->
-                    setDataSource(d.fileDescriptor, d.startOffset, d.length)
-                }
-                isLooping = true
-                prepare()
+            player = MediaPlayer()
+            player.setAudioAttributes(buildAudioAttributes())
+            afd.use { d ->
+                player.setDataSource(d.fileDescriptor, d.startOffset, d.length)
             }
+            player.isLooping = true
+            player.prepare()
+            player
         } catch (_: Throwable) {
+            runCatching { player?.release() }
             null
         }
     }
 
     private fun createPlayerFromFile(file: File): MediaPlayer? {
+        var player: MediaPlayer? = null
         return try {
-            MediaPlayer().apply {
-                setAudioAttributes(buildAudioAttributes())
-                setDataSource(file.absolutePath)
-                isLooping = true
-                prepare()
-            }
+            player = MediaPlayer()
+            player.setAudioAttributes(buildAudioAttributes())
+            player.setDataSource(file.absolutePath)
+            player.isLooping = true
+            player.prepare()
+            player
         } catch (_: Throwable) {
+            runCatching { player?.release() }
             null
         }
     }
 
     private fun releasePlayer(soundId: String) {
+        invalidateSound(soundId)
         noisePlayers.remove(soundId)?.release()
         players.remove(soundId)?.let { player ->
             runCatching {
@@ -737,6 +864,27 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         private const val KEY_FAVORITES = "favorite_sound_ids"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
         private const val KEY_TODOS = "focus_todos_json"
+
+        internal val defaultStarterMixes: List<AmbientStarterMix> = listOf(
+            AmbientStarterMix(
+                id = "deep_focus",
+                name = "Deep focus",
+                description = "Brown noise · Light rain",
+                volumes = mapOf("brown-noise" to 0.50f, "light-rain" to 0.35f)
+            ),
+            AmbientStarterMix(
+                id = "rainy_cafe",
+                name = "Rainy café",
+                description = "Café · Rain on window",
+                volumes = mapOf("cafe" to 0.75f, "rain-on-window" to 0.15f)
+            ),
+            AmbientStarterMix(
+                id = "slow_evening",
+                name = "Slow evening",
+                description = "Waves · Campfire",
+                volumes = mapOf("waves" to 0.50f, "campfire" to 0.35f)
+            )
+        )
 
         @Volatile
         private var instance: AmbientSoundManager? = null

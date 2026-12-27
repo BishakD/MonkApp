@@ -1,5 +1,6 @@
 package com.brainguard.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,8 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,23 +54,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +88,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.brainguard.app.pomodoro.AmbientSoundItem
-import com.brainguard.app.pomodoro.AmbientSoundState
 import com.brainguard.app.pomodoro.PomodoroActiveState
 import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroSchedule
@@ -91,6 +97,60 @@ import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val CategoryStemBrush: Brush = Brush.verticalGradient(
+    listOf(Color.Transparent, NothingColors.HairlineStrong)
+)
+
+private val SelectedCardBorder = Color(0xFF52525B)
+private val InactiveCardBg = Color(0xFF060606)
+private val ErrorCardBorder = NothingColors.Red.copy(alpha = 0.65f)
+private val SliderTrackEnabled = Color(0xFF3F3F46)
+private val SliderTrackDisabled = Color(0xFF27272A)
+private val SliderThumbDisabled = Color(0xFF52525B)
+private val SearchDropdownShape = RoundedCornerShape(14.dp)
+
+private var cachedHatchBrush: ShaderBrush? = null
+private var cachedHatchKey: Long = -1L
+
+/**
+ * Rasterizes a single seamless diagonal hatch tile once per density and reuses it across
+ * every inactive [MoodistSoundCard] so scrolling draws 1 textured quad instead of ~25 AA paths.
+ */
+private fun getDiagonalHatchBrush(stepPx: Float, strokePx: Float): ShaderBrush {
+    val tilePx = stepPx.roundToInt().coerceAtLeast(2)
+    val strokeQ = (strokePx * 100f).roundToInt().coerceAtLeast(1)
+    val key = (tilePx.toLong() shl 32) or (strokeQ.toLong() and 0xFFFFFFFFL)
+    val existing = cachedHatchBrush
+    if (existing != null && cachedHatchKey == key) return existing
+
+    val bitmap = Bitmap.createBitmap(tilePx, tilePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(0x14, 0xFF, 0xFF, 0xFF)
+        strokeWidth = strokePx
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.BUTT
+    }
+    val s = tilePx.toFloat()
+    // Slope -1 diagonals: x + y = k * s (k = 0, 1, 2) so AA edges tile seamlessly in X and Y.
+    for (k in 0..2) {
+        val c = k * s
+        canvas.drawLine(-s, c + s, c + s, -s, paint)
+    }
+    val shader = ImageShader(
+        image = bitmap.asImageBitmap(),
+        tileModeX = TileMode.Repeated,
+        tileModeY = TileMode.Repeated
+    )
+    return ShaderBrush(shader).also {
+        cachedHatchKey = key
+        cachedHatchBrush = it
+    }
+}
 
 /**
  * Moodist-style category header with vertical hairline stem, circular icon badge,
@@ -101,23 +161,20 @@ fun MoodistCategoryHeader(
     title: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
-    stemHeight: Dp = 52.dp
+    stemHeight: Dp = 52.dp,
+    topSpacing: Dp = 0.dp
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 14.dp)
+            .padding(top = topSpacing, bottom = 14.dp)
     ) {
         Box(
             modifier = Modifier
                 .width(1.dp)
                 .height(stemHeight)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, NothingColors.HairlineStrong)
-                    )
-                )
+                .background(CategoryStemBrush)
         )
         Box(
             contentAlignment = Alignment.Center,
@@ -148,7 +205,7 @@ fun MoodistCategoryHeader(
 
 /**
  * Sharp-cornered Moodist ambient sound card adapted for mobile AMOLED:
- * - Left 44.dp icon strip with subtle diagonal hairline hatching (inactive) that flips
+ * - Left 44.dp icon strip with cached diagonal hairline hatch tile (inactive) that flips
  *   to solid white (#FFFFFF) with black icon when active.
  * - Right side shows title, heart favorite toggle, and crisp minimal volume slider.
  */
@@ -160,22 +217,20 @@ fun MoodistSoundCard(
     isError: Boolean,
     isFavorite: Boolean,
     volume: Float,
-    onToggle: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onVolumeChange: (Float) -> Unit,
+    onToggle: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onVolumeChange: (String, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val cardBorderColor = when {
-        isError -> NothingColors.Red.copy(alpha = 0.65f)
-        isSelected -> Color(0xFF52525B)
+        isError -> ErrorCardBorder
+        isSelected -> SelectedCardBorder
         else -> NothingColors.Hairline
     }
-    val cardBg = if (isSelected) NothingColors.Surface1 else Color(0xFF060606)
-    val iconStripBg = if (isSelected) NothingColors.White else Color.Transparent
+    val cardBg = if (isSelected) NothingColors.Surface1 else InactiveCardBg
     val iconTint = if (isSelected) NothingColors.Black else NothingColors.TextDim
     val titleColor = if (isSelected) NothingColors.White else NothingColors.GreyDim
-    val tapInt = remember(item.id) { MutableInteractionSource() }
 
     Row(
         modifier = modifier
@@ -183,57 +238,27 @@ fun MoodistSoundCard(
             .background(cardBg)
             .border(1.dp, cardBorderColor)
             .clickable(
-                interactionSource = tapInt,
+                interactionSource = null,
                 indication = null,
                 onClick = {
                     performCrispHaptic(context, strong = false)
-                    onToggle()
+                    onToggle(item.id)
                 }
             )
     ) {
-        // Left icon strip with cached diagonal hatching path when inactive
+        // Left icon strip with shared cached diagonal hatch ShaderBrush when inactive
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .width(44.dp)
                 .fillMaxHeight()
-                .background(iconStripBg)
                 .then(
                     if (!isSelected) {
-                        Modifier.drawWithCache {
-                            val step = 6.dp.toPx()
-                            val stroke = Stroke(width = 1.dp.toPx())
-                            val hatchColor = Color(0x14FFFFFF)
-                            val w = size.width
-                            val h = size.height
-                            val path = Path().apply {
-                                var x = -h
-                                while (x < w + h) {
-                                    // Clip each diagonal segment analytically into [0..w] x [0..h]
-                                    val x0 = x
-                                    val y0 = h
-                                    val x1 = x + h
-                                    val y1 = 0f
-                                    var t0 = 0f
-                                    var t1 = 1f
-                                    val dx = x1 - x0
-                                    if (dx > 0f) {
-                                        if (x0 < 0f) t0 = (-x0 / dx).coerceAtLeast(t0)
-                                        if (x1 > w) t1 = ((w - x0) / dx).coerceAtMost(t1)
-                                    }
-                                    if (t1 > t0) {
-                                        moveTo(x0 + dx * t0, y0 + (y1 - y0) * t0)
-                                        lineTo(x0 + dx * t1, y0 + (y1 - y0) * t1)
-                                    }
-                                    x += step
-                                }
-                            }
-                            onDrawBehind {
-                                drawPath(path = path, color = hatchColor, style = stroke)
-                            }
+                        Modifier.drawBehind {
+                            drawRect(brush = getDiagonalHatchBrush(6.dp.toPx(), 1.dp.toPx()))
                         }
                     } else {
-                        Modifier
+                        Modifier.background(NothingColors.White)
                     }
                 )
         ) {
@@ -299,18 +324,16 @@ fun MoodistSoundCard(
                         .padding(top = 3.dp, end = 2.dp)
                 )
 
-                val favInt = remember(item.id) { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(26.dp)
-                        .expressivePressScale(favInt, 0.84f)
                         .clickable(
-                            interactionSource = favInt,
+                            interactionSource = null,
                             indication = null,
                             onClick = {
                                 performCrispHaptic(context, strong = false)
-                                onToggleFavorite()
+                                onToggleFavorite(item.id)
                             }
                         )
                 ) {
@@ -341,30 +364,74 @@ private fun SlimVolumeSlider(
     soundId: String,
     value: Float,
     enabled: Boolean,
-    onValueChange: (Float) -> Unit,
+    onValueChange: (String, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clamped = value.coerceIn(0f, 1f)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .height(18.dp)
             .then(
                 if (enabled) {
-                    Modifier
-                        .pointerInput(soundId) {
-                            detectTapGestures { offset ->
-                                val v = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-                                onValueChange(v)
+                    Modifier.pointerInput(soundId) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val w = size.width.coerceAtLeast(1)
+                            var totalX = 0f
+                            var totalY = 0f
+                            var dragging = false
+                            var aborted = false
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val changes = event.changes
+                                var change: PointerInputChange? = null
+                                for (i in changes.indices) {
+                                    if (changes[i].id == down.id) {
+                                        change = changes[i]
+                                        break
+                                    }
+                                }
+                                if (change == null) break
+                                if (!change.pressed) {
+                                    if (!aborted) {
+                                        if (!dragging) {
+                                            val v = (change.position.x / w).coerceIn(0.05f, 1f)
+                                            currentOnValueChange(soundId, v)
+                                        }
+                                        change.consume()
+                                    }
+                                    break
+                                }
+                                if (change.isConsumed && !dragging) {
+                                    aborted = true
+                                    break
+                                }
+                                val delta = change.positionChange()
+                                totalX += delta.x
+                                totalY += delta.y
+                                if (!dragging) {
+                                    if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
+                                        aborted = true
+                                        break
+                                    }
+                                    if (abs(totalX) > slop && abs(totalX) >= abs(totalY)) {
+                                        dragging = true
+                                        change.consume()
+                                        val v = (change.position.x / w).coerceIn(0.05f, 1f)
+                                        currentOnValueChange(soundId, v)
+                                    }
+                                } else {
+                                    change.consume()
+                                    val v = (change.position.x / w).coerceIn(0.05f, 1f)
+                                    currentOnValueChange(soundId, v)
+                                }
                             }
                         }
-                        .pointerInput(soundId) {
-                            detectHorizontalDragGestures { change, _ ->
-                                change.consume()
-                                val v = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-                                onValueChange(v)
-                            }
-                        }
+                    }
                 } else {
                     Modifier
                 }
@@ -379,7 +446,7 @@ private fun SlimVolumeSlider(
 
             // Background track
             drawLine(
-                color = if (enabled) Color(0xFF3F3F46) else Color(0xFF27272A),
+                color = if (enabled) SliderTrackEnabled else SliderTrackDisabled,
                 start = Offset(thumbR, centerY),
                 end = Offset(size.width - thumbR, centerY),
                 strokeWidth = trackH,
@@ -397,7 +464,7 @@ private fun SlimVolumeSlider(
             }
             // Circular thumb
             drawCircle(
-                color = if (enabled) NothingColors.White else Color(0xFF52525B),
+                color = if (enabled) NothingColors.White else SliderThumbDisabled,
                 radius = thumbR,
                 center = Offset(thumbX, centerY)
             )
@@ -468,7 +535,8 @@ fun ExpandingFocusSearchBar(
     maxExpandedWidth: Dp,
     maxDropdownHeight: Dp,
     allSounds: List<AmbientSoundItem>,
-    ambientState: AmbientSoundState,
+    selectedIds: Set<String>,
+    favoriteIds: Set<String>,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -485,14 +553,15 @@ fun ExpandingFocusSearchBar(
         label = "searchPillWidth"
     )
 
-    val filteredSounds = remember(query, allSounds) {
-        val trimmed = query.trim().lowercase()
-        if (trimmed.isEmpty()) {
-            allSounds
+    val filteredSounds = remember(expanded, query, allSounds) {
+        if (!expanded) {
+            emptyList()
         } else {
-            allSounds.filter {
-                it.label.lowercase().contains(trimmed) ||
-                    it.categoryTitle.lowercase().contains(trimmed)
+            val trimmed = query.trim().lowercase(Locale.ROOT)
+            if (trimmed.isEmpty()) {
+                allSounds
+            } else {
+                allSounds.filter { it.searchKey.contains(trimmed) }
             }
         }
     }
@@ -524,9 +593,8 @@ fun ExpandingFocusSearchBar(
                 )
                 .then(
                     if (!expanded) {
-                        val openInt = remember { MutableInteractionSource() }
                         Modifier.clickable(
-                            interactionSource = openInt,
+                            interactionSource = null,
                             indication = null,
                             onClick = {
                                 performCrispHaptic(context, strong = false)
@@ -583,14 +651,13 @@ fun ExpandingFocusSearchBar(
                     )
                 }
                 Spacer(Modifier.width(6.dp))
-                val closeInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
                         .clickable(
-                            interactionSource = closeInt,
+                            interactionSource = null,
                             indication = null,
                             onClick = {
                                 performCrispHaptic(context, strong = false)
@@ -614,15 +681,14 @@ fun ExpandingFocusSearchBar(
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
             exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase))
         ) {
-            val shape = RoundedCornerShape(14.dp)
             Column(
                 modifier = Modifier
                     .padding(top = 8.dp)
                     .width(maxExpandedWidth)
                     .heightIn(max = maxDropdownHeight)
-                    .clip(shape)
+                    .clip(SearchDropdownShape)
                     .background(NothingColors.Surface1)
-                    .border(1.dp, NothingColors.HairlineStrong, shape)
+                    .border(1.dp, NothingColors.HairlineStrong, SearchDropdownShape)
             ) {
                 if (filteredSounds.isEmpty()) {
                     Text(
@@ -641,17 +707,20 @@ fun ExpandingFocusSearchBar(
                             .fillMaxWidth()
                             .padding(vertical = 6.dp)
                     ) {
-                        items(filteredSounds, key = { "search_${it.id}" }) { sound ->
-                            val selected = sound.id in ambientState.selectedVolumes
-                            val fav = sound.id in ambientState.favoriteIds
-                            val rowInt = remember(sound.id) { MutableInteractionSource() }
+                        items(
+                            items = filteredSounds,
+                            key = { "search_${it.id}" },
+                            contentType = { "search_result" }
+                        ) { sound ->
+                            val selected = sound.id in selectedIds
+                            val fav = sound.id in favoriteIds
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(if (selected) NothingColors.Surface2 else Color.Transparent)
                                     .clickable(
-                                        interactionSource = rowInt,
+                                        interactionSource = null,
                                         indication = null,
                                         onClick = {
                                             performCrispHaptic(context, strong = true)
@@ -704,13 +773,12 @@ fun ExpandingFocusSearchBar(
                                             .size(16.dp)
                                     )
                                 }
-                                val favInt = remember(sound.id) { MutableInteractionSource() }
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clickable(
-                                            interactionSource = favInt,
+                                            interactionSource = null,
                                             indication = null,
                                             onClick = {
                                                 performCrispHaptic(context, false)

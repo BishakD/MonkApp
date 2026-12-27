@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -108,9 +109,17 @@ class AmbientPlaybackService : Service() {
     private fun observeAmbientState() {
         stateJob?.cancel()
         stateJob = scope.launch {
-            manager.state.collectLatest { state ->
-                applyNotification(state)
-            }
+            manager.state
+                .distinctUntilChanged { old, new ->
+                    old.isPlaying == new.isPlaying &&
+                        old.activeMixId == new.activeMixId &&
+                        old.selectedVolumes.keys == new.selectedVolumes.keys &&
+                        old.sleepTimerEndMillis == new.sleepTimerEndMillis &&
+                        (old.activeMixId == null || old.customPresets == new.customPresets)
+                }
+                .collectLatest { state ->
+                    applyNotification(state)
+                }
         }
     }
 
@@ -289,14 +298,23 @@ class AmbientPlaybackService : Service() {
 
     /** Decode a compact square crop of the Focus hero artwork for smooth Binder IPC. */
     private fun loadCroppedArtwork(): Bitmap? {
+        artworkBitmap?.takeIf { !it.isRecycled }?.let { return it }
         return try {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(resources, R.drawable.focus_hero_bg, boundsOpts)
+            val targetSize = 512
+            var sampleSize = 1
+            val minDim = minOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            while (minDim / (sampleSize * 2) >= targetSize) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = BitmapFactory.decodeResource(resources, R.drawable.focus_hero_bg, opts) ?: return null
             val side = minOf(decoded.width, decoded.height)
             val x = ((decoded.width - side) * 0.56f).toInt().coerceIn(0, decoded.width - side)
             val y = ((decoded.height - side) / 2).coerceIn(0, decoded.height - side)
             val square = Bitmap.createBitmap(decoded, x, y, side, side)
-            val scaled = Bitmap.createScaledBitmap(square, 512, 512, true)
+            val scaled = Bitmap.createScaledBitmap(square, targetSize, targetSize, true)
             if (square !== decoded && square !== scaled) square.recycle()
             if (decoded !== scaled && !decoded.isRecycled) decoded.recycle()
             scaled

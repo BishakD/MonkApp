@@ -57,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -873,9 +874,10 @@ private fun LeaderboardRow(
                 entry.isYou -> Color.White
                 else -> BrainColors.TextMuted
             },
-            fontFamily = com.brainguard.app.ui.theme.NothingFonts.DotMatrix,
+            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Sans,
             fontSize = 16.sp,
-            fontWeight = FontWeight.Normal,
+            fontWeight = FontWeight.Medium,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(30.dp)
         )
 
@@ -901,10 +903,11 @@ private fun LeaderboardRow(
         } else {
             Text(
                 text = "${entry.count}",
-                fontFamily = com.brainguard.app.ui.theme.NothingFonts.DotMatrix,
+                fontFamily = com.brainguard.app.ui.theme.NothingFonts.Sans,
                 color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
                 fontSize = 23.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
     }
@@ -1914,29 +1917,22 @@ private fun FriendDetailSheet(
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(
-                    com.brainguard.app.ui.components.annotatedDotNumbers(
-                        "■ You ($myTodayReels / $myDailyLimit today)",
-                        digitFontSize = 12.5.sp
-                    ),
+                    "■ You ($myTodayReels / $myDailyLimit today)",
                     color = BrainColors.CreamTop,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
                 Text(
                     if (friendInactive) {
-                        com.brainguard.app.ui.components.annotatedDotNumbers(
-                            "■ @${friend.profile.username} (Uninstalled)",
-                            digitFontSize = 12.5.sp
-                        )
+                        "■ @${friend.profile.username} (Uninstalled)"
                     } else {
-                        com.brainguard.app.ui.components.annotatedDotNumbers(
-                            "■ @${friend.profile.username} (${friend.todayCount})",
-                            digitFontSize = 12.5.sp
-                        )
+                        "■ @${friend.profile.username} (${friend.todayCount})"
                     },
                     color = if (friendInactive) BrainColors.TextMuted else BrainColors.StreakOrange,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
             }
 
@@ -1945,12 +1941,10 @@ private fun FriendDetailSheet(
                 Text("Today's Breakdown (shared)", color = BrainColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    com.brainguard.app.ui.components.annotatedDotNumbers(
-                        "Instagram: ${todayEntry.igReels ?: 0} · YouTube Shorts: ${todayEntry.ytReels ?: 0} · Facebook: ${todayEntry.fbReels ?: 0} · Snapchat: ${todayEntry.snapReels ?: 0} · TikTok: ${todayEntry.tiktokReels ?: 0}",
-                        digitFontSize = 13.5.sp
-                    ),
+                    "Instagram: ${todayEntry.igReels ?: 0} · YouTube Shorts: ${todayEntry.ytReels ?: 0} · Facebook: ${todayEntry.fbReels ?: 0} · Snapchat: ${todayEntry.snapReels ?: 0} · TikTok: ${todayEntry.tiktokReels ?: 0}",
                     color = BrainColors.TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
             }
 

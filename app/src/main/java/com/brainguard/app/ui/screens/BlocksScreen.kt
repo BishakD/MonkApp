@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -76,6 +77,7 @@ import com.brainguard.app.ui.theme.NothingFonts
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 /**
@@ -112,14 +114,17 @@ fun BlocksScreen(
 
     LaunchedEffect(settings.strictLockUntilMillis, settings.reelsLockUntilMillis, settings.sleepWindowEnabled) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
-            if (!settings.isStrictLockActive(nowMillis) &&
-                !settings.isReelsLockActive(nowMillis) &&
-                !settings.sleepWindowEnabled
-            ) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            val hasCountdown = settings.isStrictLockActive(now) || settings.isReelsLockActive(now)
+            if (hasCountdown) {
+                delay(1000L)
+            } else if (settings.sleepWindowEnabled) {
+                val msToNextMinute = 60_000L - (now % 60_000L)
+                delay(msToNextMinute.coerceAtLeast(250L) + 50L)
+            } else {
                 break
             }
-            delay(1000L)
         }
     }
 
@@ -127,7 +132,10 @@ fun BlocksScreen(
     val reelsLockActive = settings.isReelsLockActive(nowMillis)
     val anyLocked = strictActive || reelsLockActive
     val strictRemaining = (settings.strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
-    val sleepActiveNow = BlockEvaluator.isSleepWindowActive(settings)
+    val sleepActiveNow = BlockEvaluator.isSleepWindowActive(
+        settings,
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
+    )
 
     val addRuleInteraction = remember { MutableInteractionSource() }
     val strictAppsInteraction = remember { MutableInteractionSource() }
@@ -991,11 +999,12 @@ private fun SleepTimeStepper(
         Spacer(Modifier.width(12.dp))
         Text(
             text = valueText.uppercase(),
-            fontFamily = NothingFonts.DotMatrix,
+            fontFamily = NothingFonts.Sans,
             color = NothingColors.White,
             fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(86.dp)
         )
         Spacer(Modifier.width(12.dp))

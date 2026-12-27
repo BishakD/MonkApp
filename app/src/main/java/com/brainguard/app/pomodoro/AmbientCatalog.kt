@@ -1,6 +1,7 @@
 package com.brainguard.app.pomodoro
 
 import androidx.annotation.RawRes
+import androidx.compose.runtime.Immutable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.WindPower
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.brainguard.app.R
 
+@Immutable
 data class AmbientSoundItem(
     val id: String,
     val label: String,
@@ -72,7 +74,8 @@ data class AmbientSoundItem(
     val categoryTitle: String,
     val relativePath: String,
     val icon: ImageVector,
-    @RawRes val bundledRawRes: Int? = null
+    @RawRes val bundledRawRes: Int? = null,
+    val searchKey: String = "${label.lowercase(java.util.Locale.ROOT)}\n${categoryTitle.lowercase(java.util.Locale.ROOT)}"
 ) {
     val fileExtension: String
         get() = relativePath.substringAfterLast('.', "mp3")
@@ -84,6 +87,7 @@ data class AmbientSoundItem(
         )
 }
 
+@Immutable
 data class AmbientSoundCategory(
     val id: String,
     val title: String,

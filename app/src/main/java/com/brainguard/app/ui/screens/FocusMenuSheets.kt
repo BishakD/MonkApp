@@ -685,7 +685,11 @@ fun TodoChecklistDialog(
                             .fillMaxWidth()
                             .heightIn(max = 320.dp)
                     ) {
-                        items(ambientState.todos, key = { it.id }) { item ->
+                        items(
+                            items = ambientState.todos,
+                            key = { it.id },
+                            contentType = { "todo_item" }
+                        ) { item ->
                             val rowInt = remember(item.id) { MutableInteractionSource() }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

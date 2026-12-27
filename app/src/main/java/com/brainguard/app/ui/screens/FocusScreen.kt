@@ -89,7 +89,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -102,6 +104,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
@@ -123,11 +126,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -172,10 +177,62 @@ import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private const val DEFAULT_VISIBLE_SOUNDS = 8
+
+@Immutable
+private data class SoundRow(
+    val key: String,
+    val first: AmbientSoundItem,
+    val second: AmbientSoundItem? = null
+)
+
+@Immutable
+private data class SoundCardUiState(
+    val isSelected: Boolean,
+    val isLoading: Boolean,
+    val isError: Boolean,
+    val isFavorite: Boolean,
+    val volume: Float
+)
+
+private fun List<AmbientSoundItem>.toSoundRows(prefix: String): List<SoundRow> {
+    if (isEmpty()) return emptyList()
+    val result = ArrayList<SoundRow>((size + 1) / 2)
+    var i = 0
+    while (i < size) {
+        val first = this[i]
+        val second = if (i + 1 < size) this[i + 1] else null
+        val key = if (second != null) "${prefix}_${first.id}_${second.id}" else "${prefix}_${first.id}"
+        result.add(SoundRow(key = key, first = first, second = second))
+        i += 2
+    }
+    return result
+}
+
+private val FullCategoryRows: Map<String, List<SoundRow>> = AmbientCatalog.categories.associate { cat ->
+    cat.id to cat.sounds.toSoundRows("row_${cat.id}")
+}
+
+private val CollapsedCategoryRows: Map<String, List<SoundRow>> = AmbientCatalog.categories.associate { cat ->
+    cat.id to cat.sounds.take(DEFAULT_VISIBLE_SOUNDS).toSoundRows("row_${cat.id}")
+}
+
+private val OverflowSoundIds: Map<String, Set<String>> = AmbientCatalog.categories
+    .filter { it.sounds.size > DEFAULT_VISIBLE_SOUNDS }
+    .associate { cat ->
+        cat.id to cat.sounds.drop(DEFAULT_VISIBLE_SOUNDS).mapTo(HashSet()) { it.id }
+    }
+
+private val SOUNDWAVE_BAR_HEIGHTS = floatArrayOf(0.28f, 0.52f, 0.80f, 1.0f, 0.72f, 0.48f, 0.26f)
+private val PopoverShape = RoundedCornerShape(10.dp)
+private val EmptyStringSet: Set<String> = emptySet()
 
 /** Cached top-level hero gradient brush so scrolling never reallocates shaders. */
 private val HeroScrimBrush: Brush = Brush.verticalGradient(
@@ -258,8 +315,14 @@ fun FocusScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val activeState by pomodoroManager.activeState.collectAsState()
-    val ambientState by ambientSoundManager.state.collectAsState()
+    val configuration = LocalConfiguration.current
+
+    // Collect without `by` delegation so FocusScreen's root body never reads full state objects!
+    val activeStateState = pomodoroManager.activeState.collectAsState()
+    val ambientStateState = ambientSoundManager.state.collectAsState()
+    val ambientStateProvider: () -> AmbientSoundState = remember(ambientStateState) {
+        { ambientStateState.value }
+    }
 
     var showMixPopover by remember { mutableStateOf(false) }
     var showActiveSoundsPopover by remember { mutableStateOf(false) }
@@ -271,23 +334,24 @@ fun FocusScreen(
     var searchQuery by remember { mutableStateOf("") }
     val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
 
+    var rootWidthPx by remember { mutableIntStateOf(0) }
+    var rootHeightPx by remember { mutableIntStateOf(0) }
+
     val listState = rememberLazyListState()
-    val currentActive = activeState
-    val isPomodoroRunning = currentActive != null && currentActive.status != PomodoroStatus.COMPLETED
-    val isPomodoroCompleted = currentActive?.status == PomodoroStatus.COMPLETED
+    val activeStatus by remember(activeStateState) {
+        derivedStateOf { activeStateState.value?.status }
+    }
+    val isPomodoroRunning = activeStatus != null && activeStatus != PomodoroStatus.COMPLETED
+    val isPomodoroCompleted = activeStatus == PomodoroStatus.COMPLETED
 
-    val favoriteItems = remember(ambientState.favoriteOrder) {
-        ambientState.favoriteOrder.mapNotNull { AmbientCatalog.byId[it] }
+    val favoriteOrder by remember(ambientStateState) {
+        derivedStateOf { ambientStateState.value.favoriteOrder }
     }
-    val favRows = remember(favoriteItems) { favoriteItems.chunked(2) }
-    val fullCategoryRows = remember {
-        AmbientCatalog.categories.associate { cat -> cat.id to cat.sounds.chunked(2) }
-    }
-    val collapsedCategoryRows = remember {
-        AmbientCatalog.categories.associate { cat -> cat.id to cat.sounds.take(DEFAULT_VISIBLE_SOUNDS).chunked(2) }
+    val favRows = remember(favoriteOrder) {
+        favoriteOrder.mapNotNull { AmbientCatalog.byId[it] }.toSoundRows("fav_row")
     }
 
-    LaunchedEffect(currentActive?.status) {
+    LaunchedEffect(activeStatus) {
         pomodoroManager.ensureServiceSynced()
     }
 
@@ -321,7 +385,7 @@ fun FocusScreen(
         }
     }
 
-    // Stable callbacks so sound cards skip recomposition when unrelated state changes
+    // Stable callbacks passed straight through to MoodistSoundCard with zero per-row wrapping
     val onToggleSound = remember(ambientSoundManager) {
         { id: String -> ambientSoundManager.toggleSound(id) }
     }
@@ -332,10 +396,60 @@ fun FocusScreen(
         { id: String, vol: Float -> ambientSoundManager.setSoundVolume(id, vol) }
     }
 
-    BoxWithConstraints(
+    val maxWidthDp = if (rootWidthPx > 0) with(density) { rootWidthPx.toDp() } else configuration.screenWidthDp.dp
+    val maxHeightDp = if (rootHeightPx > 0) with(density) { rootHeightPx.toDp() } else configuration.screenHeightDp.dp
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topBarHeightDp = 58.dp
+    val heroHeightDp = maxHeightDp * 0.75f
+    val topBarCenterYDp = statusBarTopDp + 30.dp
+
+    val maxWidthPx = with(density) { maxWidthDp.toPx() }
+    val heroHeightPx = with(density) { heroHeightDp.toPx() }
+    val topBarCenterYPx = with(density) { topBarCenterYDp.toPx() }
+    val collapseRangePx = (heroHeightPx - with(density) { (statusBarTopDp + topBarHeightDp).toPx() })
+        .coerceAtLeast(1f)
+    val stickWindowPx = with(density) { 96.dp.toPx() }.coerceAtLeast(1f)
+
+    // Isolate the > 0 boundary via derivedStateOf so scrolling past rows 1..42 never invalidates chrome
+    val isPastHeroState = remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
+    val scrollPxProvider: () -> Float = remember(listState, isPastHeroState, heroHeightPx) {
+        {
+            if (isPastHeroState.value) {
+                heroHeightPx
+            } else {
+                listState.firstVisibleItemScrollOffset.toFloat()
+            }
+        }
+    }
+    val collapseProgressProvider: () -> Float = remember(scrollPxProvider, collapseRangePx) {
+        { (scrollPxProvider() / collapseRangePx).coerceIn(0f, 1f) }
+    }
+    val stickTProvider: () -> Float = remember(scrollPxProvider, heroHeightPx, topBarCenterYPx, stickWindowPx) {
+        {
+            val curCenterY = (heroHeightPx - scrollPxProvider()).coerceAtLeast(topBarCenterYPx)
+            val distToTop = (curCenterY - topBarCenterYPx).coerceAtLeast(0f)
+            (1f - distToTop / stickWindowPx).coerceIn(0f, 1f)
+        }
+    }
+
+    // Hero dial deterministic geometry so the morphing clock digits stay pixel-locked
+    val availForDialDp = (heroHeightDp - statusBarTopDp - topBarHeightDp - 44.dp).coerceAtLeast(260.dp)
+    val dialBlockTopDp = statusBarTopDp + topBarHeightDp + ((availForDialDp - 312.dp) / 2f).coerceAtLeast(4.dp)
+    val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
+
+    val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
+    val menuMaxHeightDp = (maxHeightDp - 326.dp).coerceAtLeast(220.dp)
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(NothingColors.Black)
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
+                if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
+            }
             .pointerInput(panelController) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -344,94 +458,78 @@ fun FocusScreen(
                     var totalX = 0f
                     var totalY = 0f
                     var draggingPanel = false
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (draggingPanel) {
-                                val vx = velocityTracker.calculateVelocity().x
-                                panelController.settleAfterDrag(velocityX = vx, openingGesture = true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
                             }
-                            break
-                        }
-                        if (change.isConsumed && !draggingPanel) {
-                            // Active slider or other horizontal control owns this touch
-                            break
-                        }
-                        val delta = change.positionChange()
-                        totalX += delta.x
-                        totalY += delta.y
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-
-                        if (!draggingPanel) {
-                            if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
-                                // Vertical scroll belongs to LazyColumn
+                            if (change == null) break
+                            if (!change.pressed) {
+                                if (draggingPanel) {
+                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    panelController.settleAfterDrag(velocityX = vx, openingGesture = true)
+                                }
                                 break
                             }
-                            if (totalX > slop && abs(totalX) > abs(totalY) * 1.2f) {
-                                draggingPanel = true
-                                change.consume()
-                                val width = panelController.panelWidthPx.coerceAtLeast(1f)
-                                val next = (totalX / width).coerceIn(0f, 1f)
-                                scope.launch { panelController.snapTo(next) }
+                            if (change.isConsumed && !draggingPanel) {
+                                // Active slider or other horizontal control owns this touch
+                                break
                             }
-                        } else {
-                            change.consume()
-                            val width = panelController.panelWidthPx.coerceAtLeast(1f)
-                            val next = (totalX / width).coerceIn(0f, 1f)
-                            scope.launch { panelController.snapTo(next) }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!draggingPanel) {
+                                if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
+                                    // Vertical scroll belongs to LazyColumn
+                                    break
+                                }
+                                if (totalX > slop && abs(totalX) > abs(totalY) * 1.2f) {
+                                    draggingPanel = true
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            panelController.snapTo(target)
+                                        }
+                                    }
+                                    val width = panelController.panelWidthPx.coerceAtLeast(1f)
+                                    ch.trySend((totalX / width).coerceIn(0f, 1f))
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                val width = panelController.panelWidthPx.coerceAtLeast(1f)
+                                dragChannel?.trySend((totalX / width).coerceIn(0f, 1f))
+                            }
                         }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
                     }
                 }
             }
     ) {
-        val maxWidthDp = maxWidth
-        val maxHeightDp = maxHeight
-        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val topBarHeightDp = 58.dp
-        val heroHeightDp = maxHeightDp * 0.75f
-        val topBarCenterYDp = statusBarTopDp + 30.dp
-
-        val maxWidthPx = with(density) { maxWidthDp.toPx() }
-        val heroHeightPx = with(density) { heroHeightDp.toPx() }
-        val topBarCenterYPx = with(density) { topBarCenterYDp.toPx() }
-        val collapseRangePx = (heroHeightPx - with(density) { (statusBarTopDp + topBarHeightDp).toPx() })
-            .coerceAtLeast(1f)
-        val stickWindowPx = with(density) { 96.dp.toPx() }.coerceAtLeast(1f)
-
-        // Read strictly inside draw/layout lambdas — NEVER inside FocusScreen's composable body
-        val scrollPxProvider: () -> Float = remember(listState, heroHeightPx) {
-            {
-                if (listState.firstVisibleItemIndex == 0) {
-                    listState.firstVisibleItemScrollOffset.toFloat()
-                } else {
-                    heroHeightPx
-                }
-            }
-        }
-        val collapseProgressProvider: () -> Float = remember(scrollPxProvider, collapseRangePx) {
-            { (scrollPxProvider() / collapseRangePx).coerceIn(0f, 1f) }
-        }
-        val stickTProvider: () -> Float = remember(scrollPxProvider, heroHeightPx, topBarCenterYPx, stickWindowPx) {
-            {
-                val curCenterY = (heroHeightPx - scrollPxProvider()).coerceAtLeast(topBarCenterYPx)
-                val distToTop = (curCenterY - topBarCenterYPx).coerceAtLeast(0f)
-                (1f - distToTop / stickWindowPx).coerceIn(0f, 1f)
-            }
-        }
-
-        // Hero dial deterministic geometry so the morphing clock digits stay pixel-locked
-        val availForDialDp = (heroHeightDp - statusBarTopDp - topBarHeightDp - 44.dp).coerceAtLeast(260.dp)
-        val dialBlockTopDp = statusBarTopDp + topBarHeightDp + ((availForDialDp - 312.dp) / 2f).coerceAtLeast(4.dp)
-        val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
-
-        val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
-        val menuMaxHeightDp = (maxHeightDp - 326.dp).coerceAtLeast(220.dp)
-
-        // Scrollable full Focus page: Hero -> Play anchor -> Favorites -> 8 Moodist categories (84 sounds)
+        // Scrollable full Focus page: Hero -> Favorites -> 8 Moodist categories (84 sounds)
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = 148.dp),
@@ -459,8 +557,9 @@ fun FocusScreen(
                             .background(HeroScrimBrush)
                     )
 
+                    val currentActive = activeStateState.value
                     when {
-                        isPomodoroRunning -> {
+                        isPomodoroRunning && currentActive != null -> {
                             HeroMergedPomodoroDial(
                                 state = currentActive,
                                 onPause = {
@@ -499,7 +598,7 @@ fun FocusScreen(
                                     }
                             )
                         }
-                        isPomodoroCompleted -> {
+                        isPomodoroCompleted && currentActive != null -> {
                             HeroMergedCompletedNotice(
                                 state = currentActive,
                                 onDismiss = {
@@ -539,95 +638,75 @@ fun FocusScreen(
                 }
             }
 
-            // Clearance under the floating Play pill at the bottom edge of the hero
-            item(key = "catalog_top_spacer", contentType = "spacer") {
-                Spacer(Modifier.height(34.dp))
-            }
-
             // Dynamic Favorites section positioned at the very top right below the Play button
             if (favRows.isNotEmpty()) {
                 item(key = "cat_header_favorites", contentType = "cat_header") {
                     MoodistCategoryHeader(
                         title = "Favorites",
                         icon = Icons.Rounded.Favorite,
-                        stemHeight = 46.dp
+                        stemHeight = 46.dp,
+                        topSpacing = 34.dp
                     )
                 }
                 items(
                     items = favRows,
-                    key = { row -> "fav_row_${row.joinToString("_") { it.id }}" },
+                    key = { row -> "fav_${row.key}" },
                     contentType = { "sound_row" }
-                ) { rowItems ->
+                ) { row ->
                     SoundCardGridRow(
-                        rowItems = rowItems,
-                        selectedVolumes = ambientState.selectedVolumes,
-                        loadingIds = ambientState.loadingIds,
-                        errorIds = ambientState.errorIds,
-                        favoriteIds = ambientState.favoriteIds,
+                        row = row,
+                        ambientStateProvider = ambientStateProvider,
                         onToggle = onToggleSound,
                         onToggleFavorite = onToggleFav,
                         onVolumeChange = onVolumeChange
                     )
-                }
-                item(key = "cat_spacer_favorites", contentType = "spacer") {
-                    Spacer(Modifier.height(10.dp))
                 }
             }
 
             // Complete 8-category Moodist catalog (84 sounds)
-            AmbientCatalog.categories.forEach { category ->
+            AmbientCatalog.categories.forEachIndexed { catIndex, category ->
+                val headerTopSpacing = if (catIndex == 0 && favRows.isEmpty()) 34.dp else 10.dp
                 item(key = "cat_header_${category.id}", contentType = "cat_header") {
                     MoodistCategoryHeader(
                         title = category.title,
                         icon = category.icon,
-                        stemHeight = 48.dp
+                        stemHeight = 48.dp,
+                        topSpacing = headerTopSpacing
                     )
                 }
 
                 val isExpanded = expandedCategories[category.id] == true
-                val hasOverflow = category.sounds.size > DEFAULT_VISIBLE_SOUNDS
+                val overflowIds = OverflowSoundIds[category.id]
+                val hasOverflow = overflowIds != null
                 val soundRows = if (hasOverflow && !isExpanded) {
-                    collapsedCategoryRows[category.id].orEmpty()
+                    CollapsedCategoryRows[category.id].orEmpty()
                 } else {
-                    fullCategoryRows[category.id].orEmpty()
+                    FullCategoryRows[category.id].orEmpty()
                 }
-                val hiddenHasActive = hasOverflow && !isExpanded &&
-                    category.sounds.drop(DEFAULT_VISIBLE_SOUNDS).any { it.id in ambientState.selectedVolumes }
 
                 items(
                     items = soundRows,
-                    key = { row -> "row_${category.id}_${row.joinToString("_") { it.id }}" },
+                    key = { row -> row.key },
                     contentType = { "sound_row" }
-                ) { rowItems ->
+                ) { row ->
                     SoundCardGridRow(
-                        rowItems = rowItems,
-                        selectedVolumes = ambientState.selectedVolumes,
-                        loadingIds = ambientState.loadingIds,
-                        errorIds = ambientState.errorIds,
-                        favoriteIds = ambientState.favoriteIds,
+                        row = row,
+                        ambientStateProvider = ambientStateProvider,
                         onToggle = onToggleSound,
                         onToggleFavorite = onToggleFav,
                         onVolumeChange = onVolumeChange
                     )
                 }
 
-                if (hasOverflow) {
+                if (overflowIds != null) {
                     item(key = "show_more_${category.id}", contentType = "show_more") {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            MoodistShowMoreButton(
-                                expanded = isExpanded,
-                                hasHiddenActive = hiddenHasActive,
-                                onClick = { expandedCategories[category.id] = !isExpanded }
-                            )
-                        }
+                        MoodistShowMoreSlot(
+                            expanded = isExpanded,
+                            overflowIds = overflowIds,
+                            ambientStateProvider = ambientStateProvider,
+                            onClick = { expandedCategories[category.id] = !isExpanded }
+                        )
                     }
-                }
-
-                item(key = "cat_spacer_${category.id}", contentType = "spacer") {
-                    Spacer(Modifier.height(10.dp))
                 }
             }
         }
@@ -647,8 +726,8 @@ fun FocusScreen(
 
         // Single morphing timer countdown clock gliding from center dial -> top-left bar
         if (isPomodoroRunning && !searchExpanded) {
-            FocusMorphingClockText(
-                activeState = currentActive,
+            FocusMorphingClockSlot(
+                activeStateState = activeStateState,
                 maxWidthPx = maxWidthPx,
                 dialCenterYPx = dialCenterYPx,
                 topBarCenterYPx = topBarCenterYPx,
@@ -659,7 +738,7 @@ fun FocusScreen(
         // Persistent Play/Pause pill: starts centered at 3/4 height, sticks to top via offset+scale only
         if (!searchExpanded) {
             FocusStickyPlayButton(
-                isPlaying = ambientState.isPlaying,
+                ambientStateProvider = ambientStateProvider,
                 maxWidthPx = maxWidthPx,
                 heroHeightPx = heroHeightPx,
                 topBarCenterYPx = topBarCenterYPx,
@@ -674,13 +753,12 @@ fun FocusScreen(
 
         // Tap-outside scrim while search bar or popovers are open
         if (searchExpanded || showMixPopover || showActiveSoundsPopover || showMenuPopover) {
-            val dismissInt = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(if (searchExpanded) Color.Black.copy(alpha = 0.55f) else Color.Transparent)
                     .clickable(
-                        interactionSource = dismissInt,
+                        interactionSource = null,
                         indication = null,
                         onClick = {
                             searchExpanded = false
@@ -694,13 +772,12 @@ fun FocusScreen(
         }
 
         // Expanding top-right Search button (same 42.dp diameter) + live 84-sound suggestions
-        ExpandingFocusSearchBar(
+        FocusSearchBarHost(
             expanded = searchExpanded,
             query = searchQuery,
             maxExpandedWidth = (maxWidthDp - 32.dp).coerceAtLeast(220.dp),
             maxDropdownHeight = (maxHeightDp * 0.48f).coerceAtLeast(220.dp),
-            allSounds = AmbientCatalog.allSounds,
-            ambientState = ambientState,
+            ambientStateProvider = ambientStateProvider,
             onExpand = {
                 showMixPopover = false
                 showActiveSoundsPopover = false
@@ -734,6 +811,7 @@ fun FocusScreen(
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = 248.dp)
         ) {
+            val ambientState = ambientStateState.value
             PlayAMixPopover(
                 mixes = ambientSoundManager.allMixes(ambientState),
                 ambientState = ambientState,
@@ -761,7 +839,7 @@ fun FocusScreen(
         ) {
             ActiveSoundsPopover(
                 maxHeight = menuMaxHeightDp,
-                ambientState = ambientState,
+                ambientState = ambientStateState.value,
                 onRemoveSound = { soundId ->
                     performCrispHaptic(context, strong = false)
                     ambientSoundManager.unselectSound(soundId)
@@ -784,6 +862,7 @@ fun FocusScreen(
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = 248.dp)
         ) {
+            val ambientState = ambientStateState.value
             val sleepBadge = ambientState.sleepTimerEndMillis?.let { end ->
                 val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
                 val mins = ((remSec + 59L) / 60L).coerceAtLeast(1L)
@@ -850,162 +929,41 @@ fun FocusScreen(
             )
         }
 
-        // Bottom-right vertical icon stack: "Play a mix" -> Active Sounds (count + Close all) -> Menu
-        val activeSoundCount = ambientState.selectedVolumes.size
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Bottom-right vertical icon stack isolated so selectedVolumes.size never recomposes FocusScreen
+        FocusBottomRightStack(
+            ambientStateProvider = ambientStateProvider,
+            showMixPopover = showMixPopover,
+            showActiveSoundsPopover = showActiveSoundsPopover,
+            showMenuPopover = showMenuPopover,
+            onToggleMix = {
+                showActiveSoundsPopover = false
+                showMenuPopover = false
+                searchExpanded = false
+                showMixPopover = !showMixPopover
+            },
+            onToggleActive = {
+                showMixPopover = false
+                showMenuPopover = false
+                searchExpanded = false
+                showActiveSoundsPopover = !showActiveSoundsPopover
+            },
+            onToggleMenu = {
+                showMixPopover = false
+                showActiveSoundsPopover = false
+                searchExpanded = false
+                showMenuPopover = !showMenuPopover
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = 74.dp)
-        ) {
-            val mixInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .expressivePressScale(mixInt, 0.92f)
-                    .clip(CircleShape)
-                    .background(NothingColors.White)
-                    .clickable(
-                        interactionSource = mixInt,
-                        indication = null,
-                        onClick = {
-                            performCrispHaptic(context, strong = false)
-                            showActiveSoundsPopover = false
-                            showMenuPopover = false
-                            searchExpanded = false
-                            showMixPopover = !showMixPopover
-                        }
-                    )
-            ) {
-                Icon(
-                    imageVector = if (showMixPopover) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = if (showMixPopover) "Close mixes menu" else "Play a mix",
-                    tint = NothingColors.Black,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            // Middle icon: Active noises count & quick "Close all" popover
-            val activeInt = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .expressivePressScale(activeInt, 0.92f)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(NothingColors.Surface1)
-                        .border(
-                            1.dp,
-                            if (activeSoundCount > 0 || showActiveSoundsPopover) {
-                                NothingColors.White.copy(alpha = 0.36f)
-                            } else {
-                                NothingColors.HairlineStrong
-                            },
-                            CircleShape
-                        )
-                        .clickable(
-                            interactionSource = activeInt,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, strong = false)
-                                showMixPopover = false
-                                showMenuPopover = false
-                                searchExpanded = false
-                                showActiveSoundsPopover = !showActiveSoundsPopover
-                            }
-                        )
-                ) {
-                    Icon(
-                        imageVector = if (showActiveSoundsPopover) Icons.Rounded.Close else Icons.Rounded.GraphicEq,
-                        contentDescription = if (showActiveSoundsPopover) {
-                            "Close active sounds panel"
-                        } else {
-                            "Active sounds ($activeSoundCount)"
-                        },
-                        tint = if (activeSoundCount > 0 || showActiveSoundsPopover) {
-                            NothingColors.White
-                        } else {
-                            NothingColors.White.copy(alpha = 0.55f)
-                        },
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-
-                if (activeSoundCount > 0 && !showActiveSoundsPopover) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .size(19.dp)
-                            .clip(CircleShape)
-                            .background(NothingColors.White)
-                            .border(1.dp, NothingColors.Black, CircleShape)
-                    ) {
-                        Text(
-                            text = if (activeSoundCount > 9) "9+" else "$activeSoundCount",
-                            color = NothingColors.Black,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            style = TextStyle(
-                                fontFamily = NothingFonts.Sans,
-                                fontSize = 10.sp,
-                                lineHeight = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeightStyle = LineHeightStyle(
-                                    alignment = LineHeightStyle.Alignment.Center,
-                                    trim = LineHeightStyle.Trim.Both
-                                )
-                            )
-                        )
-                    }
-                }
-            }
-
-            val menuInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .expressivePressScale(menuInt, 0.92f)
-                    .clip(CircleShape)
-                    .background(NothingColors.Surface1)
-                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-                    .clickable(
-                        interactionSource = menuInt,
-                        indication = null,
-                        onClick = {
-                            performCrispHaptic(context, strong = false)
-                            showMixPopover = false
-                            showActiveSoundsPopover = false
-                            searchExpanded = false
-                            showMenuPopover = !showMenuPopover
-                        }
-                    )
-            ) {
-                Icon(
-                    imageVector = if (showMenuPopover) Icons.Rounded.Close else Icons.Rounded.Menu,
-                    contentDescription = if (showMenuPopover) "Close options menu" else "Open options menu",
-                    tint = NothingColors.White,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
+        )
     }
 
     if (showPresetsDialog) {
         YourPresetsDialog(
             ambientSoundManager = ambientSoundManager,
-            ambientState = ambientState,
+            ambientState = ambientStateState.value,
             onDismiss = { showPresetsDialog = false }
         )
     }
@@ -1013,7 +971,7 @@ fun FocusScreen(
     if (showSleepTimerDialog) {
         SleepTimerDialog(
             ambientSoundManager = ambientSoundManager,
-            ambientState = ambientState,
+            ambientState = ambientStateState.value,
             onDismiss = { showSleepTimerDialog = false }
         )
     }
@@ -1021,9 +979,260 @@ fun FocusScreen(
     if (showTodoDialog) {
         TodoChecklistDialog(
             ambientSoundManager = ambientSoundManager,
-            ambientState = ambientState,
+            ambientState = ambientStateState.value,
             onDismiss = { showTodoDialog = false }
         )
+    }
+}
+
+@Composable
+private fun FocusMorphingClockSlot(
+    activeStateState: State<PomodoroActiveState?>,
+    maxWidthPx: Float,
+    dialCenterYPx: Float,
+    topBarCenterYPx: Float,
+    collapseProgressProvider: () -> Float
+) {
+    val currentActive = activeStateState.value ?: return
+    FocusMorphingClockText(
+        activeState = currentActive,
+        maxWidthPx = maxWidthPx,
+        dialCenterYPx = dialCenterYPx,
+        topBarCenterYPx = topBarCenterYPx,
+        collapseProgressProvider = collapseProgressProvider
+    )
+}
+
+@Composable
+private fun FocusSearchBarHost(
+    expanded: Boolean,
+    query: String,
+    maxExpandedWidth: Dp,
+    maxDropdownHeight: Dp,
+    ambientStateProvider: () -> AmbientSoundState,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSelectSound: (AmbientSoundItem) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // When collapsed, do NOT read ambientStateProvider() so sound/volume/fav changes never touch search
+    val selectedIds = if (expanded) {
+        val ids by remember(ambientStateProvider) {
+            derivedStateOf { ambientStateProvider().selectedVolumes.keys }
+        }
+        ids
+    } else {
+        EmptyStringSet
+    }
+    val favoriteIds = if (expanded) {
+        val ids by remember(ambientStateProvider) {
+            derivedStateOf { ambientStateProvider().favoriteIds }
+        }
+        ids
+    } else {
+        EmptyStringSet
+    }
+
+    ExpandingFocusSearchBar(
+        expanded = expanded,
+        query = query,
+        maxExpandedWidth = maxExpandedWidth,
+        maxDropdownHeight = maxDropdownHeight,
+        allSounds = AmbientCatalog.allSounds,
+        selectedIds = selectedIds,
+        favoriteIds = favoriteIds,
+        onExpand = onExpand,
+        onCollapse = onCollapse,
+        onQueryChange = onQueryChange,
+        onSelectSound = onSelectSound,
+        onToggleFavorite = onToggleFavorite,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun MoodistShowMoreSlot(
+    expanded: Boolean,
+    overflowIds: Set<String>,
+    ambientStateProvider: () -> AmbientSoundState,
+    onClick: () -> Unit
+) {
+    val hasHiddenActive = if (!expanded) {
+        val active by remember(overflowIds, ambientStateProvider) {
+            derivedStateOf {
+                val volumes = ambientStateProvider().selectedVolumes
+                overflowIds.any { it in volumes }
+            }
+        }
+        active
+    } else {
+        false
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        MoodistShowMoreButton(
+            expanded = expanded,
+            hasHiddenActive = hasHiddenActive,
+            onClick = onClick
+        )
+    }
+}
+
+@Composable
+private fun FocusBottomRightStack(
+    ambientStateProvider: () -> AmbientSoundState,
+    showMixPopover: Boolean,
+    showActiveSoundsPopover: Boolean,
+    showMenuPopover: Boolean,
+    onToggleMix: () -> Unit,
+    onToggleActive: () -> Unit,
+    onToggleMenu: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activeSoundCount by remember(ambientStateProvider) {
+        derivedStateOf { ambientStateProvider().selectedVolumes.size }
+    }
+
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+    ) {
+        val mixInt = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(48.dp)
+                .expressivePressScale(mixInt, 0.92f)
+                .clip(CircleShape)
+                .background(NothingColors.White)
+                .clickable(
+                    interactionSource = mixInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onToggleMix()
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = if (showMixPopover) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = if (showMixPopover) "Close mixes menu" else "Play a mix",
+                tint = NothingColors.Black,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        // Middle icon: Active noises count & quick "Close all" popover
+        val activeInt = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .expressivePressScale(activeInt, 0.92f)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(
+                        1.dp,
+                        if (activeSoundCount > 0 || showActiveSoundsPopover) {
+                            NothingColors.White.copy(alpha = 0.36f)
+                        } else {
+                            NothingColors.HairlineStrong
+                        },
+                        CircleShape
+                    )
+                    .clickable(
+                        interactionSource = activeInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = false)
+                            onToggleActive()
+                        }
+                    )
+            ) {
+                Icon(
+                    imageVector = if (showActiveSoundsPopover) Icons.Rounded.Close else Icons.Rounded.GraphicEq,
+                    contentDescription = if (showActiveSoundsPopover) {
+                        "Close active sounds panel"
+                    } else {
+                        "Active sounds ($activeSoundCount)"
+                    },
+                    tint = if (activeSoundCount > 0 || showActiveSoundsPopover) {
+                        NothingColors.White
+                    } else {
+                        NothingColors.White.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            if (activeSoundCount > 0 && !showActiveSoundsPopover) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(19.dp)
+                        .clip(CircleShape)
+                        .background(NothingColors.White)
+                        .border(1.dp, NothingColors.Black, CircleShape)
+                ) {
+                    Text(
+                        text = if (activeSoundCount > 9) "9+" else "$activeSoundCount",
+                        color = NothingColors.Black,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 10.sp,
+                            lineHeight = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        val menuInt = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(48.dp)
+                .expressivePressScale(menuInt, 0.92f)
+                .clip(CircleShape)
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .clickable(
+                    interactionSource = menuInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onToggleMenu()
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = if (showMenuPopover) Icons.Rounded.Close else Icons.Rounded.Menu,
+                contentDescription = if (showMenuPopover) "Close options menu" else "Open options menu",
+                tint = NothingColors.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }
 
@@ -1104,30 +1313,30 @@ private fun FocusTopBarChrome(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Solid AMOLED top bar backdrop fading in purely in graphicsLayer
-        Column(
+        // Solid AMOLED top bar backdrop fading in via drawBehind (zero offscreen saveLayer)
+        val topBarAlphaProvider: () -> Float = remember(searchExpanded, collapseProgressProvider) {
+            { if (searchExpanded) 1f else ((collapseProgressProvider() - 0.62f) / 0.38f).coerceIn(0f, 1f) }
+        }
+        Spacer(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .graphicsLayer {
-                    val p = collapseProgressProvider()
-                    alpha = if (searchExpanded) 1f else ((p - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                .drawBehind {
+                    val a = topBarAlphaProvider()
+                    if (a > 0f) {
+                        drawRect(color = NothingColors.Black, alpha = a)
+                        val lineH = 1.dp.toPx()
+                        drawRect(
+                            color = NothingColors.Hairline,
+                            topLeft = Offset(0f, size.height - lineH),
+                            size = Size(size.width, lineH),
+                            alpha = a
+                        )
+                    }
                 }
-                .background(NothingColors.Black)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .height(topBarHeightDp)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(NothingColors.Hairline)
-            )
-        }
+                .statusBarsPadding()
+                .height(topBarHeightDp + 1.dp)
+        )
 
         // Restored top-left "Focus" heading (no LIVE / PAUSED / BREAK text next to search)
         Text(
@@ -1257,7 +1466,7 @@ private fun FocusMorphingClockText(
 
 @Composable
 private fun FocusStickyPlayButton(
-    isPlaying: Boolean,
+    ambientStateProvider: () -> AmbientSoundState,
     maxWidthPx: Float,
     heroHeightPx: Float,
     topBarCenterYPx: Float,
@@ -1265,6 +1474,9 @@ private fun FocusStickyPlayButton(
     stickTProvider: () -> Float,
     onClick: () -> Unit
 ) {
+    val isPlaying by remember(ambientStateProvider) {
+        derivedStateOf { ambientStateProvider().isPlaying }
+    }
     val density = LocalDensity.current
     val baseWidthPx = remember(density) { with(density) { 136.dp.toPx() } }
     val baseHeightPx = remember(density) { with(density) { 46.dp.toPx() } }
@@ -1316,15 +1528,10 @@ private fun FocusStickyPlayButton(
     }
 }
 
-private const val DEFAULT_VISIBLE_SOUNDS = 8
-
 @Composable
 private fun SoundCardGridRow(
-    rowItems: List<AmbientSoundItem>,
-    selectedVolumes: Map<String, Float>,
-    loadingIds: Set<String>,
-    errorIds: Set<String>,
-    favoriteIds: Set<String>,
+    row: SoundRow,
+    ambientStateProvider: () -> AmbientSoundState,
     onToggle: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onVolumeChange: (String, Float) -> Unit
@@ -1335,26 +1542,69 @@ private fun SoundCardGridRow(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp)
     ) {
-        rowItems.forEach { sound ->
-            val id = sound.id
-            val selected = id in selectedVolumes
-            MoodistSoundCard(
-                item = sound,
-                isSelected = selected,
-                isLoading = id in loadingIds,
-                isError = id in errorIds,
-                isFavorite = id in favoriteIds,
-                volume = selectedVolumes[id] ?: 0.50f,
-                onToggle = { onToggle(id) },
-                onToggleFavorite = { onToggleFavorite(id) },
-                onVolumeChange = { vol -> onVolumeChange(id, vol) },
+        SoundCardSlot(
+            item = row.first,
+            ambientStateProvider = ambientStateProvider,
+            onToggle = onToggle,
+            onToggleFavorite = onToggleFavorite,
+            onVolumeChange = onVolumeChange,
+            modifier = Modifier.weight(1f)
+        )
+        val second = row.second
+        if (second != null) {
+            SoundCardSlot(
+                item = second,
+                ambientStateProvider = ambientStateProvider,
+                onToggle = onToggle,
+                onToggleFavorite = onToggleFavorite,
+                onVolumeChange = onVolumeChange,
                 modifier = Modifier.weight(1f)
             )
-        }
-        if (rowItems.size == 1) {
+        } else {
             Spacer(Modifier.weight(1f))
         }
     }
+}
+
+/**
+ * Narrow per-card snapshot observer: dragging sound A's volume changes only A's [SoundCardUiState];
+ * unrelated visible cards B..H return an equal value object and skip recomposition entirely.
+ */
+@Composable
+private fun SoundCardSlot(
+    item: AmbientSoundItem,
+    ambientStateProvider: () -> AmbientSoundState,
+    onToggle: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onVolumeChange: (String, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val id = item.id
+    val cardState by remember(id, ambientStateProvider) {
+        derivedStateOf {
+            val s = ambientStateProvider()
+            val selectedVol = s.selectedVolumes[id]
+            SoundCardUiState(
+                isSelected = selectedVol != null,
+                isLoading = id in s.loadingIds,
+                isError = id in s.errorIds,
+                isFavorite = id in s.favoriteIds,
+                volume = selectedVol ?: 0.50f
+            )
+        }
+    }
+    MoodistSoundCard(
+        item = item,
+        isSelected = cardState.isSelected,
+        isLoading = cardState.isLoading,
+        isError = cardState.isError,
+        isFavorite = cardState.isFavorite,
+        volume = cardState.volume,
+        onToggle = onToggle,
+        onToggleFavorite = onToggleFavorite,
+        onVolumeChange = onVolumeChange,
+        modifier = modifier
+    )
 }
 
 /** Crisp 7-bar centered soundwave glyph matching Moodist's "84 ambient sounds" badge icon. */
@@ -1364,15 +1614,14 @@ private fun SoundwaveGlyph(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val barHeights = floatArrayOf(0.28f, 0.52f, 0.80f, 1.0f, 0.72f, 0.48f, 0.26f)
-        val count = barHeights.size
+        val count = SOUNDWAVE_BAR_HEIGHTS.size
         val strokeWidth = (size.width / 13f).coerceAtLeast(1.2f)
         val step = (size.width - strokeWidth) / (count - 1).coerceAtLeast(1)
         val centerY = size.height / 2f
 
         for (i in 0 until count) {
             val x = strokeWidth / 2f + step * i
-            val halfH = (size.height * barHeights[i]) / 2f
+            val halfH = (size.height * SOUNDWAVE_BAR_HEIGHTS[i]) / 2f
             drawLine(
                 color = color,
                 start = Offset(x, centerY - halfH),
@@ -1390,13 +1639,12 @@ private fun PlayAMixPopover(
     ambientState: AmbientSoundState,
     onSelectMix: (AmbientStarterMix) -> Unit
 ) {
-    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier = Modifier
             .width(296.dp)
-            .clip(shape)
+            .clip(PopoverShape)
             .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
             .padding(vertical = 8.dp, horizontal = 6.dp)
     ) {
         Text(
@@ -1462,7 +1710,6 @@ private fun ActiveSoundsPopover(
     onRemoveSound: (String) -> Unit,
     onCloseAll: () -> Unit
 ) {
-    val shape = RoundedCornerShape(10.dp)
     val activeEntries = remember(ambientState.selectedVolumes) {
         ambientState.selectedVolumes.entries.mapNotNull { (id, vol) ->
             AmbientCatalog.byId[id]?.let { item -> item to vol }
@@ -1473,9 +1720,9 @@ private fun ActiveSoundsPopover(
         modifier = Modifier
             .width(268.dp)
             .heightIn(max = maxHeight)
-            .clip(shape)
+            .clip(PopoverShape)
             .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
             .padding(vertical = 10.dp, horizontal = 8.dp)
     ) {
         Row(
@@ -1541,9 +1788,12 @@ private fun ActiveSoundsPopover(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "$pct%",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 10.5.sp,
-                            color = NothingColors.GreyDim
+                            color = NothingColors.GreyDim,
+                            style = TextStyle(
+                                fontFamily = NothingFonts.Mono,
+                                fontSize = 10.5.sp,
+                                fontFeatureSettings = "tnum"
+                            )
                         )
                         Spacer(Modifier.width(8.dp))
                         Box(
@@ -1601,15 +1851,13 @@ private fun FocusOptionsMenuPopover(
     onTodoChecklist: () -> Unit
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(10.dp)
-
     Column(
         modifier = Modifier
             .width(248.dp)
             .heightIn(max = maxHeight)
-            .clip(shape)
+            .clip(PopoverShape)
             .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.HairlineStrong, shape)
+            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
             .verticalScroll(rememberScrollState())
             .padding(vertical = 6.dp)
     ) {
@@ -1691,10 +1939,13 @@ private fun FocusMenuItem(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = badge,
-                fontFamily = NothingFonts.Mono,
-                fontSize = 10.5.sp,
                 color = NothingColors.GreyDim,
                 maxLines = 1,
+                style = TextStyle(
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum"
+                ),
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(NothingColors.Surface3)
@@ -1754,47 +2005,74 @@ fun FocusTimersSidePanel(
                     var totalY = 0f
                     var draggingClose = false
                     var startProgress = controller.progress.value
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (draggingClose) {
-                                val vx = velocityTracker.calculateVelocity().x
-                                controller.settleAfterDrag(velocityX = vx, openingGesture = false)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
                             }
-                            break
-                        }
-                        if (change.isConsumed) {
-                            if (!draggingClose) continue
-                        }
-                        val delta = change.positionChange()
-                        totalX += delta.x
-                        totalY += delta.y
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-
-                        if (!draggingClose) {
-                            if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
-                                // User is scrolling timer tiles vertically
+                            if (change == null) break
+                            if (!change.pressed) {
+                                if (draggingClose) {
+                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    controller.settleAfterDrag(velocityX = vx, openingGesture = false)
+                                }
                                 break
                             }
-                            if (totalX < -slop && abs(totalX) > abs(totalY) * 1.15f) {
-                                draggingClose = true
-                                startProgress = controller.progress.value
-                                openPresetId = null
-                                change.consume()
-                                val width = controller.panelWidthPx.coerceAtLeast(1f)
-                                val next = (startProgress + totalX / width).coerceIn(0f, 1f)
-                                scope.launch { controller.snapTo(next) }
+                            if (change.isConsumed) {
+                                if (!draggingClose) continue
                             }
-                        } else {
-                            change.consume()
-                            val width = controller.panelWidthPx.coerceAtLeast(1f)
-                            val next = (startProgress + totalX / width).coerceIn(0f, 1f)
-                            scope.launch { controller.snapTo(next) }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!draggingClose) {
+                                if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
+                                    // User is scrolling timer tiles vertically
+                                    break
+                                }
+                                if (totalX < -slop && abs(totalX) > abs(totalY) * 1.15f) {
+                                    draggingClose = true
+                                    startProgress = controller.progress.value
+                                    openPresetId = null
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            controller.snapTo(target)
+                                        }
+                                    }
+                                    val width = controller.panelWidthPx.coerceAtLeast(1f)
+                                    ch.trySend((startProgress + totalX / width).coerceIn(0f, 1f))
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                val width = controller.panelWidthPx.coerceAtLeast(1f)
+                                dragChannel?.trySend((startProgress + totalX / width).coerceIn(0f, 1f))
+                            }
                         }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
                     }
                 }
             }
@@ -1806,17 +2084,16 @@ fun FocusTimersSidePanel(
             if (computedWidthPx > 0f) controller.panelWidthPx = computedWidthPx
         }
 
-        // Dimmed scrim tracking panel progress smoothly in draw layer
-        val scrimInt = remember { MutableInteractionSource() }
+        // Dimmed scrim tracking panel progress smoothly via drawBehind (zero offscreen saveLayer)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = (controller.progress.value * 0.68f).coerceIn(0f, 0.68f)
+                .drawBehind {
+                    val a = (controller.progress.value * 0.68f).coerceIn(0f, 0.68f)
+                    if (a > 0f) drawRect(color = Color.Black, alpha = a)
                 }
-                .background(Color.Black)
                 .clickable(
-                    interactionSource = scrimInt,
+                    interactionSource = null,
                     indication = null,
                     onClick = {
                         performCrispHaptic(context, strong = false)
@@ -1931,7 +2208,7 @@ fun FocusTimersSidePanel(
                         )
                     ) {
                         if (presets.isEmpty()) {
-                            item(key = "empty") {
+                            item(key = "empty", contentType = "empty_timers") {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1956,7 +2233,11 @@ fun FocusTimersSidePanel(
                                 }
                             }
                         } else {
-                            itemsIndexed(presets, key = { _, p -> p.id }) { index, preset ->
+                            itemsIndexed(
+                                items = presets,
+                                key = { _, p -> p.id },
+                                contentType = { _, _ -> "timer_tile" }
+                            ) { index, preset ->
                                 val isFirst = index == 0
                                 val isLast = index == presets.lastIndex
                                 val topCorner = if (isFirst) 20.dp else 4.dp
@@ -2108,24 +2389,30 @@ private fun SwipeableMinimalTimerTile(
     }
 
     val swipePx = (-offsetX.value).coerceAtLeast(0f)
-    val progress = if (rowWidthPx > 0f) (swipePx / rowWidthPx).coerceIn(0f, 1f) else 0f
-    val outerShape = RoundedCornerShape(
-        topStart = topCorner.coerceAtLeast(0.dp),
-        topEnd = topCorner.coerceAtLeast(0.dp),
-        bottomStart = bottomCorner.coerceAtLeast(0.dp),
-        bottomEnd = bottomCorner.coerceAtLeast(0.dp)
-    )
+    val outerShape = remember(topCorner, bottomCorner) {
+        RoundedCornerShape(
+            topStart = topCorner.coerceAtLeast(0.dp),
+            topEnd = topCorner.coerceAtLeast(0.dp),
+            bottomStart = bottomCorner.coerceAtLeast(0.dp),
+            bottomEnd = bottomCorner.coerceAtLeast(0.dp)
+        )
+    }
 
-    // Smoothly round the sliding tile's right corners as it separates from the red delete bed
-    val cornerLerp = (swipePx / revealWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    val dynamicRightTop = (topCorner.value + (20f - topCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
-    val dynamicRightBottom = (bottomCorner.value + (20f - bottomCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
-    val tileShape = RoundedCornerShape(
-        topStart = topCorner.coerceAtLeast(0.dp),
-        topEnd = dynamicRightTop,
-        bottomStart = bottomCorner.coerceAtLeast(0.dp),
-        bottomEnd = dynamicRightBottom
-    )
+    // Smoothly round the sliding tile's right corners as it separates from the red delete bed;
+    // reuse cached outerShape at rest to avoid per-recomposition RoundedCornerShape allocations.
+    val tileShape = if (swipePx > 0.5f) {
+        val cornerLerp = (swipePx / revealWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val dynamicRightTop = (topCorner.value + (20f - topCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
+        val dynamicRightBottom = (bottomCorner.value + (20f - bottomCorner.value) * cornerLerp).dp.coerceAtLeast(0.dp)
+        RoundedCornerShape(
+            topStart = topCorner.coerceAtLeast(0.dp),
+            topEnd = dynamicRightTop,
+            bottomStart = bottomCorner.coerceAtLeast(0.dp),
+            bottomEnd = dynamicRightBottom
+        )
+    } else {
+        outerShape
+    }
 
     val iconScale by animateFloatAsState(
         targetValue = if (armedForDelete) 1.22f else 1f,
@@ -2353,15 +2640,15 @@ private fun SwipeableMinimalTimerTile(
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                        metaText,
-                        digitFontSize = 12.5.sp
-                    ),
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 11.sp,
+                    text = metaText,
                     color = NothingColors.TextDim,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 11.sp,
+                        fontFeatureSettings = "tnum"
+                    )
                 )
             }
 
@@ -2786,16 +3073,16 @@ fun NothingTimerEditorDialog(
 
                 // Clean single-line summary
                 Text(
-                    text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                        "[ ${previewRounds}R  ·  ${PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase()} TOTAL ]",
-                        digitFontSize = 14.sp
-                    ),
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.0.sp,
+                    text = "[ ${previewRounds}R  ·  ${PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase()} TOTAL ]",
                     color = NothingColors.GreyDim,
                     textAlign = TextAlign.Center,
+                    style = TextStyle(
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.0.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -2858,15 +3145,15 @@ private fun SimplifiedTimerStepperRow(
                 .border(1.dp, NothingColors.HairlineStrong, CircleShape)
         ) {
             Text(
-                text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                    valueText,
-                    digitFontSize = 15.5.sp
-                ),
-                fontFamily = NothingFonts.Mono,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                text = valueText,
                 color = NothingColors.White,
-                maxLines = 1
+                maxLines = 1,
+                style = TextStyle(
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                )
             )
         }
 

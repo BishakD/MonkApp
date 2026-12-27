@@ -27,8 +27,8 @@ android {
         applicationId = "com.brainguard.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 58
-        versionName = "3.15"
+        versionCode = 59
+        versionName = "3.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -76,6 +76,19 @@ android {
             isDebuggable = true
             if (hasPersistentKeystore) {
                 signingConfig = signingConfigs.getByName("persistent")
+            }
+        }
+        create("dist") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            matchingFallbacks += listOf("release")
+            signingConfig = if (hasPersistentKeystore) {
+                signingConfigs.getByName("persistent")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
     }

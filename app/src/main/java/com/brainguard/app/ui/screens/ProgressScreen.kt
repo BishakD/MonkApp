@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -432,14 +433,12 @@ fun ProgressScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "CAP $dailyLimit",
-                                digitFontSize = 11.sp
-                            ),
+                            text = "CAP $dailyLimit",
                             fontFamily = NothingFonts.Mono,
                             fontSize = 9.5.sp,
                             letterSpacing = 1.0.sp,
-                            color = Color(0x88000000)
+                            color = Color(0x88000000),
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                     }
                 }
@@ -537,14 +536,12 @@ fun ProgressScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "BEST ${streakSnapshot.bestStreak}D",
-                                digitFontSize = 11.sp
-                            ),
+                            text = "BEST ${streakSnapshot.bestStreak}D",
                             fontFamily = NothingFonts.Mono,
                             fontSize = 9.5.sp,
                             letterSpacing = 1.0.sp,
-                            color = Color(0x88000000)
+                            color = Color(0x88000000),
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                         )
                     }
                 }
@@ -633,11 +630,12 @@ private fun DailyRangeRow(
 
         Text(
             text = "$count",
-            fontFamily = NothingFonts.DotMatrix,
+            fontFamily = NothingFonts.Sans,
             fontSize = 14.sp,
-            fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
             color = NothingColors.White,
             textAlign = TextAlign.End,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(34.dp)
         )
 
@@ -697,10 +695,11 @@ private fun DailyRangeRow(
 
         Text(
             text = "$limit",
-            fontFamily = NothingFonts.DotMatrix,
+            fontFamily = NothingFonts.Sans,
             fontSize = 13.5.sp,
             color = NothingColors.TextDim,
             textAlign = TextAlign.End,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(34.dp)
         )
     }
@@ -738,7 +737,8 @@ private fun BentoShapeCard(
                 fontSize = 10.5.sp,
                 color = NothingColors.TextDim,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
         content()

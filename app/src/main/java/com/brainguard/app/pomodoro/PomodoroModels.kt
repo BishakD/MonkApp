@@ -1,5 +1,6 @@
 package com.brainguard.app.pomodoro
 
+import androidx.compose.runtime.Immutable
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -15,6 +16,7 @@ enum class PomodoroStatus {
     COMPLETED
 }
 
+@Immutable
 data class PomodoroSegment(
     val phase: PomodoroPhase,
     val roundNumber: Int,
@@ -24,6 +26,7 @@ data class PomodoroSegment(
     val durationMinutes: Int get() = (durationMillis / 60_000L).toInt()
 }
 
+@Immutable
 data class PomodoroPreset(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
@@ -39,6 +42,7 @@ data class PomodoroPreset(
         get() = segments.count { it.phase == PomodoroPhase.FOCUS }
 }
 
+@Immutable
 data class PomodoroActiveState(
     val presetId: String,
     val label: String,

@@ -119,20 +119,36 @@ import com.brainguard.app.R
 import com.brainguard.app.data.BrainMood
 import com.brainguard.app.ui.theme.BrainColors
 
+@Volatile
+private var cachedVibrator: Vibrator? = null
+@Volatile
+private var vibratorResolved: Boolean = false
+@Volatile
+private var cachedHasVibrator: Boolean = false
+
 /**
  * Reliable hardware haptic click via VibratorManager / Vibrator (works consistently across OEMs
  * where Compose's TEXT_HANDLE_MOVE constant is muted or ignored).
  */
 fun performCrispHaptic(context: Context, strong: Boolean = false) {
     runCatching {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vm?.defaultVibrator
+        val appContext = context.applicationContext ?: context
+        val vibrator = if (vibratorResolved) {
+            cachedVibrator
         } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            cachedVibrator = resolved
+            cachedHasVibrator = resolved?.hasVibrator() == true
+            vibratorResolved = true
+            resolved
         } ?: return
-        if (!vibrator.hasVibrator()) return
+        if (!cachedHasVibrator) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val effect = if (strong) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
             vibrator.vibrate(VibrationEffect.createPredefined(effect))
@@ -645,16 +661,18 @@ fun BrainMascot(
         ),
         label = "bob"
     )
-    val twinkle by infinite.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "twinkle"
-    )
-    val blobShape = rememberHeroBlobShape(softBurst = true)
+    val twinkleState = if (showSparkles) {
+        infinite.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "twinkle"
+        )
+    } else null
+    val blobShape = if (showSparkles) rememberHeroBlobShape(softBurst = true) else CircleShape
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -678,7 +696,7 @@ fun BrainMascot(
                     } else m
                 }
         ) {
-            if (showSparkles) {
+            if (showSparkles && twinkleState != null) {
                 Box(
                     modifier = Modifier
                         .size(size * 0.86f)
@@ -686,6 +704,7 @@ fun BrainMascot(
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f))
                 )
                 Canvas(modifier = Modifier.matchParentSize()) {
+                    val twinkle = twinkleState.value
                     drawSparkle(
                         center = Offset(this.size.width * 0.08f, this.size.height * 0.22f),
                         radius = this.size.minDimension * 0.055f,
@@ -709,7 +728,9 @@ fun BrainMascot(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size)
-                        .offset(y = bobY.dp)
+                        .graphicsLayer {
+                            translationY = bobY.dp.toPx()
+                        }
                 )
             }
         }
