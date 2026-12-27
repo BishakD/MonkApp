@@ -366,8 +366,8 @@ fun TodayScreen(
             ) {
                 NothingCard(
                     onClick = onLockReels,
-                    containerColor = if (monkModeOn) NothingColors.Surface2 else NothingColors.Surface1,
-                    borderColor = if (monkModeOn) NothingColors.Red.copy(alpha = 0.6f) else NothingColors.Hairline,
+                    containerColor = if (monkModeOn) NothingColors.White else NothingColors.Surface1,
+                    borderColor = if (monkModeOn) NothingColors.White else NothingColors.Hairline,
                     modifier = Modifier
                         .weight(1f)
                         .height(132.dp)
@@ -382,7 +382,7 @@ fun TodayScreen(
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = NothingColors.White
+                                color = if (monkModeOn) NothingColors.Black else NothingColors.White
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -390,7 +390,7 @@ fun TodayScreen(
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.2.sp,
-                                color = if (monkModeOn) NothingColors.Red else NothingColors.TextDim
+                                color = if (monkModeOn) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim
                             )
                         }
                         Row(
@@ -401,12 +401,12 @@ fun TodayScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
                                 contentDescription = null,
-                                tint = if (monkModeOn) NothingColors.Red else NothingColors.White,
+                                tint = if (monkModeOn) NothingColors.Black else NothingColors.White,
                                 modifier = Modifier.size(20.dp)
                             )
                             NothingBracketBadge(
                                 text = if (monkModeOn) "ON" else "OFF",
-                                color = if (monkModeOn) NothingColors.White else NothingColors.TextDim
+                                color = if (monkModeOn) NothingColors.Black.copy(alpha = 0.72f) else NothingColors.TextDim
                             )
                         }
                     }

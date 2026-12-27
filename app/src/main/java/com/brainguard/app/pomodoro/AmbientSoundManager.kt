@@ -56,7 +56,9 @@ data class AmbientSoundState(
 /**
  * App-scoped ambient sound mixer supporting the entire 84-sound Moodist catalog:
  * - 6 starter-mix tracks are bundled offline in res/raw for instant zero-latency playback.
- * - Remaining 78 tracks download via OkHttp on first tap and cache permanently in
+ * - White, pink, and brown noise are synthesized continuously via [ProceduralNoisePlayer]
+ *   (AudioTrack stream) for infinite, gapless, click-free offline playback.
+ * - Remaining tracks download via OkHttp on first tap and cache permanently in
  *   filesDir/ambient_cache so every subsequent play is offline and instant.
  * - Persists favorites, custom presets, and Focus todo checklist in SharedPreferences.
  * - Runs a real countdown Sleep Timer that smoothly fades out and pauses playback on expiry.
@@ -99,6 +101,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     val state: StateFlow<AmbientSoundState> = _state.asStateFlow()
 
     private val players = mutableMapOf<String, MediaPlayer>()
+    private val noisePlayers = mutableMapOf<String, ProceduralNoisePlayer>()
     private val downloadJobs = mutableMapOf<String, Job>()
     private var fadeJob: Job? = null
     private var sleepJob: Job? = null
@@ -383,6 +386,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         players[soundId]?.let { player ->
             runCatching { player.setVolume(effective, effective) }
         }
+        noisePlayers[soundId]?.setVolume(effective)
     }
 
     fun playMix(mix: AmbientStarterMix) {
@@ -391,7 +395,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         downloadJobs.clear()
 
         val targetIds = mix.volumes.keys
-        players.keys.toList().filter { it !in targetIds }.forEach { releasePlayer(it) }
+        (players.keys + noisePlayers.keys).toSet().filter { it !in targetIds }.forEach { releasePlayer(it) }
 
         masterFactor = 0f
         _state.value = _state.value.copy(
@@ -434,7 +438,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         fadeJob?.cancel()
         downloadJobs.values.forEach { it.cancel() }
         downloadJobs.clear()
-        players.keys.toList().forEach { releasePlayer(it) }
+        (players.keys + noisePlayers.keys).toSet().forEach { releasePlayer(it) }
         masterFactor = 1f
         sleepJob?.cancel()
         sleepJob = null
@@ -450,9 +454,10 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     fun shuffleMix() {
         val current = _state.value
-        // Prefer instant offline-ready sounds (bundled + cached) so shuffle plays right away
+        // Prefer instant offline-ready sounds (procedural + bundled + cached) so shuffle plays right away
         val readyIds = AmbientCatalog.allSounds.filter { item ->
-            item.bundledRawRes != null ||
+            ProceduralNoiseType.fromSoundId(item.id) != null ||
+                item.bundledRawRes != null ||
                 File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > 1024L }
         }.map { it.id }
 
@@ -504,6 +509,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                         if (player.isPlaying) player.pause()
                     }
                 }
+                noisePlayers.values.forEach { it.pause() }
             }
         )
     }
@@ -533,6 +539,10 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                     val v = target.coerceIn(0f, 1f)
                     runCatching { player.setVolume(v, v) }
                 }
+                noisePlayers.forEach { (id, noisePlayer) ->
+                    val target = (vols[id] ?: 0.5f) * masterFactor
+                    noisePlayer.setVolume(target.coerceIn(0f, 1f))
+                }
                 delay(stepDelay)
             }
             masterFactor = to
@@ -541,6 +551,28 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     private fun ensurePlayerAndStart(soundId: String, targetVolume: Float) {
+        // Synthesize white, pink, and brown noise continuously so they never hit a loop gap
+        val noiseType = ProceduralNoiseType.fromSoundId(soundId)
+        if (noiseType != null) {
+            val effective = (targetVolume * masterFactor).coerceIn(0f, 1f)
+            val existingNoise = noisePlayers[soundId]
+            if (existingNoise != null && existingNoise.isReady()) {
+                existingNoise.setVolume(effective)
+                if (_state.value.isPlaying && !existingNoise.isPlaying) existingNoise.start()
+                return
+            }
+            existingNoise?.release()
+            val created = ProceduralNoisePlayer(noiseType)
+            if (created.isReady()) {
+                noisePlayers[soundId] = created
+                created.setVolume(effective)
+                if (_state.value.isPlaying) created.start()
+                return
+            }
+            created.release()
+            // Fall through to bundled/cached MediaPlayer only if AudioTrack init fails
+        }
+
         val existing = players[soundId]
         if (existing != null) {
             val v = (targetVolume * masterFactor).coerceIn(0f, 1f)
@@ -690,6 +722,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     private fun releasePlayer(soundId: String) {
+        noisePlayers.remove(soundId)?.release()
         players.remove(soundId)?.let { player ->
             runCatching {
                 if (player.isPlaying) player.stop()
