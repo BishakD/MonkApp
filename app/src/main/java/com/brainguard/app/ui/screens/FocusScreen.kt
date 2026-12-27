@@ -186,7 +186,7 @@ private val HeroScrimBrush: Brush = Brush.verticalGradient(
 )
 
 /**
- * Shared controller for the draggable right-edge Timers side panel.
+ * Shared controller for the draggable left-edge Timers side panel.
  * Progress lives in an [Animatable] read inside graphicsLayer only so dragging stays 120fps.
  */
 @Stable
@@ -228,9 +228,9 @@ class FocusTimersPanelController(private val scope: CoroutineScope) {
     fun settleAfterDrag(velocityX: Float, openingGesture: Boolean) {
         val current = progress.value
         val shouldOpen = if (openingGesture) {
-            velocityX < -420f || current >= 0.26f
+            velocityX > 420f || current >= 0.26f
         } else {
-            !(velocityX > 420f || current <= 0.74f)
+            !(velocityX < -420f || current <= 0.74f)
         }
         if (shouldOpen) open() else close()
     }
@@ -242,7 +242,7 @@ class FocusTimersPanelController(private val scope: CoroutineScope) {
  *   lambdas of tiny isolated leaf composables.
  * - Zero timer-tick recomposition on the catalog: clock digits tick aligned to whole seconds inside
  *   [FocusMorphingClockText] and the dial ring ticks inside [HeroMergedPomodoroDial].
- * - Supports dragging right-to-left anywhere on the screen to pull open [FocusTimersSidePanel].
+ * - Supports dragging left-to-right anywhere on the screen to pull open [FocusTimersSidePanel].
  */
 @Composable
 fun FocusScreen(
@@ -260,6 +260,9 @@ fun FocusScreen(
 
     var showMixPopover by remember { mutableStateOf(false) }
     var showMenuPopover by remember { mutableStateOf(false) }
+    var showPresetsDialog by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showTodoDialog by remember { mutableStateOf(false) }
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
@@ -285,11 +288,22 @@ fun FocusScreen(
     }
 
     val gesturesBlocked by rememberUpdatedState(
-        searchExpanded || showMixPopover || showMenuPopover || panelController.isTargetOpen
+        searchExpanded ||
+            showMixPopover ||
+            showMenuPopover ||
+            showPresetsDialog ||
+            showSleepTimerDialog ||
+            showTodoDialog ||
+            panelController.isTargetOpen
     )
 
-    BackHandler(enabled = searchExpanded || showMixPopover || showMenuPopover) {
+    BackHandler(enabled = searchExpanded || showMixPopover || showMenuPopover || showPresetsDialog || showSleepTimerDialog || showTodoDialog) {
         when {
+            showPresetsDialog || showSleepTimerDialog || showTodoDialog -> {
+                showPresetsDialog = false
+                showSleepTimerDialog = false
+                showTodoDialog = false
+            }
             searchExpanded -> {
                 searchExpanded = false
                 searchQuery = ""
@@ -351,17 +365,17 @@ fun FocusScreen(
                                 // Vertical scroll belongs to LazyColumn
                                 break
                             }
-                            if (totalX < -slop && abs(totalX) > abs(totalY) * 1.2f) {
+                            if (totalX > slop && abs(totalX) > abs(totalY) * 1.2f) {
                                 draggingPanel = true
                                 change.consume()
                                 val width = panelController.panelWidthPx.coerceAtLeast(1f)
-                                val next = (-totalX / width).coerceIn(0f, 1f)
+                                val next = (totalX / width).coerceIn(0f, 1f)
                                 scope.launch { panelController.snapTo(next) }
                             }
                         } else {
                             change.consume()
                             val width = panelController.panelWidthPx.coerceAtLeast(1f)
-                            val next = (-totalX / width).coerceIn(0f, 1f)
+                            val next = (totalX / width).coerceIn(0f, 1f)
                             scope.launch { panelController.snapTo(next) }
                         }
                     }
@@ -409,12 +423,12 @@ fun FocusScreen(
         val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
 
         val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
-        val menuMaxHeightDp = (maxHeightDp - 238.dp).coerceAtLeast(220.dp)
+        val menuMaxHeightDp = (maxHeightDp - 286.dp).coerceAtLeast(220.dp)
 
         // Scrollable full Focus page: Hero -> Play anchor -> Favorites -> 8 Moodist categories (84 sounds)
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(bottom = 186.dp),
+            contentPadding = PaddingValues(bottom = 148.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .background(NothingColors.Black)
@@ -702,7 +716,7 @@ fun FocusScreen(
                 .padding(top = 9.dp, end = 16.dp)
         )
 
-        // "Play a mix" popover anchored above the bottom-right controls
+        // "Play a mix" popover anchored above the bottom-right icon stack
         AnimatedVisibility(
             visible = showMixPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -710,10 +724,10 @@ fun FocusScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 154.dp)
+                .padding(end = 20.dp, bottom = 190.dp)
         ) {
             PlayAMixPopover(
-                mixes = ambientSoundManager.starterMixes,
+                mixes = ambientSoundManager.allMixes(ambientState),
                 ambientState = ambientState,
                 onSelectMix = { mix ->
                     performCrispHaptic(context, strong = true)
@@ -727,7 +741,7 @@ fun FocusScreen(
             )
         }
 
-        // Full Focus options menu popover anchored above the bottom-right 3-line menu icon
+        // Trimmed 4-item Focus options menu popover anchored above the bottom-right icon stack
         AnimatedVisibility(
             visible = showMenuPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -735,35 +749,48 @@ fun FocusScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 154.dp)
+                .padding(end = 20.dp, bottom = 190.dp)
         ) {
+            val sleepBadge = ambientState.sleepTimerEndMillis?.let { end ->
+                val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+                val mins = ((remSec + 59L) / 60L).coerceAtLeast(1L)
+                "${mins}m"
+            }
+            val todoBadge = if (ambientState.todos.isNotEmpty()) {
+                "${ambientState.todos.count { !it.done }}"
+            } else null
+
             FocusOptionsMenuPopover(
                 maxHeight = menuMaxHeightDp,
-                hasActiveSound = ambientState.hasActiveSound,
-                onDismiss = { showMenuPopover = false },
+                sleepBadge = sleepBadge,
+                todoBadge = todoBadge,
                 onYourPresets = {
                     showMenuPopover = false
-                    showMixPopover = true
+                    showPresetsDialog = true
                 },
                 onShuffleSounds = {
                     showMenuPopover = false
                     ambientSoundManager.shuffleMix()
                 },
-                onPomodoro = {
+                onSleepTimer = {
                     showMenuPopover = false
-                    onOpenTimersPanel()
+                    showSleepTimerDialog = true
+                },
+                onTodoChecklist = {
+                    showMenuPopover = false
+                    showTodoDialog = true
                 }
             )
         }
 
-        // Bottom-left circular one-step back icon opening the Timers side panel
+        // Bottom-left circular one-step back icon opening the left Timers side panel
         val panelOrbInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 20.dp, bottom = 94.dp)
+                .padding(start = 20.dp, bottom = 74.dp)
                 .size(48.dp)
                 .expressivePressScale(panelOrbInt, 0.92f)
                 .clip(CircleShape)
@@ -789,22 +816,21 @@ fun FocusScreen(
             )
         }
 
-        // Bottom-right controls: "Play a mix" inverted pill + circular 3-line Menu/Close icon
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // Bottom-right vertical icon stack: circular "Play a mix" icon directly above Menu/Close icon
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 94.dp)
+                .padding(end = 20.dp, bottom = 74.dp)
         ) {
             val mixInt = remember { MutableInteractionSource() }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .height(48.dp)
-                    .expressivePressScale(mixInt, 0.96f)
+                    .size(48.dp)
+                    .expressivePressScale(mixInt, 0.92f)
                     .clip(CircleShape)
                     .background(NothingColors.White)
                     .clickable(
@@ -817,22 +843,12 @@ fun FocusScreen(
                             showMixPopover = !showMixPopover
                         }
                     )
-                    .padding(horizontal = 18.dp)
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = null,
+                    imageVector = if (showMixPopover) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = if (showMixPopover) "Close mixes menu" else "Play a mix",
                     tint = NothingColors.Black,
-                    modifier = Modifier.size(19.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Play a mix",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = NothingColors.Black,
-                    maxLines = 1
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -864,6 +880,30 @@ fun FocusScreen(
                 )
             }
         }
+    }
+
+    if (showPresetsDialog) {
+        YourPresetsDialog(
+            ambientSoundManager = ambientSoundManager,
+            ambientState = ambientState,
+            onDismiss = { showPresetsDialog = false }
+        )
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            ambientSoundManager = ambientSoundManager,
+            ambientState = ambientState,
+            onDismiss = { showSleepTimerDialog = false }
+        )
+    }
+
+    if (showTodoDialog) {
+        TodoChecklistDialog(
+            ambientSoundManager = ambientSoundManager,
+            ambientState = ambientState,
+            onDismiss = { showTodoDialog = false }
+        )
     }
 }
 
@@ -1298,22 +1338,19 @@ private fun PlayAMixPopover(
 @Composable
 private fun FocusOptionsMenuPopover(
     maxHeight: Dp,
-    hasActiveSound: Boolean,
-    onDismiss: () -> Unit,
+    sleepBadge: String?,
+    todoBadge: String?,
     onYourPresets: () -> Unit,
     onShuffleSounds: () -> Unit,
-    onPomodoro: () -> Unit
+    onSleepTimer: () -> Unit,
+    onTodoChecklist: () -> Unit
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(10.dp)
-    val noop: () -> Unit = {
-        performCrispHaptic(context, strong = false)
-        onDismiss()
-    }
 
     Column(
         modifier = Modifier
-            .width(268.dp)
+            .width(248.dp)
             .heightIn(max = maxHeight)
             .clip(shape)
             .background(NothingColors.Surface1)
@@ -1321,73 +1358,51 @@ private fun FocusOptionsMenuPopover(
             .verticalScroll(rememberScrollState())
             .padding(vertical = 6.dp)
     ) {
-        FocusMenuItem(Icons.AutoMirrored.Rounded.QueueMusic, "Your Presets", onClick = {
-            performCrispHaptic(context, false)
-            onYourPresets()
-        })
-        FocusMenuItem(Icons.Rounded.Share, "Share Sounds", enabled = hasActiveSound, onClick = noop)
-        FocusMenuItem(Icons.Rounded.Shuffle, "Shuffle Sounds", onClick = {
-            performCrispHaptic(context, true)
-            onShuffleSounds()
-        })
-        FocusMenuItem(Icons.Rounded.DarkMode, "Sleep Timer", onClick = noop)
-
-        FocusMenuDivider()
-
-        FocusMenuItem(Icons.Rounded.Timer, "Countdown Timer", onClick = noop)
-        FocusMenuItem(Icons.Rounded.Schedule, "Pomodoro", onClick = {
-            performCrispHaptic(context, false)
-            onPomodoro()
-        })
-        FocusMenuItem(Icons.Rounded.HistoryToggleOff, "Flowmodoro", onClick = noop)
-        FocusMenuItem(Icons.AutoMirrored.Rounded.Notes, "Notepad", onClick = noop)
-        FocusMenuItem(Icons.Rounded.CheckCircleOutline, "Todo Checklist", onClick = noop)
-        FocusMenuItem(Icons.Rounded.FilterVintage, "Breathing Exercise", onClick = noop)
-
-        FocusMenuDivider()
-
-        FocusMenuItem(Icons.Rounded.Headphones, "Binaural Beats", onClick = noop)
-        FocusMenuItem(Icons.Rounded.GraphicEq, "Isochronic Tones", onClick = noop)
-        FocusMenuItem(Icons.Rounded.MusicNote, "Lofi Music Player", onClick = noop)
-        FocusMenuItem(Icons.Rounded.Sensors, "Music Radio", onClick = noop)
-
-        FocusMenuDivider()
-
-        FocusMenuItem(Icons.Rounded.Settings, "Settings", onClick = noop)
-        FocusMenuItem(Icons.Rounded.Laptop, "System theme", showActiveDot = true, onClick = noop)
-        FocusMenuItem(Icons.Rounded.LightMode, "Light theme", onClick = noop)
-        FocusMenuItem(Icons.Rounded.Bedtime, "Dark theme", onClick = noop)
-
-        FocusMenuDivider()
-
-        FocusMenuItem(Icons.Rounded.KeyboardCommandKey, "Shortcuts", onClick = noop)
-
-        FocusMenuDivider()
-
-        FocusMenuItem(Icons.Rounded.LocalCafe, "Buy Me a Coffee", showExternal = true, onClick = noop)
-        FocusMenuItem(Icons.Rounded.Code, "Source Code", showExternal = true, onClick = noop)
+        FocusMenuItem(
+            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+            label = "Your Presets",
+            onClick = {
+                performCrispHaptic(context, false)
+                onYourPresets()
+            }
+        )
+        FocusMenuItem(
+            icon = Icons.Rounded.Shuffle,
+            label = "Shuffle Sounds",
+            onClick = {
+                performCrispHaptic(context, true)
+                onShuffleSounds()
+            }
+        )
+        FocusMenuItem(
+            icon = Icons.Rounded.DarkMode,
+            label = "Sleep Timer",
+            badge = sleepBadge,
+            onClick = {
+                performCrispHaptic(context, false)
+                onSleepTimer()
+            }
+        )
+        FocusMenuItem(
+            icon = Icons.Rounded.CheckCircleOutline,
+            label = "Todo Checklist",
+            badge = todoBadge,
+            onClick = {
+                performCrispHaptic(context, false)
+                onTodoChecklist()
+            }
+        )
     }
-}
-
-@Composable
-private fun FocusMenuDivider() {
-    HorizontalDivider(
-        thickness = 0.75.dp,
-        color = NothingColors.Hairline,
-        modifier = Modifier.padding(vertical = 5.dp)
-    )
 }
 
 @Composable
 private fun FocusMenuItem(
     icon: ImageVector,
     label: String,
-    enabled: Boolean = true,
-    showActiveDot: Boolean = false,
-    showExternal: Boolean = false,
+    badge: String? = null,
     onClick: () -> Unit
 ) {
-    val contentColor = if (enabled) NothingColors.White.copy(alpha = 0.90f) else NothingColors.TextMuted
+    val contentColor = NothingColors.White.copy(alpha = 0.92f)
     val rowInt = remember(label) { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1396,10 +1411,9 @@ private fun FocusMenuItem(
             .clickable(
                 interactionSource = rowInt,
                 indication = null,
-                enabled = enabled,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Icon(
             imageVector = icon,
@@ -1416,34 +1430,30 @@ private fun FocusMenuItem(
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = if (showExternal) Modifier.weight(1f) else Modifier
+            modifier = Modifier.weight(1f)
         )
-        if (showActiveDot) {
+        if (badge != null) {
             Spacer(Modifier.width(8.dp))
-            Box(
+            Text(
+                text = badge,
+                fontFamily = NothingFonts.Mono,
+                fontSize = 10.5.sp,
+                color = NothingColors.GreyDim,
+                maxLines = 1,
                 modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(NothingColors.White)
-            )
-        }
-        if (showExternal) {
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = null,
-                tint = NothingColors.TextDim,
-                modifier = Modifier.size(14.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(NothingColors.Surface3)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }
 }
 
 /**
- * Full-height right side panel displaying the borderless stacked timer tiles
+ * Full-height left side panel displaying the borderless stacked timer tiles
  * and the yellow '+' circular orb in its bottom-right corner.
- * - Opens by dragging FocusScreen right-to-left or tapping the bottom-left arrow / Pomodoro menu item.
- * - Closes by dragging left-to-right anywhere on the panel or scrim, tapping 'X', or pressing Back.
+ * - Opens by dragging FocusScreen left-to-right or tapping the bottom-left arrow.
+ * - Closes by dragging right-to-left on the panel/scrim, tapping 'X', or pressing Back.
  * - Driven entirely in graphicsLayer via [controller].progress for 120fps zero-recomposition drag.
  */
 @Composable
@@ -1515,19 +1525,19 @@ fun FocusTimersSidePanel(
                                 // User is scrolling timer tiles vertically
                                 break
                             }
-                            if (totalX > slop && abs(totalX) > abs(totalY) * 1.15f) {
+                            if (totalX < -slop && abs(totalX) > abs(totalY) * 1.15f) {
                                 draggingClose = true
                                 startProgress = controller.progress.value
                                 openPresetId = null
                                 change.consume()
                                 val width = controller.panelWidthPx.coerceAtLeast(1f)
-                                val next = (startProgress - totalX / width).coerceIn(0f, 1f)
+                                val next = (startProgress + totalX / width).coerceIn(0f, 1f)
                                 scope.launch { controller.snapTo(next) }
                             }
                         } else {
                             change.consume()
                             val width = controller.panelWidthPx.coerceAtLeast(1f)
-                            val next = (startProgress - totalX / width).coerceIn(0f, 1f)
+                            val next = (startProgress + totalX / width).coerceIn(0f, 1f)
                             scope.launch { controller.snapTo(next) }
                         }
                     }
@@ -1560,15 +1570,15 @@ fun FocusTimersSidePanel(
                 )
         )
 
-        // Right-edge sliding panel driven purely in graphicsLayer (120fps zero recomposition)
+        // Left-edge sliding panel driven purely in graphicsLayer (120fps zero recomposition)
         val panelInt = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
+                .align(Alignment.CenterStart)
                 .width(computedWidthDp)
                 .fillMaxHeight()
                 .graphicsLayer {
-                    translationX = (1f - controller.progress.value.coerceIn(0f, 1f)) * computedWidthPx
+                    translationX = -(1f - controller.progress.value.coerceIn(0f, 1f)) * computedWidthPx
                 }
                 .background(NothingColors.Black)
                 .clickable(
@@ -1579,14 +1589,6 @@ fun FocusTimersSidePanel(
                     }
                 )
         ) {
-            // Subtle vertical left edge divider separating drawer from dimmed canvas
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(1.dp)
-                    .background(NothingColors.Hairline)
-            )
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1670,7 +1672,7 @@ fun FocusTimersSidePanel(
                             start = 16.dp,
                             end = 16.dp,
                             top = 4.dp,
-                            bottom = 172.dp
+                            bottom = 148.dp
                         )
                     ) {
                         if (presets.isEmpty()) {
@@ -1769,7 +1771,7 @@ fun FocusTimersSidePanel(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = 20.dp, bottom = 94.dp)
+                        .padding(end = 20.dp, bottom = 74.dp)
                         .size(56.dp)
                         .expressivePressScale(fabInt, 0.92f)
                         .clip(CircleShape)
@@ -1791,6 +1793,14 @@ fun FocusTimersSidePanel(
                     )
                 }
             }
+
+            // Subtle vertical right edge divider separating left drawer from dimmed canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(NothingColors.Hairline)
+            )
         }
     }
 }

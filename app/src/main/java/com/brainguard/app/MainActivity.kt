@@ -489,16 +489,6 @@ private fun BrainGuardRoot(
                 }
 
                 SubScreen.NONE -> {
-                    val navStripLayer = rememberGraphicsLayer()
-                    var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
-                    var navBounds by remember { mutableStateOf(Rect.Zero) }
-                    val supportsLiveBlur = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-                    val onNavBoundsChanged = remember {
-                        { rect: Rect ->
-                            if (rect != navBounds) navBounds = rect
-                        }
-                    }
-
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedContent(
                             targetState = selectedTab,
@@ -516,32 +506,7 @@ private fun BrainGuardRoot(
                                 )
                             },
                             label = "tabTransition",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .onGloballyPositioned { coords ->
-                                    val pos = coords.positionInRoot()
-                                    if (pos != backdropOrigin) backdropOrigin = pos
-                                }
-                                .drawWithContent {
-                                    // Draw active tab directly to screen framebuffer
-                                    drawContent()
-                                    // Record ONLY the tiny navbar strip at 1/4 resolution for frosted reactive blur
-                                    if (supportsLiveBlur && navBounds.width > 1f && navBounds.height > 1f) {
-                                        val ds = 0.25f
-                                        val wPx = (navBounds.width * ds).toInt().coerceAtLeast(1)
-                                        val hPx = (navBounds.height * ds).toInt().coerceAtLeast(1)
-                                        val relLeft = navBounds.left - backdropOrigin.x
-                                        val relTop = navBounds.top - backdropOrigin.y
-                                        navStripLayer.record(size = IntSize(wPx, hPx)) {
-                                            drawRect(NothingColors.Black)
-                                            scale(scaleX = ds, scaleY = ds, pivot = Offset.Zero) {
-                                                translate(left = -relLeft, top = -relTop) {
-                                                    this@drawWithContent.drawContent()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            modifier = Modifier.fillMaxSize()
                         ) { tab ->
                             when (tab) {
                                 MainTab.TODAY -> TodayScreen(
@@ -646,13 +611,11 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Frosted reactive bottom navbar pill kept intact (samples 1/4-res navbar strip)
+                        // Clean flat docked AMOLED bottom navigation bar
                         BrainBottomNavBar(
                             selectedTab = selectedTab,
                             onSelect = selectTab,
                             pagerPositionProvider = null,
-                            navStripLayer = navStripLayer,
-                            onNavBoundsChanged = onNavBoundsChanged,
                             friendsBadgeCount = incomingFriendCount,
                             focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
                             modifier = Modifier.align(Alignment.BottomCenter)
@@ -678,7 +641,7 @@ private fun BrainGuardRoot(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = if (subScreen == SubScreen.NONE) 92.dp else 20.dp)
+                    .padding(bottom = if (subScreen == SubScreen.NONE) 74.dp else 20.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

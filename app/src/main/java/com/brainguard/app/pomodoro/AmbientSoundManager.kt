@@ -3,7 +3,9 @@ package com.brainguard.app.pomodoro
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import com.brainguard.app.R
+import com.brainguard.app.service.AmbientPlaybackService
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +19,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -24,7 +27,14 @@ data class AmbientStarterMix(
     val id: String,
     val name: String,
     val description: String,
-    val volumes: Map<String, Float>
+    val volumes: Map<String, Float>,
+    val isCustom: Boolean = false
+)
+
+data class FocusTodoItem(
+    val id: String,
+    val text: String,
+    val done: Boolean = false
 )
 
 data class AmbientSoundState(
@@ -34,17 +44,23 @@ data class AmbientSoundState(
     val loadingIds: Set<String> = emptySet(),
     val errorIds: Set<String> = emptySet(),
     val favoriteIds: Set<String> = emptySet(),
-    val favoriteOrder: List<String> = emptyList()
+    val favoriteOrder: List<String> = emptyList(),
+    val customPresets: List<AmbientStarterMix> = emptyList(),
+    val todos: List<FocusTodoItem> = emptyList(),
+    val sleepTimerEndMillis: Long? = null
 ) {
     val hasActiveSound: Boolean get() = selectedVolumes.isNotEmpty()
+    val hasSleepTimer: Boolean get() = sleepTimerEndMillis != null
 }
 
 /**
- * App-scoped ambient sound mixer supporting the entire 84-sound Moodist catalog.
- * - Starter-mix tracks (6) are bundled offline in res/raw for instant zero-latency playback.
- * - Remaining 78 tracks download via OkHttp on first tap and cache permanently in internal
+ * App-scoped ambient sound mixer supporting the entire 84-sound Moodist catalog:
+ * - 6 starter-mix tracks are bundled offline in res/raw for instant zero-latency playback.
+ * - Remaining 78 tracks download via OkHttp on first tap and cache permanently in
  *   filesDir/ambient_cache so every subsequent play is offline and instant.
- * - Favorites persist locally in SharedPreferences("ambient_prefs").
+ * - Persists favorites, custom presets, and Focus todo checklist in SharedPreferences.
+ * - Runs a real countdown Sleep Timer that smoothly fades out and pauses playback on expiry.
+ * - Syncs with [AmbientPlaybackService] for Android MediaStyle lock-screen/shade playback controls.
  */
 class AmbientSoundManager private constructor(private val appContext: Context) {
 
@@ -69,6 +85,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         )
     )
 
+    private val gson = Gson()
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val cacheDir = File(appContext.filesDir, "ambient_cache").apply { mkdirs() }
     private val httpClient = OkHttpClient.Builder()
@@ -84,14 +101,40 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     private val players = mutableMapOf<String, MediaPlayer>()
     private val downloadJobs = mutableMapOf<String, Job>()
     private var fadeJob: Job? = null
+    private var sleepJob: Job? = null
     private var masterFactor: Float = 1f
 
     private fun loadInitialState(): AmbientSoundState {
-        val raw = prefs.getString(KEY_FAVORITES, "").orEmpty()
-        val ordered = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() && AmbientCatalog.byId.containsKey(it) }
+        val rawFavs = prefs.getString(KEY_FAVORITES, "").orEmpty()
+        val orderedFavs = rawFavs.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && AmbientCatalog.byId.containsKey(it) }
+
+        val presets = runCatching {
+            val json = prefs.getString(KEY_CUSTOM_PRESETS, null)
+            if (json.isNullOrBlank()) emptyList()
+            else {
+                val type = object : TypeToken<List<AmbientStarterMix>>() {}.type
+                gson.fromJson<List<AmbientStarterMix>>(json, type).orEmpty()
+                    .filter { it.volumes.isNotEmpty() }
+                    .map { it.copy(isCustom = true) }
+            }
+        }.getOrDefault(emptyList())
+
+        val todos = runCatching {
+            val json = prefs.getString(KEY_TODOS, null)
+            if (json.isNullOrBlank()) emptyList()
+            else {
+                val type = object : TypeToken<List<FocusTodoItem>>() {}.type
+                gson.fromJson<List<FocusTodoItem>>(json, type).orEmpty()
+            }
+        }.getOrDefault(emptyList())
+
         return AmbientSoundState(
-            favoriteIds = ordered.toSet(),
-            favoriteOrder = ordered
+            favoriteIds = orderedFavs.toSet(),
+            favoriteOrder = orderedFavs,
+            customPresets = presets,
+            todos = todos
         )
     }
 
@@ -99,6 +142,47 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         prefs.edit().putString(KEY_FAVORITES, order.joinToString(",")).apply()
     }
 
+    private fun persistPresets(presets: List<AmbientStarterMix>) {
+        prefs.edit().putString(KEY_CUSTOM_PRESETS, gson.toJson(presets)).apply()
+    }
+
+    private fun persistTodos(todos: List<FocusTodoItem>) {
+        prefs.edit().putString(KEY_TODOS, gson.toJson(todos)).apply()
+    }
+
+    fun allMixes(current: AmbientSoundState = _state.value): List<AmbientStarterMix> =
+        starterMixes + current.customPresets
+
+    fun resolveActiveTitle(current: AmbientSoundState = _state.value): String {
+        val mixId = current.activeMixId
+        if (mixId != null) {
+            allMixes(current).firstOrNull { it.id == mixId }?.let { return it.name }
+        }
+        val names = current.selectedVolumes.keys.mapNotNull { AmbientCatalog.byId[it]?.label }
+        return when {
+            names.isEmpty() -> "Ambient Sounds"
+            names.size == 1 -> names.first()
+            names.size == 2 -> "${names[0]} · ${names[1]}"
+            else -> "${names[0]} + ${names.size - 1} more"
+        }
+    }
+
+    fun resolveActiveSubtitle(current: AmbientSoundState = _state.value): String {
+        val sleepSuffix = current.sleepTimerEndMillis?.let { end ->
+            val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+            val mins = ((remSec + 59L) / 60L).coerceAtLeast(1L)
+            " · Sleep ${mins}m"
+        }.orEmpty()
+        val mixId = current.activeMixId
+        if (mixId != null) {
+            allMixes(current).firstOrNull { it.id == mixId }?.let { return it.description + sleepSuffix }
+        }
+        val count = current.selectedVolumes.size
+        val base = if (count <= 1) "NekoNap Focus" else "NekoNap · $count sounds"
+        return base + sleepSuffix
+    }
+
+    // ---- Favorites ----
     fun toggleFavorite(soundId: String) {
         if (!AmbientCatalog.byId.containsKey(soundId)) return
         val current = _state.value
@@ -114,6 +198,117 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         )
     }
 
+    // ---- Custom Presets ----
+    fun saveCurrentAsPreset(rawName: String): Boolean {
+        val current = _state.value
+        if (current.selectedVolumes.isEmpty()) return false
+        val name = rawName.trim().ifEmpty { "My Mix ${current.customPresets.size + 1}" }
+        val desc = current.selectedVolumes.keys
+            .mapNotNull { AmbientCatalog.byId[it]?.label }
+            .take(3)
+            .joinToString(" · ")
+            .ifEmpty { "${current.selectedVolumes.size} sounds" }
+        val newPreset = AmbientStarterMix(
+            id = "custom_${UUID.randomUUID().toString().take(8)}",
+            name = name,
+            description = desc,
+            volumes = current.selectedVolumes.toMap(),
+            isCustom = true
+        )
+        val next = listOf(newPreset) + current.customPresets
+        persistPresets(next)
+        _state.value = current.copy(
+            customPresets = next,
+            activeMixId = newPreset.id
+        )
+        notifyServiceIfNeeded()
+        return true
+    }
+
+    fun deleteCustomPreset(presetId: String) {
+        val current = _state.value
+        val next = current.customPresets.filter { it.id != presetId }
+        if (next.size == current.customPresets.size) return
+        persistPresets(next)
+        _state.value = current.copy(
+            customPresets = next,
+            activeMixId = if (current.activeMixId == presetId) null else current.activeMixId
+        )
+        notifyServiceIfNeeded()
+    }
+
+    // ---- Todo Checklist ----
+    fun addTodo(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        val current = _state.value
+        val item = FocusTodoItem(
+            id = UUID.randomUUID().toString().take(8),
+            text = clean,
+            done = false
+        )
+        val next = listOf(item) + current.todos
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
+    fun toggleTodo(id: String) {
+        val current = _state.value
+        val next = current.todos.map { if (it.id == id) it.copy(done = !it.done) else it }
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
+    fun deleteTodo(id: String) {
+        val current = _state.value
+        val next = current.todos.filter { it.id != id }
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
+    fun clearCompletedTodos() {
+        val current = _state.value
+        val next = current.todos.filter { !it.done }
+        if (next.size == current.todos.size) return
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
+    // ---- Sleep Timer ----
+    fun startSleepTimer(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 240)
+        sleepJob?.cancel()
+        val endMillis = System.currentTimeMillis() + clamped * 60_000L
+        _state.value = _state.value.copy(sleepTimerEndMillis = endMillis)
+        notifyServiceIfNeeded()
+        sleepJob = scope.launch {
+            while (true) {
+                val rem = endMillis - System.currentTimeMillis()
+                if (rem <= 0L) break
+                delay(rem.coerceAtMost(15_000L))
+                if (_state.value.sleepTimerEndMillis == endMillis) {
+                    notifyServiceIfNeeded()
+                }
+            }
+            if (_state.value.sleepTimerEndMillis == endMillis) {
+                _state.value = _state.value.copy(sleepTimerEndMillis = null)
+                if (_state.value.isPlaying) {
+                    pauseAll(fadeDurationMs = 900L)
+                } else {
+                    notifyServiceIfNeeded()
+                }
+            }
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        _state.value = _state.value.copy(sleepTimerEndMillis = null)
+        notifyServiceIfNeeded()
+    }
+
+    // ---- Sound Playback ----
     fun toggleSound(soundId: String) {
         val current = _state.value
         if (soundId in current.selectedVolumes) {
@@ -157,6 +352,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                 ensurePlayerAndStart(soundId, vol)
             }
         }
+        notifyServiceIfNeeded()
     }
 
     fun unselectSound(soundId: String) {
@@ -172,6 +368,8 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             loadingIds = current.loadingIds - soundId,
             errorIds = current.errorIds - soundId
         )
+        if (nextVolumes.isEmpty()) cancelSleepTimer()
+        notifyServiceIfNeeded()
     }
 
     fun setSoundVolume(soundId: String, volume: Float) {
@@ -192,7 +390,6 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         downloadJobs.values.forEach { it.cancel() }
         downloadJobs.clear()
 
-        // Release any player not in the new mix
         val targetIds = mix.volumes.keys
         players.keys.toList().filter { it !in targetIds }.forEach { releasePlayer(it) }
 
@@ -208,6 +405,20 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             ensurePlayerAndStart(id, vol)
         }
         fadeMaster(from = 0f, to = 1f, durationMs = 450L)
+        notifyServiceIfNeeded()
+    }
+
+    fun cycleMix(direction: Int) {
+        val current = _state.value
+        val mixes = allMixes(current)
+        if (mixes.isEmpty()) return
+        val curIdx = mixes.indexOfFirst { it.id == current.activeMixId }
+        val nextIdx = if (curIdx == -1) {
+            if (direction >= 0) 0 else mixes.lastIndex
+        } else {
+            (curIdx + direction + mixes.size) % mixes.size
+        }
+        playMix(mixes[nextIdx])
     }
 
     fun togglePlayPause() {
@@ -219,10 +430,53 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         }
     }
 
+    fun stopAllAndClear() {
+        fadeJob?.cancel()
+        downloadJobs.values.forEach { it.cancel() }
+        downloadJobs.clear()
+        players.keys.toList().forEach { releasePlayer(it) }
+        masterFactor = 1f
+        sleepJob?.cancel()
+        sleepJob = null
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            activeMixId = null,
+            selectedVolumes = emptyMap(),
+            loadingIds = emptySet(),
+            errorIds = emptySet(),
+            sleepTimerEndMillis = null
+        )
+    }
+
     fun shuffleMix() {
-        val currentId = _state.value.activeMixId
-        val candidates = starterMixes.filter { it.id != currentId }.ifEmpty { starterMixes }
-        playMix(candidates[Random.nextInt(candidates.size)])
+        val current = _state.value
+        // Prefer instant offline-ready sounds (bundled + cached) so shuffle plays right away
+        val readyIds = AmbientCatalog.allSounds.filter { item ->
+            item.bundledRawRes != null ||
+                File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > 1024L }
+        }.map { it.id }
+
+        val mixes = allMixes(current)
+        val useRandomPair = readyIds.size >= 2 && Random.nextBoolean()
+        if (useRandomPair) {
+            val shuffled = readyIds.shuffled()
+            val pick = shuffled.take(2)
+            val vols = mapOf(
+                pick[0] to Random.nextInt(35, 76) / 100f,
+                pick[1] to Random.nextInt(20, 60) / 100f
+            )
+            playMix(
+                AmbientStarterMix(
+                    id = "shuffle_${System.currentTimeMillis()}",
+                    name = "Shuffled mix",
+                    description = pick.mapNotNull { AmbientCatalog.byId[it]?.label }.joinToString(" · "),
+                    volumes = vols
+                )
+            )
+        } else {
+            val candidates = mixes.filter { it.id != current.activeMixId }.ifEmpty { mixes }
+            playMix(candidates[Random.nextInt(candidates.size)])
+        }
     }
 
     private fun resumeAll() {
@@ -233,15 +487,17 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             ensurePlayerAndStart(id, vol)
         }
         fadeMaster(from = 0f, to = 1f, durationMs = 360L)
+        notifyServiceIfNeeded()
     }
 
-    private fun pauseAll() {
+    private fun pauseAll(fadeDurationMs: Long = 280L) {
         fadeJob?.cancel()
         _state.value = _state.value.copy(isPlaying = false)
+        notifyServiceIfNeeded()
         fadeMaster(
             from = masterFactor,
             to = 0f,
-            durationMs = 280L,
+            durationMs = fadeDurationMs,
             onEnd = {
                 players.values.forEach { player ->
                     runCatching {
@@ -250,6 +506,13 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                 }
             }
         )
+    }
+
+    private fun notifyServiceIfNeeded() {
+        val current = _state.value
+        if (current.hasActiveSound) {
+            AmbientPlaybackService.sync(appContext, startIfPlaying = current.isPlaying)
+        }
     }
 
     private fun fadeMaster(
@@ -310,7 +573,6 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             }
         }
 
-        // Download & cache once via OkHttp on IO dispatcher
         if (downloadJobs.containsKey(soundId)) return
         _state.value = _state.value.copy(
             loadingIds = _state.value.loadingIds + soundId,
@@ -322,8 +584,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             }
             downloadJobs.remove(soundId)
             val current = _state.value
-            val stillSelected = soundId in current.selectedVolumes
-            if (!stillSelected) {
+            if (soundId !in current.selectedVolumes) {
                 _state.value = current.copy(loadingIds = current.loadingIds - soundId)
                 return@launch
             }
@@ -441,6 +702,8 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     companion object {
         private const val PREFS_NAME = "ambient_prefs"
         private const val KEY_FAVORITES = "favorite_sound_ids"
+        private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
+        private const val KEY_TODOS = "focus_todos_json"
 
         @Volatile
         private var instance: AmbientSoundManager? = null
