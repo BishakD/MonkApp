@@ -3,6 +3,7 @@ package com.brainguard.app
 import com.brainguard.app.service.ReelDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -615,7 +616,11 @@ class ReelDetectorTest {
 
     @Test
     fun youtubeVariantsAndLingeringWatchPageAndHomeLaunchWork() {
-        // ReVanced / RVX / Morphe YouTube packages resolve to YOUTUBE
+        // YouTube, ReVanced, and RVX resolve to YOUTUBE; YouTube Morphe is excluded completely
+        assertEquals(
+            com.brainguard.app.data.TrackedPlatform.YOUTUBE,
+            com.brainguard.app.data.TrackedPlatform.fromPackage("com.google.android.youtube")
+        )
         assertEquals(
             com.brainguard.app.data.TrackedPlatform.YOUTUBE,
             com.brainguard.app.data.TrackedPlatform.fromPackage("app.revanced.android.youtube")
@@ -624,8 +629,7 @@ class ReelDetectorTest {
             com.brainguard.app.data.TrackedPlatform.YOUTUBE,
             com.brainguard.app.data.TrackedPlatform.fromPackage("app.rvx.android.youtube")
         )
-        assertEquals(
-            com.brainguard.app.data.TrackedPlatform.YOUTUBE,
+        assertNull(
             com.brainguard.app.data.TrackedPlatform.fromPackage("app.morphe.android.youtube")
         )
 

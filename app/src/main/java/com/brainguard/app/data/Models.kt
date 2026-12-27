@@ -20,8 +20,7 @@ enum class TrackedPlatform(
         packageNames = listOf(
             "com.google.android.youtube",
             "app.revanced.android.youtube",
-            "app.rvx.android.youtube",
-            "app.morphe.android.youtube"
+            "app.rvx.android.youtube"
         ),
         accentColorHex = 0xFFFF0033
     ),
