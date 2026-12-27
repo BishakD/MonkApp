@@ -51,21 +51,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.brainguard.app.pomodoro.AmbientSoundItem
 import com.brainguard.app.pomodoro.AmbientSoundState
 import com.brainguard.app.pomodoro.PomodoroActiveState
@@ -177,9 +180,8 @@ fun MoodistSoundCard(
     Row(
         modifier = modifier
             .height(86.dp)
-            .clip(RectangleShape)
             .background(cardBg)
-            .border(1.dp, cardBorderColor, RectangleShape)
+            .border(1.dp, cardBorderColor)
             .clickable(
                 interactionSource = tapInt,
                 indication = null,
@@ -189,33 +191,52 @@ fun MoodistSoundCard(
                 }
             )
     ) {
-        // Left icon strip with diagonal hatching when inactive
+        // Left icon strip with cached diagonal hatching path when inactive
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .width(44.dp)
                 .fillMaxHeight()
                 .background(iconStripBg)
-        ) {
-            if (!isSelected) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    clipRect {
-                        val step = 6.dp.toPx()
-                        val hatchColor = Color.White.copy(alpha = 0.08f)
-                        val strokeW = 1.dp.toPx()
-                        var x = -size.height
-                        while (x < size.width + size.height) {
-                            drawLine(
-                                color = hatchColor,
-                                start = Offset(x, size.height),
-                                end = Offset(x + size.height, 0f),
-                                strokeWidth = strokeW
-                            )
-                            x += step
+                .then(
+                    if (!isSelected) {
+                        Modifier.drawWithCache {
+                            val step = 6.dp.toPx()
+                            val stroke = Stroke(width = 1.dp.toPx())
+                            val hatchColor = Color(0x14FFFFFF)
+                            val w = size.width
+                            val h = size.height
+                            val path = Path().apply {
+                                var x = -h
+                                while (x < w + h) {
+                                    // Clip each diagonal segment analytically into [0..w] x [0..h]
+                                    val x0 = x
+                                    val y0 = h
+                                    val x1 = x + h
+                                    val y1 = 0f
+                                    var t0 = 0f
+                                    var t1 = 1f
+                                    val dx = x1 - x0
+                                    if (dx > 0f) {
+                                        if (x0 < 0f) t0 = (-x0 / dx).coerceAtLeast(t0)
+                                        if (x1 > w) t1 = ((w - x0) / dx).coerceAtMost(t1)
+                                    }
+                                    if (t1 > t0) {
+                                        moveTo(x0 + dx * t0, y0 + (y1 - y0) * t0)
+                                        lineTo(x0 + dx * t1, y0 + (y1 - y0) * t1)
+                                    }
+                                    x += step
+                                }
+                            }
+                            onDrawBehind {
+                                drawPath(path = path, color = hatchColor, style = stroke)
+                            }
                         }
+                    } else {
+                        Modifier
                     }
-                }
-            }
+                )
+        ) {
             when {
                 isLoading -> {
                     CircularProgressIndicator(
@@ -303,6 +324,7 @@ fun MoodistSoundCard(
             }
 
             SlimVolumeSlider(
+                soundId = item.id,
                 value = volume,
                 enabled = isSelected,
                 onValueChange = onVolumeChange,
@@ -316,6 +338,7 @@ fun MoodistSoundCard(
 
 @Composable
 private fun SlimVolumeSlider(
+    soundId: String,
     value: Float,
     enabled: Boolean,
     onValueChange: (Float) -> Unit,
@@ -329,13 +352,13 @@ private fun SlimVolumeSlider(
             .then(
                 if (enabled) {
                     Modifier
-                        .pointerInput(Unit) {
+                        .pointerInput(soundId) {
                             detectTapGestures { offset ->
                                 val v = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
                                 onValueChange(v)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(soundId) {
                             detectHorizontalDragGestures { change, _ ->
                                 change.consume()
                                 val v = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
@@ -719,7 +742,6 @@ fun ExpandingFocusSearchBar(
 @Composable
 fun HeroMergedPomodoroDial(
     state: PomodoroActiveState,
-    nowMillis: Long,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onSkip: () -> Unit,
@@ -731,6 +753,15 @@ fun HeroMergedPomodoroDial(
     val isBreak = state.currentSegment?.phase == PomodoroPhase.BREAK
     val isRinging = state.status == PomodoroStatus.RINGING
     val isRunning = state.status == PomodoroStatus.RUNNING
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(state.status) {
+        while (state.status == PomodoroStatus.RUNNING || state.status == PomodoroStatus.RINGING) {
+            nowMillis = System.currentTimeMillis()
+            delay(500L)
+        }
+        nowMillis = System.currentTimeMillis()
+    }
 
     val rawProgress = if (isRinging) 1f else state.segmentProgressAt(nowMillis)
     val animatedProgress by animateFloatAsState(

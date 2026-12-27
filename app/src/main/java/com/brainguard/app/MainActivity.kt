@@ -86,6 +86,7 @@ import com.brainguard.app.ui.screens.BlocksScreen
 import com.brainguard.app.ui.screens.DailyLimitSheet
 import com.brainguard.app.pomodoro.PomodoroPreset
 import com.brainguard.app.ui.screens.FocusScreen
+import com.brainguard.app.ui.screens.FocusTimersPanelController
 import com.brainguard.app.ui.screens.FocusTimersSidePanel
 import com.brainguard.app.ui.screens.FriendsScreen
 import com.brainguard.app.ui.screens.NothingTimerEditorDialog
@@ -203,7 +204,7 @@ private fun BrainGuardRoot(
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
     var bottomNotice by remember { mutableStateOf<String?>(null) }
-    var showFocusTimersPanel by remember { mutableStateOf(false) }
+    val focusPanelController = remember(scope) { FocusTimersPanelController(scope) }
     var showFocusAddDialog by remember { mutableStateOf(false) }
     var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
 
@@ -214,16 +215,16 @@ private fun BrainGuardRoot(
         }
     }
 
-    val selectTab: (MainTab) -> Unit = remember {
+    val selectTab: (MainTab) -> Unit = remember(focusPanelController) {
         { tab ->
-            showFocusTimersPanel = false
+            focusPanelController.closeImmediate()
             selectedTab = tab
         }
     }
 
     LaunchedEffect(openFriendsTrigger) {
         if (openFriendsTrigger) {
-            showFocusTimersPanel = false
+            focusPanelController.closeImmediate()
             selectedTab = MainTab.FRIENDS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
@@ -233,7 +234,7 @@ private fun BrainGuardRoot(
 
     LaunchedEffect(openFocusTrigger) {
         if (openFocusTrigger) {
-            showFocusTimersPanel = false
+            focusPanelController.closeImmediate()
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
@@ -262,8 +263,8 @@ private fun BrainGuardRoot(
                 showFocusAddDialog = false
                 editingFocusPreset = null
             }
-            showFocusTimersPanel -> {
-                showFocusTimersPanel = false
+            focusPanelController.isTargetOpen -> {
+                focusPanelController.close()
             }
             showRuleEditor -> {
                 showRuleEditor = false
@@ -589,7 +590,8 @@ private fun BrainGuardRoot(
                                 MainTab.FOCUS -> FocusScreen(
                                     pomodoroManager = app.pomodoroManager,
                                     ambientSoundManager = app.ambientSoundManager,
-                                    onOpenTimersPanel = { showFocusTimersPanel = true }
+                                    panelController = focusPanelController,
+                                    onOpenTimersPanel = { focusPanelController.open() }
                                 )
 
                                 MainTab.BLOCKS -> BlocksScreen(
@@ -733,13 +735,14 @@ private fun BrainGuardRoot(
             )
         }
 
-        FocusTimersSidePanel(
-            visible = showFocusTimersPanel && selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE,
-            pomodoroManager = app.pomodoroManager,
-            onDismiss = { showFocusTimersPanel = false },
-            onAddTimer = { showFocusAddDialog = true },
-            onEditTimer = { preset -> editingFocusPreset = preset }
-        )
+        if (selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE) {
+            FocusTimersSidePanel(
+                controller = focusPanelController,
+                pomodoroManager = app.pomodoroManager,
+                onAddTimer = { showFocusAddDialog = true },
+                onEditTimer = { preset -> editingFocusPreset = preset }
+            )
+        }
 
         if (showFocusAddDialog) {
             NothingTimerEditorDialog(
@@ -754,7 +757,7 @@ private fun BrainGuardRoot(
                         startImmediately = startNow
                     )
                     showFocusAddDialog = false
-                    if (startNow) showFocusTimersPanel = false
+                    if (startNow) focusPanelController.close()
                 }
             )
         }
@@ -774,7 +777,7 @@ private fun BrainGuardRoot(
                         startImmediately = startNow
                     )
                     editingFocusPreset = null
-                    if (startNow) showFocusTimersPanel = false
+                    if (startNow) focusPanelController.close()
                 }
             )
         }
