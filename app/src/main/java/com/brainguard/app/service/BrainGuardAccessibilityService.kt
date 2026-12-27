@@ -103,6 +103,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private var youtubeRetryRunnable: Runnable? = null
     private var youtubeRetryCount: Int = 0
     @Volatile private var youtubeEventNeedsRetry: Boolean = false
+    @Volatile private var youtubeClickSuppressUntilMillis: Long = 0L
     private var dwellRunnable: Runnable? = null
     private var limitReminderShownForLimit: Int = -1
 
@@ -401,6 +402,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             inReelViewerNow = false
             pendingScrollIndex = null
             lastScreenClassName = null
+            youtubeClickSuppressUntilMillis = 0L
         }
         activeTrackedPackage = pkg
 
@@ -429,6 +431,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             } else {
                 isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
             }
+            if (platform == TrackedPlatform.YOUTUBE && isVerticalScroll && !isYtNonPagerScroll) {
+                youtubeClickSuppressUntilMillis = 0L
+            }
             // Capture scroll index while confirmed inside a full-screen viewer.
             // On YouTube/Morphe, only accept real vertical scrolls or explicit pager classes so
             // layout passes / comments / carousels with scrollDeltaY == 0 never corrupt pendingScrollIndex.
@@ -443,6 +448,30 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 verticalDeltaOk && event.fromIndex != event.toIndex
             ) {
                 pendingScrollIndex = event.toIndex
+            }
+        }
+
+        // On YouTube/Morphe, tapping a channel name, avatar, or @handle inside a Short opens a
+        // Channel page inside the same Activity — suppress transitional frame counts until settled
+        // (cleared immediately on the next vertical swipe).
+        if (platform == TrackedPlatform.YOUTUBE &&
+            inReelViewerNow &&
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            val clickedLabel = buildString {
+                if (!event.text.isNullOrEmpty()) {
+                    append(event.text.joinToString(" "))
+                }
+                val desc = event.contentDescription?.toString().orEmpty()
+                if (desc.isNotEmpty()) {
+                    if (isNotEmpty()) append(' ')
+                    append(desc)
+                }
+            }.trim().lowercase()
+            if (!isLikelyYouTubeInPlayerControl(clickedLabel)) {
+                youtubeClickSuppressUntilMillis = System.currentTimeMillis() + 1500L
+                cancelDwellTimer()
+                pendingScrollIndex = null
             }
         }
 
@@ -728,6 +757,20 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             pendingScrollIndex = null
         }
 
+        if (platform == TrackedPlatform.YOUTUBE && now < youtubeClickSuppressUntilMillis) {
+            cancelDwellTimer()
+            if (!settings.isPillHidden(now)) {
+                overlayController.showOrUpdatePill(
+                    count = todayReels,
+                    dailyLimit = settings.dailyLimit,
+                    size = settings.counterSize,
+                    savedX = settings.overlayX,
+                    savedY = settings.overlayY
+                )
+            }
+            return
+        }
+
         // Always evaluate & count reels even when the pill is hidden!
         val increment = trackerFor(platform).onSnapshot(
             platformKey = platform.key,
@@ -942,5 +985,60 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         ): Boolean = emittedEpoch == activeEpoch &&
             emittedEpoch == systemTodayEpoch &&
             inFlightWrites == 0
+
+        internal fun isLikelyYouTubeInPlayerControl(labelLower: String): Boolean {
+            if (labelLower.isEmpty()) return false
+            // Always treat channel/handle/profile clicks as leaving the Short
+            if (labelLower.contains("@") ||
+                labelLower.contains("go to channel") ||
+                labelLower.contains("open channel") ||
+                labelLower.contains("view channel") ||
+                labelLower == "you" ||
+                labelLower == "account" ||
+                labelLower == "profile" ||
+                labelLower == "home" ||
+                labelLower == "subscriptions" ||
+                labelLower == "library"
+            ) {
+                return false
+            }
+            return labelLower == "like" ||
+                labelLower == "liked" ||
+                labelLower == "unlike" ||
+                labelLower.startsWith("like this") ||
+                labelLower.startsWith("unlike this") ||
+                labelLower == "dislike" ||
+                labelLower == "disliked" ||
+                labelLower.startsWith("dislike this") ||
+                labelLower.startsWith("remove dislike") ||
+                labelLower == "comment" ||
+                labelLower == "comments" ||
+                labelLower.startsWith("view comments") ||
+                labelLower.startsWith("open comments") ||
+                labelLower == "share" ||
+                labelLower.startsWith("share this") ||
+                labelLower == "remix" ||
+                labelLower.startsWith("remix this") ||
+                labelLower == "sound" ||
+                labelLower == "original sound" ||
+                labelLower.startsWith("use this sound") ||
+                labelLower == "subscribe" ||
+                labelLower == "subscribed" ||
+                labelLower.startsWith("subscribe to ") ||
+                labelLower.startsWith("subscribed to ") ||
+                labelLower == "pause" ||
+                labelLower == "play" ||
+                labelLower == "pause video" ||
+                labelLower == "play video" ||
+                labelLower == "mute" ||
+                labelLower == "unmute" ||
+                labelLower == "captions" ||
+                labelLower.startsWith("turn on captions") ||
+                labelLower.startsWith("turn off captions") ||
+                labelLower == "save" ||
+                labelLower == "saved" ||
+                labelLower == "more actions" ||
+                labelLower == "search"
+        }
     }
 }

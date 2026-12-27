@@ -72,9 +72,7 @@ class OverlayController(
     // Pill state
     private var pillView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
-    private var pillCountContainer: FrameLayout? = null
-    private var pillCountText: TextView? = null
-    private var pillNextText: TextView? = null
+    private var pillNumberView: CenteredDotNumberOdometerView? = null
     private var displayedCount: Int = -1
     private var pillBackground: GradientDrawable? = null
     private var currentPillSize: CounterSize? = null
@@ -283,46 +281,33 @@ class OverlayController(
                 val container = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER
-                    minimumWidth = dp(54f * scale)
-                    setPadding(dp(16f * scale), dp(7f * scale), dp(16f * scale), dp(7f * scale))
+                    minimumWidth = dp(46f * scale)
+                    setPadding(dp(14f * scale), dp(7f * scale), dp(14f * scale), dp(7f * scale))
                     background = bg
                     elevation = 0f
                 }
 
-                val countFrame = FrameLayout(context).apply {
-                    clipChildren = true
-                    clipToPadding = true
+                val numberView = CenteredDotNumberOdometerView(
+                    context = context,
+                    textSizePx = TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_SP,
+                        17f * scale,
+                        context.resources.displayMetrics
+                    ),
+                    font = dotoFont,
+                    heightPx = dp(28f * scale),
+                    initialCount = count,
+                    initialColor = textColor
+                ).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         dp(28f * scale)
                     )
                 }
-                val createDigitView = {
-                    TextView(context).apply {
-                        text = count.toString()
-                        setTextColor(textColor)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
-                        applyDoto(weight = 500)
-                        includeFontPadding = false
-                        gravity = Gravity.CENTER
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.WRAP_CONTENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER
-                        )
-                    }
-                }
-                val countTv = createDigitView()
-                val nextTv = createDigitView().apply {
-                    alpha = 0f
-                    translationY = dp(28f * scale).toFloat()
-                }
-                countFrame.addView(countTv)
-                countFrame.addView(nextTv)
-                container.addView(countFrame)
+                container.addView(numberView)
 
                 val (sw, sh) = screenSize()
-                val estWidth = dp(60f * scale)
+                val estWidth = dp(48f * scale)
                 val estHeight = dp(42f * scale)
                 val minX = dp(10f)
                 val maxX = (sw - estWidth - dp(10f)).coerceAtLeast(minX)
@@ -352,6 +337,35 @@ class OverlayController(
                     }
                     x = startX
                     y = startY
+                }
+
+                // Dynamically re-center the pill whenever width changes (e.g. 9 -> 10, 99 -> 100)
+                // so 1-digit numbers stay dead-center and 2+ digit numbers shift left by half the delta.
+                container.addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ ->
+                    if (pillView !== container || isDraggingPill) return@addOnLayoutChangeListener
+                    val newW = right - left
+                    val oldW = oldRight - oldLeft
+                    if (newW <= 0 || newW == oldW) return@addOnLayoutChangeListener
+                    val (curW, _) = screenSize()
+                    val targetX = if (sessionPillX == null) {
+                        ((curW - newW) / 2).coerceAtLeast(dp(10f))
+                    } else if (oldW > 0) {
+                        val centerX = params.x + oldW / 2
+                        (centerX - newW / 2).coerceIn(
+                            dp(8f),
+                            (curW - newW - dp(8f)).coerceAtLeast(dp(8f))
+                        ).also { sessionPillX = it }
+                    } else {
+                        return@addOnLayoutChangeListener
+                    }
+                    if (params.x != targetX) {
+                        params.x = targetX
+                        v.post {
+                            if (pillView === container && !isDraggingPill) {
+                                runCatching { windowManager.updateViewLayout(v, params) }
+                            }
+                        }
+                    }
                 }
 
                 var startParamsX = 0
@@ -539,9 +553,7 @@ class OverlayController(
                 if (added) {
                     pillView = container
                     pillParams = params
-                    pillCountContainer = countFrame
-                    pillCountText = countTv
-                    pillNextText = nextTv
+                    pillNumberView = numberView
                     displayedCount = count
                     // Pixel-exact horizontal centering when starting a fresh session at default position
                     if (sessionPillX == null) {
@@ -565,10 +577,145 @@ class OverlayController(
                 if (displayedCount != count) {
                     animateCountSlideUp(count, textColor)
                 } else {
-                    pillCountText?.setTextColor(textColor)
-                    pillNextText?.setTextColor(textColor)
+                    pillNumberView?.setColor(textColor)
                 }
             }
+        }
+    }
+
+    /**
+     * Custom Canvas odometer view measuring exact ink bounds (Paint.getTextBounds) so Bitcount Prop
+     * Single's +23/120 trailing blank bearing and vertical asymmetry never push digits off-center.
+     */
+    private inner class CenteredDotNumberOdometerView(
+        context: Context,
+        textSizePx: Float,
+        font: Typeface,
+        private val heightPx: Int,
+        initialCount: Int,
+        initialColor: Int
+    ) : View(context) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = font
+            textSize = textSizePx
+            color = initialColor
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    fontVariationSettings = "'wght' 500, 'ELSH' 0, 'ELXP' 0, 'slnt' 0, 'CRSV' 0"
+                }
+            }
+            fontFeatureSettings = "tnum"
+        }
+        private val curBounds = android.graphics.Rect()
+        private val nextBounds = android.graphics.Rect()
+        private val aaPadPx = dp(2f).coerceAtLeast(2)
+
+        private var curText: String = initialCount.toString()
+        private var nextText: String = curText
+        private var curColor: Int = initialColor
+        private var nextColor: Int = initialColor
+        private var goingUp: Boolean = true
+        private var progress: Float = 1f
+        private var animator: ValueAnimator? = null
+
+        init {
+            paint.getTextBounds(curText, 0, curText.length, curBounds)
+            nextBounds.set(curBounds)
+        }
+
+        fun setColor(color: Int) {
+            if (curColor != color || nextColor != color) {
+                curColor = color
+                nextColor = color
+                invalidate()
+            }
+        }
+
+        fun animateTo(newCount: Int, newColor: Int, up: Boolean) {
+            animator?.cancel()
+            if (progress < 1f) {
+                curText = nextText
+                curColor = nextColor
+                curBounds.set(nextBounds)
+            }
+            nextText = newCount.toString()
+            nextColor = newColor
+            goingUp = up
+            paint.getTextBounds(curText, 0, curText.length, curBounds)
+            paint.getTextBounds(nextText, 0, nextText.length, nextBounds)
+            progress = 0f
+            requestLayout()
+            invalidate()
+
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 200L
+                interpolator = enterEasing
+                addUpdateListener { a ->
+                    progress = a.animatedValue as Float
+                    if (curBounds.width() != nextBounds.width()) {
+                        requestLayout()
+                    }
+                    invalidate()
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (progress >= 0.99f) {
+                            curText = nextText
+                            curColor = nextColor
+                            curBounds.set(nextBounds)
+                            progress = 1f
+                            requestLayout()
+                            invalidate()
+                        }
+                    }
+                })
+                start()
+            }
+        }
+
+        fun cancelAnimation() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val interpInkW = curBounds.width() + (nextBounds.width() - curBounds.width()) * progress
+            val desiredW = (kotlin.math.ceil(interpInkW.toDouble()).toInt() + aaPadPx * 2).coerceAtLeast(dp(10f))
+            setMeasuredDimension(desiredW, heightPx)
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val slideDist = h.coerceAtLeast(dp(24f).toFloat())
+
+            if (progress >= 1f) {
+                paint.color = curColor
+                paint.alpha = 255
+                val x = (w - curBounds.width()) / 2f - curBounds.left
+                val y = (h - curBounds.height()) / 2f - curBounds.top
+                canvas.drawText(curText, x, y, paint)
+                return
+            }
+
+            // Outgoing digit
+            canvas.save()
+            canvas.clipRect(0f, 0f, w, h)
+            val outOffset = if (goingUp) -slideDist * progress else slideDist * progress
+            paint.color = curColor
+            paint.alpha = ((1f - progress) * 255f).toInt().coerceIn(0, 255)
+            val ox = (w - curBounds.width()) / 2f - curBounds.left
+            val oy = (h - curBounds.height()) / 2f - curBounds.top + outOffset
+            canvas.drawText(curText, ox, oy, paint)
+
+            // Incoming digit
+            val inOffset = if (goingUp) slideDist * (1f - progress) else -slideDist * (1f - progress)
+            paint.color = nextColor
+            paint.alpha = ((0.2f + 0.8f * progress) * 255f).toInt().coerceIn(0, 255)
+            val nx = (w - nextBounds.width()) / 2f - nextBounds.left
+            val ny = (h - nextBounds.height()) / 2f - nextBounds.top + inOffset
+            canvas.drawText(nextText, nx, ny, paint)
+            canvas.restore()
         }
     }
 
@@ -576,44 +723,11 @@ class OverlayController(
      * Mechanical vertical odometer slide matching Nothing OS zero-overshoot easing.
      */
     private fun animateCountSlideUp(newCount: Int, textColor: Int) {
-        val currentTv = pillCountText ?: return
-        val nextTv = pillNextText ?: return
-        val frame = pillCountContainer ?: return
+        val numberView = pillNumberView ?: return
         val pill = pillView
-
-        currentTv.animate().cancel()
-        nextTv.animate().cancel()
-
-        val slideDist = frame.height.takeIf { it > 0 }?.toFloat() ?: dp(28f).toFloat()
         val goingUp = newCount >= displayedCount
         displayedCount = newCount
-
-        currentTv.translationY = 0f
-        currentTv.alpha = 1f
-        nextTv.text = newCount.toString()
-        nextTv.setTextColor(textColor)
-        nextTv.translationY = if (goingUp) slideDist else -slideDist
-        nextTv.alpha = 0.2f
-
-        currentTv.animate()
-            .translationY(if (goingUp) -slideDist else slideDist)
-            .alpha(0f)
-            .setDuration(180L)
-            .setInterpolator(moveEasing)
-            .start()
-
-        nextTv.animate()
-            .translationY(0f)
-            .alpha(1f)
-            .setDuration(200L)
-            .setInterpolator(enterEasing)
-            .withEndAction {
-                currentTv.translationY = 0f
-                currentTv.alpha = 0f
-                pillCountText = nextTv
-                pillNextText = currentTv
-            }
-            .start()
+        numberView.animateTo(newCount, textColor, goingUp)
 
         // Subtle crisp pulse on increment (zero bouncy overshoot)
         pill?.let { p ->
@@ -1433,14 +1547,11 @@ class OverlayController(
         removeDismissTargetWindow()
         isDraggingPill = false
         hoveringDismiss = false
-        pillCountText?.animate()?.cancel()
-        pillNextText?.animate()?.cancel()
+        pillNumberView?.cancelAnimation()
         pillView?.let { v -> runCatching { windowManager.removeView(v) } }
         pillView = null
         pillParams = null
-        pillCountContainer = null
-        pillCountText = null
-        pillNextText = null
+        pillNumberView = null
         displayedCount = -1
         pillBackground = null
         currentPillSize = null

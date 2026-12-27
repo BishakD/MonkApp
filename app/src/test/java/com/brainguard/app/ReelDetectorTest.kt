@@ -808,4 +808,55 @@ class ReelDetectorTest {
         assertTrue("tabby" in tokens)
         assertTrue("nap" in tokens)
     }
+
+    @Test
+    fun youtubeChannelTabsStaleContainerAndClickGuardPreventFalseCounts() {
+        // Normalized channel tabs handle TalkBack/Litho suffixes
+        assertEquals("home", ReelDetector.normalizeYouTubeTabLabel("home, selected"))
+        assertEquals("videos", ReelDetector.normalizeYouTubeTabLabel("videos, tab 2 of 5"))
+        assertEquals("shorts", ReelDetector.normalizeYouTubeTabLabel("shorts tab"))
+        assertEquals(null, ReelDetector.normalizeYouTubeTabLabel("shorts video title about cats"))
+
+        // Same-row channel tabs trigger exclusion; vertically separated labels do not
+        assertTrue(ReelDetector.hasSameRowChannelTabs(listOf("home" to 920, "videos" to 924), rowTolerancePx = 100))
+        assertFalse(ReelDetector.hasSameRowChannelTabs(listOf("home" to 2200, "shorts" to 920), rowTolerancePx = 100))
+
+        // Channel-specific phrases & resource IDs
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("more about this channel", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("youtube.com/@mkbhd", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("no subscribers", "", ""))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("", "", "com.google.android.youtube:id/c4_tabbed_header"))
+        assertTrue(ReelDetector.isYouTubeProfileOrAccountCue("", "", "app.morphe.android.youtube:id/channel_tab_layout"))
+
+        // Non-Shorts surface (e.g. scrolled channel videos/Shorts grid) MUST reject even when
+        // stale reel_player_page_container stays mounted behind it and selectedNonShortsTab == false!
+        assertFalse(
+            ReelDetector.shouldCountAsYouTubeShort(
+                isStandardWatchPage = false,
+                hasStrongShortsContainer = true,
+                selectedShortsTab = true,
+                selectedNonShortsTab = false,
+                hasShortsChromeId = true,
+                rightRailActionCount = 4,
+                foundFullScreenPager = true,
+                classHintMatch = true,
+                isAccountOrProfileSurface = false,
+                isNonShortsSurface = true
+            )
+        )
+
+        // Click classifier keeps in-player controls unblocked while flagging channel/profile clicks
+        val fn = com.brainguard.app.service.BrainGuardAccessibilityService::isLikelyYouTubeInPlayerControl
+        assertTrue(fn("like this video along with 100 other people"))
+        assertTrue(fn("subscribe"))
+        assertTrue(fn("comments"))
+        assertTrue(fn("share"))
+        assertTrue(fn("pause"))
+        assertFalse(fn("go to channel @mkbhd"))
+        assertFalse(fn("@catstudio"))
+        assertFalse(fn("mrbeast"))
+        assertFalse(fn("like gaming @likegaming"))
+        assertFalse(fn("you"))
+        assertFalse(fn(""))
+    }
 }
