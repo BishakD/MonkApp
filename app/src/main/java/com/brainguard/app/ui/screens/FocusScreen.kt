@@ -102,13 +102,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -126,10 +138,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.brainguard.app.R
+import com.brainguard.app.pomodoro.AmbientCatalog
+import com.brainguard.app.pomodoro.AmbientSoundItem
 import com.brainguard.app.pomodoro.AmbientSoundManager
 import com.brainguard.app.pomodoro.AmbientSoundState
 import com.brainguard.app.pomodoro.AmbientStarterMix
@@ -156,15 +171,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Focus screen featuring the Moodist-inspired ambient hero background fading smoothly
- * into pure #000000 AMOLED black by 3/4 screen height:
- * - Centered Fraunces title ("Ambient Sounds\nFor Focus and Calm") and "84 ambient sounds" pill
- *   (no logo icon, no "Free and open-source." line, no browse/category text).
- * - Centered Play/Pause pill positioned at 3/4 of the screen height from the top.
- * - Top-right magnifying glass search icon (visual placeholder, haptic only for now).
- * - Bottom-left circular one-step back arrow icon opening [FocusTimersSidePanel].
- * - Bottom-right "Play a mix" inverted pill popover and circular 3-line menu popover.
- * - Active Pomodoro dial / completion card cleanly overlays the screen while a timer is running.
+ * Focus screen integrating the Moodist ambient sound catalog seamlessly with the Pomodoro timer:
+ * - Restores top-left "Focus" heading (no "LIVE" / "PAUSED" / "BREAK" kicker next to search).
+ * - Full-bleed Moodist hero image spanning top 75% of screen height fading to pure #000000 AMOLED.
+ * - Idle state shows Fraunces "Ambient Sounds\nFor Focus and Calm" + "84 ambient sounds" badge.
+ * - Active Pomodoro timer merges directly into the hero background (no card box, no black scrim)
+ *   with translucent glassy control buttons, and smoothly shrinks toward the top-left into a
+ *   compact pinned bar (remaining clock + Stop icon) as you scroll past the hero.
+ * - Play/Pause button stays visible even while a timer runs and sticks to the top bar when scrolled.
+ * - Below the Play button sits a dynamic Favorites section followed by all 8 Moodist categories
+ *   (84 sounds total, 6 bundled offline + 78 streamed & permanently cached on first tap).
+ * - Top-right Search circle expands horizontally (same 42.dp height) with live 84-sound suggestions.
  */
 @Composable
 fun FocusScreen(
@@ -174,27 +191,49 @@ fun FocusScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val activeState by pomodoroManager.activeState.collectAsState()
     val ambientState by ambientSoundManager.state.collectAsState()
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showMixPopover by remember { mutableStateOf(false) }
     var showMenuPopover by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
 
-    val hasPomodoroOverlay = activeState != null
+    val listState = rememberLazyListState()
+    val currentActive = activeState
+    val isPomodoroRunning = currentActive != null && currentActive.status != PomodoroStatus.COMPLETED
+    val isPomodoroCompleted = currentActive?.status == PomodoroStatus.COMPLETED
 
-    LaunchedEffect(activeState?.status) {
+    var clockTextWidthPx by remember { mutableIntStateOf(0) }
+    var clockTextHeightPx by remember { mutableIntStateOf(0) }
+
+    val favoriteItems = remember(ambientState.favoriteOrder) {
+        ambientState.favoriteOrder.mapNotNull { AmbientCatalog.byId[it] }
+    }
+
+    LaunchedEffect(currentActive?.status) {
         pomodoroManager.ensureServiceSynced()
-        while (activeState?.status == PomodoroStatus.RUNNING || activeState?.status == PomodoroStatus.RINGING) {
+        while (currentActive?.status == PomodoroStatus.RUNNING || currentActive?.status == PomodoroStatus.RINGING) {
             nowMillis = System.currentTimeMillis()
             delay(200L)
         }
         nowMillis = System.currentTimeMillis()
     }
 
-    BackHandler(enabled = showMixPopover || showMenuPopover) {
-        showMixPopover = false
-        showMenuPopover = false
+    BackHandler(enabled = searchExpanded || showMixPopover || showMenuPopover) {
+        when {
+            searchExpanded -> {
+                searchExpanded = false
+                searchQuery = ""
+            }
+            else -> {
+                showMixPopover = false
+                showMenuPopover = false
+            }
+        }
     }
 
     BoxWithConstraints(
@@ -202,117 +241,439 @@ fun FocusScreen(
             .fillMaxSize()
             .background(NothingColors.Black)
     ) {
-        val heroHeight = maxHeight * 0.75f
-        val heroTopPadding = (maxHeight * 0.21f).coerceAtLeast(88.dp)
-        val playButtonTop = (maxHeight * 0.75f - 23.dp)
-            .coerceIn(0.dp, (maxHeight - 196.dp).coerceAtLeast(0.dp))
-        val menuMaxHeight = (maxHeight - 238.dp).coerceAtLeast(220.dp)
+        val maxWidthDp = maxWidth
+        val maxHeightDp = maxHeight
+        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val topBarHeightDp = 58.dp
+        val heroHeightDp = maxHeightDp * 0.75f
+        val topBarCenterYDp = statusBarTopDp + 30.dp
 
-        // Full-bleed hero image spanning top 75% of screen height, fading to pure AMOLED black
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-                .align(Alignment.TopCenter)
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.focus_hero_bg),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = androidx.compose.ui.BiasAlignment(0.12f, 0f),
-                modifier = Modifier.fillMaxSize()
-            )
-            // Progressive vertical scrim: crisp dark tint on top -> very dark mid-screen -> AMOLED black at 3/4
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to Color(0x5209090B),
-                            0.36f to Color(0x6609090B),
-                            0.52f to Color(0xA6000000),
-                            0.67f to Color(0xD9000000),
-                            0.82f to Color(0xF5000000),
-                            0.95f to NothingColors.Black,
-                            1.00f to NothingColors.Black
-                        )
-                    )
-            )
+        val maxWidthPx = with(density) { maxWidthDp.toPx() }
+        val heroHeightPx = with(density) { heroHeightDp.toPx() }
+        val topBarCenterYPx = with(density) { topBarCenterYDp.toPx() }
+        val collapseRangePx = (heroHeightPx - with(density) { (statusBarTopDp + topBarHeightDp).toPx() })
+            .coerceAtLeast(1f)
+
+        val scrollPx by remember(heroHeightPx) {
+            derivedStateOf {
+                if (listState.firstVisibleItemIndex == 0) {
+                    listState.firstVisibleItemScrollOffset.toFloat()
+                } else {
+                    heroHeightPx
+                }
+            }
         }
+        val collapseProgress = (scrollPx / collapseRangePx).coerceIn(0f, 1f)
+        val morphT = NothingMotion.StandardEase.transform(collapseProgress)
 
-        if (!hasPomodoroOverlay) {
-            // Centered Moodist-inspired hero headline + 84 ambient sounds badge (no logo, no subtitle)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = heroTopPadding, start = 24.dp, end = 24.dp)
-                    .align(Alignment.TopCenter)
-            ) {
-                Text(
-                    text = "Ambient Sounds\nFor Focus and Calm",
-                    fontFamily = NothingFonts.Fraunces,
-                    fontSize = 38.sp,
-                    fontWeight = FontWeight.Normal,
-                    lineHeight = 40.sp,
-                    letterSpacing = (-0.8).sp,
-                    textAlign = TextAlign.Center,
-                    color = NothingColors.White
-                )
+        // Hero dial deterministic geometry so the morphing clock digits stay pixel-locked
+        val availForDialDp = (heroHeightDp - statusBarTopDp - topBarHeightDp - 44.dp).coerceAtLeast(260.dp)
+        val dialBlockTopDp = statusBarTopDp + topBarHeightDp + ((availForDialDp - 312.dp) / 2f).coerceAtLeast(4.dp)
+        val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
+        val dialChromeAlpha = (1f - collapseProgress * 1.65f).coerceIn(0f, 1f)
+        val dialChromeScale = 1f - collapseProgress * 0.22f
 
-                Spacer(Modifier.height(22.dp))
+        val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
+        val menuMaxHeightDp = (maxHeightDp - 238.dp).coerceAtLeast(220.dp)
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+        // Sticky Play pill geometry: sits at bottom of hero (3/4 height) and pins centered in top bar
+        val curPlayCenterYPx = (heroHeightPx - scrollPx).coerceAtLeast(topBarCenterYPx)
+        val distToTopPx = (curPlayCenterYPx - topBarCenterYPx).coerceAtLeast(0f)
+        val stickT = (1f - distToTopPx / with(density) { 96.dp.toPx() }).coerceIn(0f, 1f)
+        val curPlayWidthDp = lerp(136.dp, 100.dp, stickT)
+        val curPlayHeightDp = lerp(46.dp, 38.dp, stickT)
+        val playLeftPx = (maxWidthPx - with(density) { curPlayWidthDp.toPx() }) / 2f
+        val playTopPx = curPlayCenterYPx - with(density) { curPlayHeightDp.toPx() } / 2f
+
+        // Smooth top bar scrim fading in as hero scrolls underneath
+        val topBarBgAlpha = ((collapseProgress - 0.62f) / 0.38f).coerceIn(0f, 1f)
+        val stopBtnAlpha = if (isPomodoroRunning && !searchExpanded) {
+            ((collapseProgress - 0.68f) / 0.32f).coerceIn(0f, 1f)
+        } else 0f
+        val focusTitleAlpha = when {
+            searchExpanded -> 0f
+            isPomodoroRunning -> (1f - collapseProgress * 2.8f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        val focusTitleScale = if (!isPomodoroRunning) 1f + (0.78f - 1f) * stickT else 1f
+
+        // Scrollable full Focus page: Hero -> Play anchor -> Favorites -> 8 Moodist categories (84 sounds)
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(bottom = 186.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NothingColors.Black)
+        ) {
+            item(key = "hero") {
+                Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0x5709090B))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                        .fillMaxWidth()
+                        .height(heroHeightDp)
                 ) {
-                    SoundwaveGlyph(
-                        color = NothingColors.White,
-                        modifier = Modifier.size(width = 14.dp, height = 13.dp)
+                    // Full-bleed hero image fading smoothly to pure AMOLED black at bottom (3/4 height)
+                    Image(
+                        painter = painterResource(id = R.drawable.focus_hero_bg),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = BiasAlignment(0.12f, 0f),
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(
-                                SpanStyle(
-                                    fontWeight = FontWeight.SemiBold,
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.00f to Color(0x5209090B),
+                                    0.36f to Color(0x6609090B),
+                                    0.52f to Color(0xA6000000),
+                                    0.67f to Color(0xD9000000),
+                                    0.82f to Color(0xF5000000),
+                                    0.95f to NothingColors.Black,
+                                    1.00f to NothingColors.Black
+                                )
+                            )
+                    )
+
+                    when {
+                        isPomodoroRunning -> {
+                            // Timer dial merged directly onto the hero background (no card box, no black scrim)
+                            HeroMergedPomodoroDial(
+                                state = currentActive,
+                                nowMillis = nowMillis,
+                                onPause = {
+                                    performCrispHaptic(context, false)
+                                    pomodoroManager.pause()
+                                },
+                                onResume = {
+                                    performCrispHaptic(context, true)
+                                    pomodoroManager.resume()
+                                },
+                                onSkip = {
+                                    performCrispHaptic(context, false)
+                                    pomodoroManager.skipSegment()
+                                },
+                                onReset = {
+                                    performCrispHaptic(context, false)
+                                    pomodoroManager.reset()
+                                },
+                                onStopRingAdvance = {
+                                    performCrispHaptic(context, true)
+                                    pomodoroManager.stopRingAndAdvance()
+                                },
+                                onStop = {
+                                    performCrispHaptic(context, true)
+                                    pomodoroManager.stopAndDismiss()
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = dialBlockTopDp)
+                                    .graphicsLayer {
+                                        alpha = dialChromeAlpha
+                                        scaleX = dialChromeScale
+                                        scaleY = dialChromeScale
+                                    }
+                            )
+                        }
+                        isPomodoroCompleted -> {
+                            HeroMergedCompletedNotice(
+                                state = currentActive,
+                                onDismiss = {
+                                    performCrispHaptic(context, false)
+                                    pomodoroManager.stopAndDismiss()
+                                },
+                                onRestart = {
+                                    performCrispHaptic(context, true)
+                                    pomodoroManager.startPreset(
+                                        PomodoroPreset(
+                                            id = currentActive.presetId,
+                                            label = currentActive.label,
+                                            focusMinutes = currentActive.focusMinutes,
+                                            breakMinutes = currentActive.breakMinutes,
+                                            totalMinutes = currentActive.totalMinutes
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = heroTextTopDp + 18.dp)
+                            )
+                        }
+                        else -> {
+                            // Idle hero headline + 84 ambient sounds badge (no logo icon, no subtitle)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(top = heroTextTopDp, start = 24.dp, end = 24.dp)
+                                    .graphicsLayer {
+                                        alpha = (1f - collapseProgress * 1.4f).coerceIn(0f, 1f)
+                                    }
+                            ) {
+                                Text(
+                                    text = "Ambient Sounds\nFor Focus and Calm",
+                                    fontFamily = NothingFonts.Fraunces,
+                                    fontSize = 38.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    lineHeight = 40.sp,
+                                    letterSpacing = (-0.8).sp,
+                                    textAlign = TextAlign.Center,
                                     color = NothingColors.White
                                 )
-                            ) {
-                                append("84")
+
+                                Spacer(Modifier.height(22.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0x5709090B))
+                                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                                ) {
+                                    SoundwaveGlyph(
+                                        color = NothingColors.White,
+                                        modifier = Modifier.size(width = 14.dp, height = 13.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            withStyle(
+                                                SpanStyle(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = NothingColors.White
+                                                )
+                                            ) {
+                                                append("84")
+                                            }
+                                            withStyle(
+                                                SpanStyle(
+                                                    fontWeight = FontWeight.Normal,
+                                                    color = NothingColors.White.copy(alpha = 0.85f)
+                                                )
+                                            ) {
+                                                append(" ambient sounds")
+                                            }
+                                        },
+                                        fontFamily = NothingFonts.Sans,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 14.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                            withStyle(
-                                SpanStyle(
-                                    fontWeight = FontWeight.Normal,
-                                    color = NothingColors.White.copy(alpha = 0.85f)
-                                )
-                            ) {
-                                append(" ambient sounds")
-                            }
-                        },
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 13.5.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 1
-                    )
+                        }
+                    }
                 }
             }
 
-            // Center Play/Pause button positioned at 3/4 screen height from the top (where AMOLED black starts)
+            // Clearance under the floating Play pill at the bottom edge of the hero
+            item(key = "catalog_top_spacer") {
+                Spacer(Modifier.height(34.dp))
+            }
+
+            // Dynamic Favorites section positioned at the very top right below the Play button
+            if (favoriteItems.isNotEmpty()) {
+                item(key = "cat_header_favorites") {
+                    MoodistCategoryHeader(
+                        title = "Favorites",
+                        icon = Icons.Rounded.Favorite,
+                        stemHeight = 46.dp
+                    )
+                }
+                val favRows = favoriteItems.chunked(2)
+                items(favRows, key = { row -> "fav_row_${row.joinToString("_") { it.id }}" }) { rowItems ->
+                    SoundCardGridRow(
+                        rowItems = rowItems,
+                        ambientState = ambientState,
+                        ambientSoundManager = ambientSoundManager
+                    )
+                }
+                item(key = "cat_spacer_favorites") {
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
+            // Complete 8-category Moodist catalog (84 sounds)
+            AmbientCatalog.categories.forEach { category ->
+                item(key = "cat_header_${category.id}") {
+                    MoodistCategoryHeader(
+                        title = category.title,
+                        icon = category.icon,
+                        stemHeight = 48.dp
+                    )
+                }
+
+                val isExpanded = expandedCategories[category.id] == true
+                val hasOverflow = category.sounds.size > DEFAULT_VISIBLE_SOUNDS
+                val visibleSounds = if (hasOverflow && !isExpanded) {
+                    category.sounds.take(DEFAULT_VISIBLE_SOUNDS)
+                } else {
+                    category.sounds
+                }
+                val hiddenHasActive = hasOverflow && !isExpanded &&
+                    category.sounds.drop(DEFAULT_VISIBLE_SOUNDS).any { it.id in ambientState.selectedVolumes }
+
+                val soundRows = visibleSounds.chunked(2)
+                items(soundRows, key = { row -> "row_${category.id}_${row.joinToString("_") { it.id }}" }) { rowItems ->
+                    SoundCardGridRow(
+                        rowItems = rowItems,
+                        ambientState = ambientState,
+                        ambientSoundManager = ambientSoundManager
+                    )
+                }
+
+                if (hasOverflow) {
+                    item(key = "show_more_${category.id}") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            MoodistShowMoreButton(
+                                expanded = isExpanded,
+                                hasHiddenActive = hiddenHasActive,
+                                onClick = { expandedCategories[category.id] = !isExpanded }
+                            )
+                        }
+                    }
+                }
+
+                item(key = "cat_spacer_${category.id}") {
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        }
+
+        // Solid AMOLED top bar backdrop fading in cleanly once scrolled past the hero
+        if (topBarBgAlpha > 0.01f || searchExpanded) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = if (searchExpanded) 1f else topBarBgAlpha
+                    }
+                    .background(NothingColors.Black)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(topBarHeightDp)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(NothingColors.Hairline)
+                )
+            }
+        }
+
+        // Restored top-left "Focus" heading (no LIVE / PAUSED / BREAK text next to search)
+        if (focusTitleAlpha > 0.01f) {
+            Text(
+                text = "Focus",
+                fontFamily = NothingFonts.Heading,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.sp,
+                color = NothingColors.White,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 18.dp, top = 8.dp)
+                    .graphicsLayer {
+                        alpha = focusTitleAlpha
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        scaleX = focusTitleScale
+                        scaleY = focusTitleScale
+                    }
+            )
+        }
+
+        // Single morphing timer countdown clock gliding from center dial -> top-left bar
+        if (isPomodoroRunning && !searchExpanded) {
+            val isRinging = currentActive.status == PomodoroStatus.RINGING
+            val remainingText = if (isRinging) "00:00" else PomodoroSchedule.formatClock(currentActive.segmentRemainingAt(nowMillis))
+            val baseFontSize = if (remainingText.length > 5) 36.sp else 48.sp
+            val targetScale = if (remainingText.length > 5) 0.56f else 0.44f
+            val curScale = 1f + (targetScale - 1f) * morphT
+            val startCenterX = maxWidthPx / 2f
+            val endLeftPx = with(density) { 16.dp.toPx() }
+            val endCenterX = endLeftPx + (clockTextWidthPx * targetScale) / 2f
+            val curCenterX = startCenterX + (endCenterX - startCenterX) * morphT
+            val curCenterY = dialCenterYPx + (topBarCenterYPx - dialCenterYPx) * morphT
+
+            Text(
+                text = remainingText,
+                fontFamily = NothingFonts.DotMatrix,
+                fontSize = baseFontSize,
+                fontWeight = FontWeight.Medium,
+                color = if (isRinging) NothingColors.Red else NothingColors.White,
+                maxLines = 1,
+                modifier = Modifier
+                    .onSizeChanged { sz ->
+                        if (sz.width > 0) clockTextWidthPx = sz.width
+                        if (sz.height > 0) clockTextHeightPx = sz.height
+                    }
+                    .graphicsLayer {
+                        alpha = if (clockTextWidthPx > 0) 1f else 0f
+                        transformOrigin = TransformOrigin.Center
+                        translationX = curCenterX - clockTextWidthPx / 2f
+                        translationY = curCenterY - clockTextHeightPx / 2f
+                        scaleX = curScale
+                        scaleY = curScale
+                    }
+            )
+        }
+
+        // Top-right Stop button inside the retracted horizontal timer bar once scrolled past hero
+        if (stopBtnAlpha > 0.01f) {
+            val stopInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 66.dp)
+                    .size(36.dp)
+                    .graphicsLayer { alpha = stopBtnAlpha }
+                    .expressivePressScale(stopInt, 0.90f)
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.Red.copy(alpha = 0.55f), CircleShape)
+                    .clickable(
+                        interactionSource = stopInt,
+                        indication = null,
+                        enabled = stopBtnAlpha > 0.45f,
+                        onClick = {
+                            performCrispHaptic(context, strong = true)
+                            pomodoroManager.stopAndDismiss()
+                        }
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Stop timer",
+                    tint = NothingColors.Red,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Persistent Play/Pause pill: starts centered at 3/4 height, sticks to top when scrolling down
+        if (!searchExpanded) {
             val playInt = remember { MutableInteractionSource() }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = playButtonTop)
-                    .width(136.dp)
-                    .height(46.dp)
+                    .offset { IntOffset(playLeftPx.roundToInt(), playTopPx.roundToInt()) }
+                    .width(curPlayWidthDp)
+                    .height(curPlayHeightDp)
                     .expressivePressScale(playInt, 0.96f)
                     .clip(CircleShape)
                     .background(NothingColors.White)
@@ -330,200 +691,71 @@ fun FocusScreen(
                     imageVector = if (ambientState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (ambientState.isPlaying) "Pause ambient sounds" else "Play ambient sounds",
                     tint = NothingColors.Black,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(lerp(21.dp, 18.dp, stickT))
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(lerp(6.dp, 4.dp, stickT)))
                 Text(
                     text = if (ambientState.isPlaying) "Pause" else "Play",
                     fontFamily = NothingFonts.Sans,
-                    fontSize = 15.sp,
+                    fontSize = if (stickT > 0.6f) 13.5.sp else 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = NothingColors.Black,
                     maxLines = 1
                 )
             }
-        } else {
-            // Subtle dark scrim when a Pomodoro dial / completion card is active over the Focus hero
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f))
-            )
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 12.dp,
-                    bottom = 172.dp
-                )
-            ) {
-                item(key = "header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 2.dp, end = 54.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Focus",
-                            fontFamily = NothingFonts.Heading,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Normal,
-                            letterSpacing = 0.sp,
-                            color = NothingColors.White
-                        )
-                        if (activeState != null && activeState?.status != PomodoroStatus.COMPLETED) {
-                            val ringing = activeState?.status == PomodoroStatus.RINGING
-                            val isBreak = activeState?.currentSegment?.phase == PomodoroPhase.BREAK
-                            NothingKicker(
-                                text = when {
-                                    ringing -> "CHIME"
-                                    activeState?.status == PomodoroStatus.PAUSED -> "PAUSED"
-                                    isBreak -> "BREAK"
-                                    else -> "LIVE"
-                                },
-                                dotColor = if (isBreak && !ringing) NothingColors.Yellow else NothingColors.Red,
-                                pulsingDot = activeState?.status == PomodoroStatus.RUNNING || ringing
-                            )
-                        }
-                    }
-                }
-
-                val currentActive = activeState
-                if (currentActive != null && currentActive.status != PomodoroStatus.COMPLETED) {
-                    item(key = "active_dial") {
-                        Spacer(Modifier.height(14.dp))
-                        NothingRecorderDialCard(
-                            state = currentActive,
-                            nowMillis = nowMillis,
-                            onPause = {
-                                performCrispHaptic(context, false)
-                                pomodoroManager.pause()
-                            },
-                            onResume = {
-                                performCrispHaptic(context, true)
-                                pomodoroManager.resume()
-                            },
-                            onSkip = {
-                                performCrispHaptic(context, false)
-                                pomodoroManager.skipSegment()
-                            },
-                            onReset = {
-                                performCrispHaptic(context, false)
-                                pomodoroManager.reset()
-                            },
-                            onStopRingAdvance = {
-                                performCrispHaptic(context, true)
-                                pomodoroManager.stopRingAndAdvance()
-                            },
-                            onStop = {
-                                performCrispHaptic(context, true)
-                                pomodoroManager.stopAndDismiss()
-                            }
-                        )
-                    }
-                } else if (currentActive?.status == PomodoroStatus.COMPLETED) {
-                    item(key = "completed") {
-                        Spacer(Modifier.height(14.dp))
-                        NothingCard(
-                            containerColor = NothingColors.Surface1,
-                            borderColor = NothingColors.Yellow.copy(alpha = 0.6f)
-                        ) {
-                            NothingKicker(
-                                text = "Session complete",
-                                dotColor = NothingColors.Yellow
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "${currentActive.label} · ${PomodoroSchedule.formatCompactDuration(currentActive.totalMinutes)}",
-                                fontFamily = NothingFonts.Sans,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = NothingColors.White
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                NothingPillButton(
-                                    text = "Dismiss",
-                                    onClick = { pomodoroManager.stopAndDismiss() },
-                                    style = NothingButtonStyle.GHOST_HAIRLINE,
-                                    height = 42.dp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                NothingPillButton(
-                                    text = "Restart",
-                                    onClick = {
-                                        pomodoroManager.startPreset(
-                                            PomodoroPreset(
-                                                id = currentActive.presetId,
-                                                label = currentActive.label,
-                                                focusMinutes = currentActive.focusMinutes,
-                                                breakMinutes = currentActive.breakMinutes,
-                                                totalMinutes = currentActive.totalMinutes
-                                            )
-                                        )
-                                    },
-                                    style = NothingButtonStyle.PRIMARY_INVERTED,
-                                    height = 42.dp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        // Top-right magnifying glass Search icon (no functionality yet as requested)
-        val searchInt = remember { MutableInteractionSource() }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 12.dp, end = 16.dp)
-                .size(42.dp)
-                .expressivePressScale(searchInt, 0.92f)
-                .clip(CircleShape)
-                .background(Color(0x5709090B))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                .clickable(
-                    interactionSource = searchInt,
-                    indication = null,
-                    onClick = {
-                        performCrispHaptic(context, strong = false)
-                    }
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "Search",
-                tint = NothingColors.White,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        // Tap-outside dismiss overlay while either popover is open
-        if (showMixPopover || showMenuPopover) {
+        // Tap-outside scrim while search bar or popovers are open
+        if (searchExpanded || showMixPopover || showMenuPopover) {
             val dismissInt = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(if (searchExpanded) Color.Black.copy(alpha = 0.55f) else Color.Transparent)
                     .clickable(
                         interactionSource = dismissInt,
                         indication = null,
                         onClick = {
+                            searchExpanded = false
+                            searchQuery = ""
                             showMixPopover = false
                             showMenuPopover = false
                         }
                     )
             )
         }
+
+        // Expanding top-right Search button (same 42.dp diameter) + live 84-sound suggestions
+        ExpandingFocusSearchBar(
+            expanded = searchExpanded,
+            query = searchQuery,
+            maxExpandedWidth = (maxWidthDp - 32.dp).coerceAtLeast(220.dp),
+            maxDropdownHeight = (maxHeightDp * 0.48f).coerceAtLeast(220.dp),
+            allSounds = AmbientCatalog.allSounds,
+            ambientState = ambientState,
+            onExpand = {
+                showMixPopover = false
+                showMenuPopover = false
+                searchExpanded = true
+            },
+            onCollapse = {
+                searchExpanded = false
+                searchQuery = ""
+            },
+            onQueryChange = { searchQuery = it },
+            onSelectSound = { sound ->
+                ambientSoundManager.selectAndPlay(sound.id)
+                searchExpanded = false
+                searchQuery = ""
+            },
+            onToggleFavorite = { soundId ->
+                ambientSoundManager.toggleFavorite(soundId)
+            },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 9.dp, end = 16.dp)
+        )
 
         // "Play a mix" popover anchored above the bottom-right controls
         AnimatedVisibility(
@@ -561,7 +793,7 @@ fun FocusScreen(
                 .padding(end = 20.dp, bottom = 154.dp)
         ) {
             FocusOptionsMenuPopover(
-                maxHeight = menuMaxHeight,
+                maxHeight = menuMaxHeightDp,
                 hasActiveSound = ambientState.hasActiveSound,
                 onDismiss = { showMenuPopover = false },
                 onYourPresets = {
@@ -599,6 +831,7 @@ fun FocusScreen(
                         performCrispHaptic(context, strong = false)
                         showMixPopover = false
                         showMenuPopover = false
+                        searchExpanded = false
                         onOpenTimersPanel()
                     }
                 )
@@ -635,6 +868,7 @@ fun FocusScreen(
                         onClick = {
                             performCrispHaptic(context, strong = false)
                             showMenuPopover = false
+                            searchExpanded = false
                             showMixPopover = !showMixPopover
                         }
                     )
@@ -672,6 +906,7 @@ fun FocusScreen(
                         onClick = {
                             performCrispHaptic(context, strong = false)
                             showMixPopover = false
+                            searchExpanded = false
                             showMenuPopover = !showMenuPopover
                         }
                     )
@@ -683,6 +918,41 @@ fun FocusScreen(
                     modifier = Modifier.size(22.dp)
                 )
             }
+        }
+    }
+}
+
+private const val DEFAULT_VISIBLE_SOUNDS = 8
+
+@Composable
+private fun SoundCardGridRow(
+    rowItems: List<AmbientSoundItem>,
+    ambientState: AmbientSoundState,
+    ambientSoundManager: AmbientSoundManager
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+    ) {
+        rowItems.forEach { sound ->
+            val selected = sound.id in ambientState.selectedVolumes
+            MoodistSoundCard(
+                item = sound,
+                isSelected = selected,
+                isLoading = sound.id in ambientState.loadingIds,
+                isError = sound.id in ambientState.errorIds,
+                isFavorite = sound.id in ambientState.favoriteIds,
+                volume = ambientState.selectedVolumes[sound.id] ?: 0.50f,
+                onToggle = { ambientSoundManager.toggleSound(sound.id) },
+                onToggleFavorite = { ambientSoundManager.toggleFavorite(sound.id) },
+                onVolumeChange = { vol -> ambientSoundManager.setSoundVolume(sound.id, vol) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (rowItems.size == 1) {
+            Spacer(Modifier.weight(1f))
         }
     }
 }
