@@ -22,23 +22,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -52,16 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.brainguard.app.R
 import com.brainguard.app.data.AppBucket
 import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BlockedAppEntity
@@ -69,20 +63,28 @@ import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.RuleScope
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.service.BlockEvaluator
-import com.brainguard.app.ui.components.Cream3DButton
-import com.brainguard.app.ui.components.DarkCard
-import com.brainguard.app.ui.components.ExpandingPillGroup
-import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
-import com.brainguard.app.ui.components.SectionHeading
-import com.brainguard.app.ui.components.SegmentPosition
+import com.brainguard.app.ui.components.NothingBracketBadge
+import com.brainguard.app.ui.components.NothingButtonStyle
+import com.brainguard.app.ui.components.NothingKicker
+import com.brainguard.app.ui.components.NothingPillButton
+import com.brainguard.app.ui.components.NothingSteppedDot
+import com.brainguard.app.ui.components.NothingSwitch
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
-import com.brainguard.app.ui.theme.BrainColors
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/**
+ * Minimal pure-AMOLED Nothing OS overhaul of the Blocks tab:
+ * - True #000000 surfaces bordered by crisp 1.dp hairlines (zero drop shadows, zero red+yellow clash).
+ * - Active Nap Mode inverts cleanly to solid #FFFFFF with #000000 ink + Doto countdown, matching Today tiles.
+ * - Budgeted to at most 1 signal-red stepped LED indicator while locked.
+ * - Concise labels and outlined vector icons matching Today, Focus, and the docked AMOLED navbar.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BlocksScreen(
@@ -90,20 +92,18 @@ fun BlocksScreen(
     rules: List<BlockRuleEntity>,
     strictApps: List<BlockedAppEntity>,
     sleepApps: List<BlockedAppEntity>,
-    todayReels: Int,
+    @Suppress("UNUSED_PARAMETER") todayReels: Int,
     onToggleRule: (BlockRuleEntity, Boolean) -> Unit,
     onEditRule: (BlockRuleEntity) -> Unit,
     onAddRule: () -> Unit,
     onToggleSleepWindow: (Boolean) -> Unit,
     onUpdateSleepWindow: (startMin: Int, endMin: Int, blockReels: Boolean) -> Unit,
-    onToggleStrictBlockReels: (Boolean) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onToggleStrictBlockReels: (Boolean) -> Unit,
     onOpenAppPicker: (AppBucket) -> Unit,
     onStartStrictLock: (durationMinutes: Int, blockReels: Boolean) -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val isDefaultWarm = scheme.primary == BrainColors.CreamTop
-    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
     var showStrictInfoSheet by remember { mutableStateOf(false) }
     var showStrictDurationSheet by remember { mutableStateOf(false) }
@@ -125,242 +125,236 @@ fun BlocksScreen(
 
     val strictActive = settings.isStrictLockActive(nowMillis)
     val reelsLockActive = settings.isReelsLockActive(nowMillis)
+    val anyLocked = strictActive || reelsLockActive
     val strictRemaining = (settings.strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
-    val reelsRemaining = (settings.reelsLockUntilMillis - nowMillis).coerceAtLeast(0L)
     val sleepActiveNow = BlockEvaluator.isSleepWindowActive(settings)
-    val capHitNow = rules.any { it.enabled && it.type == RuleType.REEL_CAP && todayReels >= it.reelLimit }
-    val anyBlockedNow = strictActive || reelsLockActive || sleepActiveNow || capHitNow
-
-    val statusHeadline = when {
-        strictActive -> BlockEvaluator.formatUnlockCountdown(strictRemaining)
-        reelsLockActive -> BlockEvaluator.formatUnlockCountdown(reelsRemaining)
-        sleepActiveNow -> "Sleep Window"
-        capHitNow -> "Daily limit hit"
-        else -> "Open"
-    }
-    val statusSubcopy = when {
-        strictActive -> BlockEvaluator.formatStudyMotivation(strictRemaining)
-        reelsLockActive -> "Reels quick lock active"
-        sleepActiveNow -> "Unlocks at ${formatMinute(settings.sleepWindowEndMinute)}"
-        capHitNow -> "Reminder only — reels stay open"
-        else -> "Everything is unlocked right now"
-    }
 
     val addRuleInteraction = remember { MutableInteractionSource() }
-    val sleepAppsInteraction = remember { MutableInteractionSource() }
     val strictAppsInteraction = remember { MutableInteractionSource() }
+    val sleepAppsInteraction = remember { MutableInteractionSource() }
+    val infoInteraction = remember { MutableInteractionSource() }
+    val sleepEditInteraction = remember { MutableInteractionSource() }
 
     Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
-            .background(com.brainguard.app.ui.theme.NothingColors.Black)
+            .background(NothingColors.Black)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
+        // Minimal header: "Blocks" wordmark + single monochrome/LED status pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 14.dp),
+                .padding(top = 14.dp, bottom = 22.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Blocks",
-                fontFamily = com.brainguard.app.ui.theme.NothingFonts.Heading,
-                color = scheme.onSurface,
+                fontFamily = NothingFonts.Heading,
+                color = NothingColors.White,
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = 0.sp
             )
-            Box(
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(com.brainguard.app.ui.theme.NothingColors.Surface1)
-                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
+                    .background(NothingColors.Black)
+                    .border(1.dp, if (anyLocked) NothingColors.HairlineStrong else NothingColors.Hairline, CircleShape)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
+                if (anyLocked) {
+                    NothingSteppedDot(size = 6.dp, color = NothingColors.Red)
+                }
                 Text(
-                    text = if (strictActive || reelsLockActive) "LOCKED" else "OPEN",
-                    fontFamily = com.brainguard.app.ui.theme.NothingFonts.Mono,
-                    color = if (strictActive || reelsLockActive) com.brainguard.app.ui.theme.NothingColors.Red else com.brainguard.app.ui.theme.NothingColors.GreyDim,
+                    text = if (anyLocked) "LOCKED" else "OPEN",
+                    fontFamily = NothingFonts.Mono,
+                    color = if (anyLocked) NothingColors.White else NothingColors.TextDim,
                     fontSize = 10.sp,
-                    letterSpacing = 1.2.sp,
-                    fontWeight = FontWeight.Bold
+                    letterSpacing = 1.4.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        // 1. Nap Mode hero card — pure AMOLED hairline when idle, inverted solid white when active
+        val napShape = RoundedCornerShape(24.dp)
+        val napBg = if (strictActive) NothingColors.White else NothingColors.Black
+        val napBorder = if (strictActive) NothingColors.White else NothingColors.HairlineStrong
+        val napPrimary = if (strictActive) NothingColors.Black else NothingColors.White
+        val napSecondary = if (strictActive) NothingColors.Black.copy(alpha = 0.62f) else NothingColors.TextDim
 
-        // 1. Monk Mode moved directly to the VERY TOP for instant access (no Monk hero above!)
-        SectionHeading(
-            text = "Nap Mode",
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, bottom = 10.dp)
-        )
-
-        DarkCard(cornerRadius = 26.dp, containerColor = com.brainguard.app.ui.theme.NothingColors.Surface1) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (strictActive) com.brainguard.app.ui.theme.NothingColors.RedSubtle
-                                else com.brainguard.app.ui.theme.NothingColors.Surface2
-                            )
-                            .border(
-                                1.dp,
-                                if (strictActive) com.brainguard.app.ui.theme.NothingColors.Red.copy(alpha = 0.5f)
-                                else com.brainguard.app.ui.theme.NothingColors.Hairline,
-                                CircleShape
-                            )
-                    ) {
-                        Icon(
-                            Icons.Rounded.Shield,
-                            null,
-                            tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Nap Mode",
-                                color = scheme.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = "Nap Mode info",
-                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { performCrispHaptic(context); showStrictInfoSheet = true }
-                            )
-                        }
-                        if (strictActive) {
-                            Text(
-                                text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                    "Unlocks ${formatUnlockTimestamp(settings.strictLockUntilMillis)}",
-                                    digitFontSize = 13.sp
-                                ),
-                                color = com.brainguard.app.ui.theme.NothingColors.Red,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                .clip(napShape)
+                .background(napBg)
+                .border(1.dp, napBorder, napShape)
+                .padding(18.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(com.brainguard.app.ui.theme.NothingColors.Black)
-                        .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, RoundedCornerShape(18.dp))
-                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (strictActive) NothingColors.Black.copy(alpha = 0.07f) else NothingColors.Surface1)
+                        .border(
+                            1.dp,
+                            if (strictActive) NothingColors.Black.copy(alpha = 0.14f) else NothingColors.Hairline,
+                            CircleShape
+                        )
                 ) {
-                    Text(
-                        text = if (strictApps.isEmpty()) {
-                            "No apps selected yet"
-                        } else {
-                            val names = strictApps.take(2).joinToString(", ") { it.appLabel }
-                            if (strictApps.size > 2) "$names +${strictApps.size - 2} more" else names
-                        },
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = napPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .expressivePressScale(strictAppsInteraction, 0.93f)
-                            .clip(CircleShape)
-                            .background(if (strictActive) com.brainguard.app.ui.theme.NothingColors.Surface2 else com.brainguard.app.ui.theme.NothingColors.White)
-                            .clickable(
-                                interactionSource = strictAppsInteraction,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context)
-                                    onOpenAppPicker(AppBucket.STRICT_MODE)
-                                }
-                            )
-                            .padding(horizontal = 13.dp, vertical = 9.dp)
-                    ) {
-                        Icon(
-                            if (strictActive) Icons.Rounded.Add else Icons.Rounded.Apps,
-                            null,
-                            tint = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                if (strictActive) "Add apps (${strictApps.size})" else "Nap apps (${strictApps.size})",
-                                digitFontSize = 13.5.sp
-                            ),
-                            color = if (strictActive) com.brainguard.app.ui.theme.NothingColors.White else com.brainguard.app.ui.theme.NothingColors.Black,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
                 }
-
-                if (strictActive) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(com.brainguard.app.ui.theme.NothingColors.RedSubtle)
-                            .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Red.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
-                    ) {
-                        Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "${BlockEvaluator.formatUnlockCountdown(strictRemaining)} — ${BlockEvaluator.formatStudyMotivation(strictRemaining)}",
-                                digitFontSize = 13.5.sp
-                            ),
-                            color = com.brainguard.app.ui.theme.NothingColors.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Nap Mode",
+                    fontFamily = NothingFonts.Sans,
+                    color = napPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .expressivePressScale(infoInteraction, 0.90f)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = infoInteraction,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                showStrictInfoSheet = true
+                            }
                         )
-                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Nap Mode info",
+                        tint = napSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
+            }
 
-                Spacer(Modifier.height(14.dp))
+            if (strictActive) {
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = formatCompactCountdown(strictRemaining),
+                    fontFamily = NothingFonts.DotMatrix,
+                    fontSize = 44.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.sp,
+                    color = NothingColors.Black,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "UNTIL ${formatUnlockTimestamp(settings.strictLockUntilMillis).uppercase()}",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.4.sp,
+                    color = napSecondary,
+                    maxLines = 1
+                )
+            }
 
-                com.brainguard.app.ui.components.NothingPillButton(
-                    text = if (strictActive) {
-                        "Locked · ${BlockEvaluator.formatUnlockCountdown(strictRemaining)}"
-                    } else {
-                        "Start Nap Mode"
-                    },
-                    style = if (strictActive) {
-                        com.brainguard.app.ui.components.NothingButtonStyle.DESTRUCTIVE_RED
-                    } else {
-                        com.brainguard.app.ui.components.NothingButtonStyle.ESSENTIAL_YELLOW
-                    },
-                    enabled = !strictActive,
-                    height = 56.dp,
+            Spacer(Modifier.height(18.dp))
+
+            // Compact app bucket row
+            val appsSummary = formatAppSummary(
+                apps = strictApps,
+                emptyLabel = if (settings.strictLockBlockReels) "Reels only" else "No apps"
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (strictActive) NothingColors.Black.copy(alpha = 0.05f) else NothingColors.Black)
+                    .border(
+                        1.dp,
+                        if (strictActive) NothingColors.Black.copy(alpha = 0.14f) else NothingColors.Hairline,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            ) {
+                Text(
+                    text = appsSummary,
+                    fontFamily = NothingFonts.Sans,
+                    color = napSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .expressivePressScale(strictAppsInteraction, 0.93f)
+                        .clip(CircleShape)
+                        .background(if (strictActive) NothingColors.Black else NothingColors.Surface1)
+                        .border(
+                            1.dp,
+                            if (strictActive) NothingColors.Black else NothingColors.HairlineStrong,
+                            CircleShape
+                        )
+                        .clickable(
+                            interactionSource = strictAppsInteraction,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                onOpenAppPicker(AppBucket.STRICT_MODE)
+                            }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Icon(
+                        imageVector = if (strictActive) Icons.Outlined.Add else Icons.Outlined.GridView,
+                        contentDescription = null,
+                        tint = NothingColors.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (strictActive) "Add" else "Apps",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    NothingBracketBadge(
+                        text = "${strictApps.size}",
+                        color = NothingColors.White.copy(alpha = 0.65f)
+                    )
+                }
+            }
+
+            if (!strictActive) {
+                Spacer(Modifier.height(12.dp))
+                NothingPillButton(
+                    text = "Start",
+                    style = NothingButtonStyle.PRIMARY_INVERTED,
+                    height = 48.dp,
                     strongHaptic = true,
                     onClick = { showStrictDurationSheet = true },
                     modifier = Modifier.fillMaxWidth()
@@ -368,173 +362,227 @@ fun BlocksScreen(
             }
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(26.dp))
 
-        // 2. Rules Section
+        // 2. Rules Section — minimal AMOLED hairline rows
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionHeading(text = "Rules")
+            NothingKicker(text = "Rules")
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .expressivePressScale(addRuleInteraction, 0.92f)
                     .clip(CircleShape)
-                    .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
-                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
                     .clickable(
                         interactionSource = addRuleInteraction,
                         indication = null,
                         onClick = {
-                            performCrispHaptic(context)
+                            performCrispHaptic(context, strong = false)
                             onAddRule()
                         }
                     )
-                    .padding(horizontal = 13.dp, vertical = 7.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Rounded.Add, null, tint = scheme.primary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Add rule", color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = null,
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Add",
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-            rules.forEachIndexed { idx, rule ->
-                val ruleLocked = strictActive && rule.enabled
-                RuleCardRow(
-                    rule = rule,
-                    position = SegmentPosition.of(rules.size, idx),
-                    lockedByStrict = ruleLocked,
-                    onClick = { onEditRule(rule) },
-                    onToggle = { enabled -> onToggleRule(rule, enabled) }
+        if (rules.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.Hairline, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 18.dp)
+            ) {
+                Text(
+                    text = "NO RULES",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.4.sp,
+                    color = NothingColors.TextDim
                 )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rules.forEach { rule ->
+                    val ruleLocked = strictActive && rule.enabled
+                    RuleCardRow(
+                        rule = rule,
+                        lockedByStrict = ruleLocked,
+                        onClick = { onEditRule(rule) },
+                        onToggle = { enabled -> onToggleRule(rule, enabled) }
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(26.dp))
 
-        // 3. Sleep Window Card (separate nightly app bucket)
-        SectionHeading(
-            text = "Nightly cutoff",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, bottom = 10.dp)
+        // 3. Sleep Window card — pure AMOLED black with crisp 1.dp hairline
+        NothingKicker(
+            text = "Sleep",
+            modifier = Modifier.padding(start = 2.dp, bottom = 10.dp)
         )
 
-        DarkCard(cornerRadius = 26.dp, containerColor = com.brainguard.app.ui.theme.NothingColors.Surface1) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+        val sleepCardShape = RoundedCornerShape(24.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(sleepCardShape)
+                .background(NothingColors.Black)
+                .border(
+                    1.dp,
+                    if (sleepActiveNow) NothingColors.White.copy(alpha = 0.42f) else NothingColors.Hairline,
+                    sleepCardShape
+                )
+                .padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (sleepActiveNow) NothingColors.White else NothingColors.Surface1)
+                        .border(
+                            1.dp,
+                            if (sleepActiveNow) NothingColors.White else NothingColors.Hairline,
+                            CircleShape
+                        )
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
-                            .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Bedtime,
-                            null,
-                            tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { performCrispHaptic(context); showSleepEditorSheet = true }
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "Sleep Window",
-                            color = scheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "${formatMinuteWindow(settings.sleepWindowStartMinute, settings.sleepWindowEndMinute)} · Every night",
-                                digitFontSize = 13.5.sp
-                            ),
-                            color = if (sleepActiveNow) com.brainguard.app.ui.theme.NothingColors.Yellow else scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    ExpressiveSwitch(
-                        checked = settings.sleepWindowEnabled,
-                        onCheckedChange = onToggleSleepWindow,
-                        checkedTrackColor = com.brainguard.app.ui.theme.NothingColors.White,
-                        checkedThumbColor = com.brainguard.app.ui.theme.NothingColors.Black
+                    Icon(
+                        imageVector = Icons.Outlined.Bedtime,
+                        contentDescription = null,
+                        tint = if (sleepActiveNow) NothingColors.Black else NothingColors.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-
-                Spacer(Modifier.height(14.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Spacer(Modifier.width(12.dp))
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(com.brainguard.app.ui.theme.NothingColors.Black)
-                        .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, RoundedCornerShape(18.dp))
-                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            interactionSource = sleepEditInteraction,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                showSleepEditorSheet = true
+                            }
+                        )
+                        .padding(vertical = 2.dp)
                 ) {
                     Text(
-                        text = buildString {
-                            if (sleepApps.isEmpty()) {
-                                append(if (settings.sleepWindowBlockReels) "Reels & Shorts only" else "No apps selected yet")
-                            } else {
-                                val names = sleepApps.take(2).joinToString(", ") { it.appLabel }
-                                append(names)
-                                if (sleepApps.size > 2) append(" +${sleepApps.size - 2} more")
-                                if (settings.sleepWindowBlockReels) append(" · Reels")
-                            }
-                        },
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
+                        text = "Sleep Window",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .expressivePressScale(sleepAppsInteraction, 0.93f)
-                            .clip(CircleShape)
-                            .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
-                            .clickable(
-                                interactionSource = sleepAppsInteraction,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context)
-                                    onOpenAppPicker(AppBucket.SLEEP_WINDOW)
-                                }
-                            )
-                            .padding(horizontal = 13.dp, vertical = 9.dp)
-                    ) {
-                        Icon(Icons.Rounded.Apps, null, tint = scheme.primary, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
-                                "Sleep apps (${sleepApps.size})",
-                                digitFontSize = 13.5.sp
-                            ),
-                            color = scheme.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = formatMinuteWindow(settings.sleepWindowStartMinute, settings.sleepWindowEndMinute).uppercase(),
+                        fontFamily = NothingFonts.Mono,
+                        color = if (sleepActiveNow) NothingColors.White else NothingColors.TextDim,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.2.sp
+                    )
+                }
+                NothingSwitch(
+                    checked = settings.sleepWindowEnabled,
+                    onCheckedChange = onToggleSleepWindow
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            val sleepSummary = formatAppSummary(
+                apps = sleepApps,
+                emptyLabel = if (settings.sleepWindowBlockReels) "Reels only" else "No apps",
+                suffixIfNonEmpty = if (settings.sleepWindowBlockReels) " · Reels" else ""
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.Hairline, RoundedCornerShape(16.dp))
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            ) {
+                Text(
+                    text = sleepSummary,
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.TextDim,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .expressivePressScale(sleepAppsInteraction, 0.93f)
+                        .clip(CircleShape)
+                        .background(NothingColors.Surface1)
+                        .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                        .clickable(
+                            interactionSource = sleepAppsInteraction,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                onOpenAppPicker(AppBucket.SLEEP_WINDOW)
+                            }
                         )
-                    }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GridView,
+                        contentDescription = null,
+                        tint = NothingColors.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Apps",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    NothingBracketBadge(
+                        text = "${sleepApps.size}",
+                        color = NothingColors.White.copy(alpha = 0.65f)
+                    )
                 }
             }
         }
@@ -542,17 +590,17 @@ fun BlocksScreen(
         Spacer(
             Modifier
                 .navigationBarsPadding()
-                .height(104.dp)
+                .height(88.dp)
         )
     }
 
-    // Strict Mode Info Sheet
+    // Nap Mode Info Sheet — Nothing OS AMOLED
     if (showStrictInfoSheet) {
         ModalBottomSheet(
             onDismissRequest = { showStrictInfoSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = sheetShape,
-            containerColor = scheme.surfaceContainer,
+            containerColor = NothingColors.Surface1,
             dragHandle = null
         ) {
             Column(
@@ -561,161 +609,198 @@ fun BlocksScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 22.dp)
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .align(Alignment.CenterStart)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh)
-                            .clickable { performCrispHaptic(context); showStrictInfoSheet = false }
-                    ) {
-                        Icon(Icons.Rounded.Close, "Close", tint = scheme.onSurface, modifier = Modifier.size(18.dp))
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = "Nap Mode",
-                        color = scheme.onSurface,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.align(Alignment.Center)
+                        fontFamily = NothingFonts.Heading,
+                        color = NothingColors.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Normal
                     )
+                    SheetCloseOrb(onClick = { showStrictInfoSheet = false })
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(18.dp))
                 Text(
-                    text = "No ending early",
-                    color = scheme.onSurface,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    text = "NO EARLY EXIT",
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.TextDim,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.6.sp,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Pick a timer from 15 minutes up to 2 days. Until it runs out, you can't uncheck locked apps, raise your daily limit, turn off tracking, or uninstall NekoNap from Settings.",
-                    color = scheme.onSurfaceVariant,
+                    text = "Choose 15 min to 2 days. Locked apps, caps, tracking, and uninstall stay sealed until time runs out.",
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.GreyDim,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
-                    textAlign = TextAlign.Center
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(24.dp))
-                Cream3DButton(
+                Spacer(Modifier.height(22.dp))
+                NothingPillButton(
                     text = "Got it",
-                    onClick = { showStrictInfoSheet = false }
+                    style = NothingButtonStyle.PRIMARY_INVERTED,
+                    height = 48.dp,
+                    onClick = { showStrictInfoSheet = false },
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 
-    // Timed Strict Mode Duration Picker Sheet — Pixel ExpandingPillGroup (15 min to 2 days)
+    // Start Nap Mode Duration Picker Sheet — Nothing OS AMOLED
     if (showStrictDurationSheet) {
         var includeReels by remember { mutableStateOf(settings.strictLockBlockReels) }
         var selectedMinutes by remember { mutableIntStateOf(60) }
         val presets = listOf(
-            15 to "15 min",
-            30 to "30 min",
-            60 to "1 hour",
-            120 to "2 hours",
-            240 to "4 hours",
-            480 to "8 hours",
-            720 to "12 hours",
-            1440 to "1 day",
-            2880 to "2 days"
+            15 to "15m",
+            30 to "30m",
+            60 to "1h",
+            120 to "2h",
+            240 to "4h",
+            480 to "8h",
+            720 to "12h",
+            1440 to "1d",
+            2880 to "2d"
         )
         ModalBottomSheet(
             onDismissRequest = { showStrictDurationSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = sheetShape,
-            containerColor = scheme.surfaceContainer
+            containerColor = NothingColors.Surface1,
+            dragHandle = null
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(horizontal = 24.dp, vertical = 22.dp)
             ) {
-                Text(
-                    text = "Start Nap Mode",
-                    color = scheme.onSurface,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = buildString {
-                        append("Blocks ${strictApps.size} selected app${if (strictApps.size == 1) "" else "s"}")
-                        if (includeReels) append(" + Reels & Shorts")
-                        append(". You cannot cancel early.")
-                    },
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Start Nap Mode",
+                        fontFamily = NothingFonts.Heading,
+                        color = NothingColors.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                    SheetCloseOrb(onClick = { showStrictDurationSheet = false })
+                }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.surfaceContainerLow)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NothingColors.Black)
+                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Text(
-                        text = "Also block Reels & Shorts",
-                        color = scheme.onSurface,
+                        text = "Block Reels & Shorts",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
-                    ExpressiveSwitch(
+                    NothingSwitch(
                         checked = includeReels,
-                        onCheckedChange = { includeReels = it },
-                        checkedTrackColor = BrainColors.WarningOrange,
-                        checkedThumbColor = BrainColors.EspressoInk
+                        onCheckedChange = { includeReels = it }
                     )
                 }
 
                 Spacer(Modifier.height(16.dp))
+                NothingKicker(text = "Duration", modifier = Modifier.padding(start = 2.dp, bottom = 8.dp))
 
                 presets.chunked(3).forEach { row ->
-                    ExpandingPillGroup(
-                        options = row.map { it.first },
-                        selected = selectedMinutes,
-                        labelOf = { mins -> row.first { it.first == mins }.second },
-                        onSelect = { selectedMinutes = it }
-                    )
-                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        row.forEach { (mins, label) ->
+                            val selected = selectedMinutes == mins
+                            val chipInt = remember(mins) { MutableInteractionSource() }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .expressivePressScale(chipInt, 0.94f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) NothingColors.White else NothingColors.Black)
+                                    .border(
+                                        1.dp,
+                                        if (selected) NothingColors.White else NothingColors.Hairline,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable(
+                                        interactionSource = chipInt,
+                                        indication = null,
+                                        onClick = {
+                                            performCrispHaptic(context, strong = false)
+                                            selectedMinutes = mins
+                                        }
+                                    )
+                            ) {
+                                Text(
+                                    text = label.uppercase(),
+                                    fontFamily = NothingFonts.Mono,
+                                    color = if (selected) NothingColors.Black else NothingColors.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    letterSpacing = 1.sp
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
-
-                Spacer(Modifier.height(8.dp))
 
                 val canStart = strictApps.isNotEmpty() || includeReels
                 if (!canStart) {
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Pick at least one app or keep Reels blocking on.",
-                        color = BrainColors.WarningOrange,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        text = "Pick an app or keep Reels blocked.",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.Red,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 0.6.sp
                     )
                 }
 
-                val selectedLabel = presets.firstOrNull { it.first == selectedMinutes }?.second ?: "${selectedMinutes} min"
-                Cream3DButton(
-                    text = "Lock for $selectedLabel",
-                    leadingIcon = Icons.Rounded.Lock,
+                Spacer(Modifier.height(14.dp))
+                val selectedLabel = presets.firstOrNull { it.first == selectedMinutes }?.second ?: "${selectedMinutes}m"
+                NothingPillButton(
+                    text = "Lock · $selectedLabel",
+                    style = NothingButtonStyle.PRIMARY_INVERTED,
                     enabled = canStart,
+                    height = 50.dp,
                     strongHaptic = true,
                     onClick = {
                         showStrictDurationSheet = false
                         onStartStrictLock(selectedMinutes, includeReels)
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
 
-    // Sleep Window Time Editor Sheet
+    // Sleep Window Time Editor Sheet — Nothing OS AMOLED
     if (showSleepEditorSheet) {
         var startMin by remember { mutableIntStateOf(settings.sleepWindowStartMinute) }
         var endMin by remember { mutableIntStateOf(settings.sleepWindowEndMinute) }
@@ -725,89 +810,123 @@ fun BlocksScreen(
             onDismissRequest = { showSleepEditorSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = sheetShape,
-            containerColor = scheme.surfaceContainer
+            containerColor = NothingColors.Surface1,
+            dragHandle = null
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(horizontal = 24.dp, vertical = 22.dp)
             ) {
-                Text(
-                    text = "Sleep Window",
-                    color = scheme.onSurface,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Runs every night and blocks your Sleep apps.",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(16.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                    ExpressiveSegmentedSurface(
-                        position = SegmentPosition.FIRST,
-                        containerColor = scheme.surfaceContainerLow
-                    ) {
-                        SleepTimeStepper(
-                            title = "Bedtime start",
-                            valueText = formatMinute(startMin),
-                            onMinus = { startMin = (startMin - 30 + 1440) % 1440 },
-                            onPlus = { startMin = (startMin + 30) % 1440 }
-                        )
-                    }
-                    ExpressiveSegmentedSurface(
-                        position = SegmentPosition.LAST,
-                        containerColor = scheme.surfaceContainerLow
-                    ) {
-                        SleepTimeStepper(
-                            title = "Wake-up end",
-                            valueText = formatMinute(endMin),
-                            onMinus = { endMin = (endMin - 30 + 1440) % 1440 },
-                            onPlus = { endMin = (endMin + 30) % 1440 }
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Sleep Window",
+                        fontFamily = NothingFonts.Heading,
+                        color = NothingColors.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                    SheetCloseOrb(onClick = { showSleepEditorSheet = false })
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(NothingColors.Black)
+                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(18.dp))
+                ) {
+                    SleepTimeStepper(
+                        title = "Start",
+                        valueText = formatMinute(startMin),
+                        onMinus = { startMin = (startMin - 30 + 1440) % 1440 },
+                        onPlus = { startMin = (startMin + 30) % 1440 }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = NothingColors.Hairline)
+                    SleepTimeStepper(
+                        title = "End",
+                        valueText = formatMinute(endMin),
+                        onMinus = { endMin = (endMin - 30 + 1440) % 1440 },
+                        onPlus = { endMin = (endMin + 30) % 1440 }
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.surfaceContainerLow)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NothingColors.Black)
+                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Text(
-                        text = "Also block Reels & Shorts",
-                        color = scheme.onSurface,
+                        text = "Block Reels & Shorts",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
-                    ExpressiveSwitch(
+                    NothingSwitch(
                         checked = blockReels,
-                        onCheckedChange = { blockReels = it },
-                        checkedTrackColor = scheme.tertiary,
-                        checkedThumbColor = scheme.onTertiary
+                        onCheckedChange = { blockReels = it }
                     )
                 }
 
                 Spacer(Modifier.height(20.dp))
-
-                Cream3DButton(
-                    text = "Save Sleep Window",
+                NothingPillButton(
+                    text = "Save",
+                    style = NothingButtonStyle.PRIMARY_INVERTED,
+                    height = 48.dp,
+                    strongHaptic = true,
                     onClick = {
                         onUpdateSleepWindow(startMin, endMin, blockReels)
                         showSleepEditorSheet = false
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun SheetCloseOrb(onClick: () -> Unit) {
+    val context = LocalContext.current
+    val closeInt = remember { MutableInteractionSource() }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .expressivePressScale(closeInt, 0.90f)
+            .clip(CircleShape)
+            .background(NothingColors.Black)
+            .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+            .clickable(
+                interactionSource = closeInt,
+                indication = null,
+                onClick = {
+                    performCrispHaptic(context, strong = false)
+                    onClick()
+                }
+            )
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Close,
+            contentDescription = "Close",
+            tint = NothingColors.White,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
@@ -819,7 +938,7 @@ fun ExpressiveSwitch(
     @Suppress("UNUSED_PARAMETER") checkedTrackColor: Color = MaterialTheme.colorScheme.primary,
     @Suppress("UNUSED_PARAMETER") checkedThumbColor: Color = MaterialTheme.colorScheme.onPrimary
 ) {
-    com.brainguard.app.ui.components.NothingSwitch(
+    NothingSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         enabled = enabled
@@ -833,7 +952,6 @@ private fun SleepTimeStepper(
     onMinus: () -> Unit,
     onPlus: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     val minusInteraction = remember { MutableInteractionSource() }
     val plusInteraction = remember { MutableInteractionSource() }
@@ -841,112 +959,178 @@ private fun SleepTimeStepper(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(title, color = scheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(
+            text = title.uppercase(),
+            fontFamily = NothingFonts.Mono,
+            color = NothingColors.TextDim,
+            fontSize = 10.5.sp,
+            letterSpacing = 1.4.sp,
+            modifier = Modifier.weight(1f)
+        )
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .expressivePressScale(minusInteraction, 0.88f)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = minusInteraction, indication = null, onClick = { performCrispHaptic(context); onMinus() })
-        ) { Icon(Icons.Rounded.Remove, "Decrease", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .clickable(
+                    interactionSource = minusInteraction,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onMinus()
+                    }
+                )
+        ) {
+            Icon(Icons.Outlined.Remove, "Decrease", tint = NothingColors.White, modifier = Modifier.size(16.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Text(
-            com.brainguard.app.ui.components.annotatedDotNumbers(
-                valueText,
-                digitFontSize = 17.sp
-            ),
-            color = scheme.primary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Normal,
-            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+            text = valueText.uppercase(),
+            fontFamily = NothingFonts.DotMatrix,
+            color = NothingColors.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(86.dp)
         )
         Spacer(Modifier.width(12.dp))
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .expressivePressScale(plusInteraction, 0.88f)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
-                .clickable(interactionSource = plusInteraction, indication = null, onClick = { performCrispHaptic(context); onPlus() })
-        ) { Icon(Icons.Rounded.Add, "Increase", tint = scheme.primary, modifier = Modifier.size(18.dp)) }
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .clickable(
+                    interactionSource = plusInteraction,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onPlus()
+                    }
+                )
+        ) {
+            Icon(Icons.Outlined.Add, "Increase", tint = NothingColors.White, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
 @Composable
 private fun RuleCardRow(
     rule: BlockRuleEntity,
-    position: SegmentPosition,
     lockedByStrict: Boolean,
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val rowInteraction = remember(rule.id) { MutableInteractionSource() }
     val summary = when (rule.type) {
-        RuleType.REEL_CAP -> "After ${rule.reelLimit} reels"
+        RuleType.REEL_CAP -> "${rule.reelLimit} reels cap"
         RuleType.SCHEDULE -> {
             val daysSuffix = when (rule.daysMask) {
                 127 -> ""
-                31 -> ", weekdays"
-                96 -> ", weekends"
-                else -> ", custom days"
+                31 -> " · Wkd"
+                96 -> " · Wkend"
+                else -> " · Custom"
             }
             "${formatMinuteWindow(rule.startMinute, rule.endMinute)}$daysSuffix"
         }
     }
-    ExpressiveSegmentedSurface(
-        position = position,
-        onClick = if (lockedByStrict) null else onClick,
-        containerColor = scheme.surfaceContainerLow
+    val meta = when {
+        lockedByStrict -> "LOCKED"
+        rule.type == RuleType.REEL_CAP -> "REMINDER"
+        rule.scope == RuleScope.FULL_APPS -> "APPS + REELS"
+        else -> "REELS"
+    }
+    val shape = RoundedCornerShape(20.dp)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(NothingColors.Black)
+            .border(1.dp, NothingColors.Hairline, shape)
+            .clickable(
+                enabled = !lockedByStrict,
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = {
+                    performCrispHaptic(context, strong = false)
+                    onClick()
+                }
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.Hairline, CircleShape)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(com.brainguard.app.ui.theme.NothingColors.Surface2)
-                    .border(1.dp, com.brainguard.app.ui.theme.NothingColors.Hairline, CircleShape)
-            ) {
-                Icon(
-                    imageVector = if (rule.type == RuleType.REEL_CAP) Icons.Rounded.Tag else Icons.Rounded.Schedule,
-                    contentDescription = null,
-                    tint = com.brainguard.app.ui.theme.NothingColors.Yellow,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = summary,
-                    color = scheme.onSurface,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (lockedByStrict) "${rule.label} · Locked by Nap Mode"
-                    else if (rule.type == RuleType.REEL_CAP) "${rule.label} · Reminder overlay"
-                    else if (rule.scope == RuleScope.FULL_APPS) "${rule.label} · Reels + Apps"
-                    else "${rule.label} · Reels",
-                    color = if (lockedByStrict) BrainColors.WarningOrange else scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    fontSize = 12.sp
-                )
-            }
-            ExpressiveSwitch(
-                checked = rule.enabled,
-                onCheckedChange = { if (!lockedByStrict) onToggle(it) },
-                enabled = !lockedByStrict
+            Icon(
+                imageVector = if (rule.type == RuleType.REEL_CAP) Icons.Outlined.Tag else Icons.Outlined.Schedule,
+                contentDescription = null,
+                tint = NothingColors.White,
+                modifier = Modifier.size(18.dp)
             )
         }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = summary,
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = meta,
+                fontFamily = NothingFonts.Mono,
+                color = if (lockedByStrict) NothingColors.GreyDim else NothingColors.TextDim,
+                fontSize = 10.sp,
+                letterSpacing = 1.2.sp
+            )
+        }
+        NothingSwitch(
+            checked = rule.enabled,
+            onCheckedChange = { if (!lockedByStrict) onToggle(it) },
+            enabled = !lockedByStrict
+        )
+    }
+}
+
+private fun formatAppSummary(
+    apps: List<BlockedAppEntity>,
+    emptyLabel: String,
+    suffixIfNonEmpty: String = ""
+): String {
+    if (apps.isEmpty()) return emptyLabel
+    val names = apps.take(2).joinToString(", ") { it.appLabel }
+    val extra = if (apps.size > 2) " +${apps.size - 2}" else ""
+    return names + extra + suffixIfNonEmpty
+}
+
+private fun formatCompactCountdown(remainingMillis: Long): String {
+    val totalSec = (remainingMillis / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        String.format("%02d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%02d:%02d", mins, secs)
     }
 }
 
@@ -971,8 +1155,8 @@ private fun formatUnlockTimestamp(epochMillis: Long): String {
     val today = Instant.now().atZone(ZoneId.systemDefault()).toLocalDate()
     val timeStr = zdt.format(DateTimeFormatter.ofPattern("h:mm a")).lowercase()
     return when {
-        zdt.toLocalDate() == today -> "today at $timeStr"
-        zdt.toLocalDate() == today.plusDays(1) -> "tomorrow at $timeStr"
-        else -> "${zdt.format(DateTimeFormatter.ofPattern("EEE"))} at $timeStr"
+        zdt.toLocalDate() == today -> "today $timeStr"
+        zdt.toLocalDate() == today.plusDays(1) -> "tomorrow $timeStr"
+        else -> "${zdt.format(DateTimeFormatter.ofPattern("EEE"))} $timeStr"
     }
 }
