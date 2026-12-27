@@ -244,16 +244,6 @@ fun InteractiveNekoCat(
                 }
             }
 
-            // Subtle red alert dot when over daily limit
-            if (alertMode && !sleeping && !lockedIn) {
-                val pulseA = if (tick % 2 == 0) 1f else 0.35f
-                drawCircle(
-                    color = Color(0xFFD71921).copy(alpha = pulseA),
-                    radius = cell * 0.9f,
-                    center = Offset(drawLeft + spriteW * 0.88f, drawTop + cell * 2.5f)
-                )
-            }
-
             // Subtle floating pixel heart when user taps
             if (heartTicks > 0) {
                 val p = 1f - (heartTicks / 5f).coerceIn(0f, 1f)

@@ -130,22 +130,14 @@ fun TodayScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "NekoNap",
-                        fontFamily = NothingFonts.Heading,
-                        fontSize = 31.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = 0.sp,
-                        color = NothingColors.White
-                    )
-                    Spacer(Modifier.width(9.dp))
-                    NothingSteppedDot(
-                        color = if (monkModeOn || overLimit) NothingColors.Red else NothingColors.White.copy(alpha = 0.35f),
-                        size = 7.dp,
-                        pulsing = monkModeOn
-                    )
-                }
+                Text(
+                    text = "NekoNap",
+                    fontFamily = NothingFonts.Heading,
+                    fontSize = 31.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp,
+                    color = NothingColors.White
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

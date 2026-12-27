@@ -50,9 +50,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,7 +64,6 @@ import com.brainguard.app.data.TrackedPlatform
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingDotSubstrate
 import com.brainguard.app.ui.components.NothingKicker
-import com.brainguard.app.ui.components.NothingSteppedDot
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.NothingColors
@@ -499,16 +496,16 @@ fun ProgressScreen(
                     )
                 }
 
-                // Repositioned Streak card (square rounded card with centered yellow ring)
+                // Streak card matching the Today circle shape, in solid yellow with black text
                 val streakInt = remember { MutableInteractionSource() }
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1f)
                         .expressivePressScale(streakInt, 0.96f)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(NothingColors.Surface1)
-                        .border(1.dp, NothingColors.Hairline, RoundedCornerShape(26.dp))
+                        .clip(CircleShape)
+                        .background(NothingColors.Yellow)
                         .clickable(
                             interactionSource = streakInt,
                             indication = null,
@@ -517,47 +514,37 @@ fun ProgressScreen(
                                 onOpenStreak()
                             }
                         )
-                        .padding(14.dp)
+                        .padding(16.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.align(Alignment.TopStart)
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Streak",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = NothingColors.White
+                            text = "STREAK",
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp,
+                            color = Color(0x99000000)
                         )
-                        if (streakSnapshot.currentStreak > 0) {
-                            Spacer(Modifier.width(6.dp))
-                            NothingSteppedDot(
-                                color = NothingColors.Yellow,
-                                size = 6.dp,
-                                pulsing = false
-                            )
-                        }
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(top = 12.dp)
-                    ) {
-                        StreakRingGauge(
-                            current = streakSnapshot.currentStreak,
-                            best = streakSnapshot.bestStreak,
-                            modifier = Modifier.size(92.dp)
-                        )
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = "${streakSnapshot.currentStreak}d",
                             fontFamily = NothingFonts.DotMatrix,
-                            fontSize = 28.sp,
+                            fontSize = 46.sp,
+                            lineHeight = 46.sp,
                             fontWeight = FontWeight.Medium,
-                            color = NothingColors.White,
+                            color = NothingColors.Black,
                             maxLines = 1
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = com.brainguard.app.ui.components.annotatedDotNumbers(
+                                "BEST ${streakSnapshot.bestStreak}D",
+                                digitFontSize = 11.sp
+                            ),
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 1.0.sp,
+                            color = Color(0x88000000)
                         )
                     }
                 }
@@ -642,14 +629,7 @@ private fun DailyRangeRow(
             modifier = Modifier.width(56.dp)
         )
 
-        // Mini dot-matrix status glyph (graphic cue only)
-        MiniDayDotGlyph(
-            over = over,
-            active = count > 0,
-            modifier = Modifier.size(18.dp)
-        )
-
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(8.dp))
 
         Text(
             text = "$count",
@@ -727,57 +707,6 @@ private fun DailyRangeRow(
 }
 
 @Composable
-private fun MiniDayDotGlyph(
-    over: Boolean,
-    active: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val pattern = when {
-            over -> listOf(
-                "..#..",
-                "..#..",
-                "..#..",
-                ".....",
-                "..#.."
-            )
-            active -> listOf(
-                ".....",
-                "..##.",
-                ".####",
-                "..###",
-                "....."
-            )
-            else -> listOf(
-                ".....",
-                ".....",
-                ".#.#.",
-                ".....",
-                "....."
-            )
-        }
-        val cell = size.minDimension / 5f
-        val rad = cell * 0.36f
-        val color = when {
-            over -> NothingColors.Red
-            active -> NothingColors.White.copy(alpha = 0.88f)
-            else -> NothingColors.White.copy(alpha = 0.25f)
-        }
-        for (y in 0..4) {
-            for (x in 0..4) {
-                if (pattern[y][x] == '#') {
-                    drawCircle(
-                        color = color,
-                        radius = rad,
-                        center = Offset((x + 0.5f) * cell, (y + 0.5f) * cell)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun BentoShapeCard(
     title: String,
     subtitle: String,
@@ -818,8 +747,8 @@ private fun BentoShapeCard(
 
 /**
  * Clean Nothing OS Daily Average chart:
- * 7 vertical hairline day bars with a bold horizontal dashed line marking the daily average
- * (and a subtle red dotted cap line for context).
+ * 7 vertical hairline day bars with a solid horizontal line marking the daily average
+ * (and a subtle solid red cap line for context).
  */
 @Composable
 private fun DailyAverageLineChart(
@@ -848,14 +777,14 @@ private fun DailyAverageLineChart(
             strokeWidth = 1.dp.toPx()
         )
 
-        // Subtle red daily cap reference line
+        // Subtle solid red daily cap reference line
         val limitY = baseY - (limit.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
         drawLine(
             color = NothingColors.Red.copy(alpha = 0.65f),
             start = Offset(0f, limitY),
             end = Offset(size.width, limitY),
             strokeWidth = 1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+            cap = StrokeCap.Round
         )
 
         // 7 subtle vertical day bars
@@ -880,15 +809,14 @@ private fun DailyAverageLineChart(
             }
         }
 
-        // Bold white horizontal dashed average line across the week + endpoint dot
+        // Bold white solid horizontal average line across the week + endpoint dot
         val avgY = baseY - (average.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
         drawLine(
             color = NothingColors.White,
             start = Offset(0f, avgY),
             end = Offset(size.width - 5.dp.toPx(), avgY),
             strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+            cap = StrokeCap.Round
         )
         drawCircle(
             color = NothingColors.White,
@@ -960,40 +888,6 @@ private fun CompactDotMatrixGrid(
                     modifier = Modifier.weight(1f)
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun StreakRingGauge(
-    current: Int,
-    best: Int,
-    modifier: Modifier = Modifier
-) {
-    val frac = if (best <= 0) 0f else (current.toFloat() / best.toFloat()).coerceIn(0f, 1f)
-    Canvas(modifier = modifier) {
-        val stroke = 4.dp.toPx()
-        val inset = stroke / 2f
-        val arcSize = Size(size.width - stroke, size.height - stroke)
-        drawArc(
-            color = NothingColors.White.copy(alpha = 0.12f),
-            startAngle = -90f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = arcSize,
-            style = Stroke(width = stroke, cap = StrokeCap.Round)
-        )
-        if (current > 0) {
-            drawArc(
-                color = NothingColors.Yellow,
-                startAngle = -90f,
-                sweepAngle = (frac * 360f).coerceAtLeast(28f),
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Round)
-            )
         }
     }
 }
