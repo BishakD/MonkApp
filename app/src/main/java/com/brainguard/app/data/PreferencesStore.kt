@@ -13,9 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "brainguard_prefs")
 
@@ -53,7 +51,7 @@ class PreferencesStore(private val context: Context) {
 
     val settingsFlow: Flow<GuardSettings> = context.dataStore.data.map { prefs ->
         val today = LocalDate.now()
-        val mondayEpoch = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
+        val monthStartEpoch = StreakCalculator.monthStartOf(today).toEpochDay()
         GuardSettings(
             dailyLimit = prefs[Keys.DAILY_LIMIT] ?: 10,
             dailyLimitLastChangedMillis = prefs[Keys.DAILY_LIMIT_LAST_CHANGED_MILLIS] ?: 0L,
@@ -71,7 +69,7 @@ class PreferencesStore(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
             setupEpochDay = prefs[Keys.SETUP_EPOCH_DAY] ?: today.toEpochDay(),
             freezesLeft = prefs[Keys.FREEZES_LEFT] ?: 2,
-            lastFreezeRefillWeekEpochDay = prefs[Keys.LAST_REFILL_WEEK] ?: mondayEpoch,
+            lastFreezeRefillWeekEpochDay = prefs[Keys.LAST_REFILL_WEEK] ?: monthStartEpoch,
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             overlayX = prefs[Keys.OVERLAY_X] ?: 0,
             overlayY = prefs[Keys.OVERLAY_Y] ?: 220,
@@ -194,14 +192,14 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun markOnboardingCompleted() {
         val today = LocalDate.now()
-        val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
+        val monthStartEpoch = StreakCalculator.monthStartOf(today).toEpochDay()
         context.dataStore.edit {
             it[Keys.ONBOARDING_DONE] = true
             if (it[Keys.SETUP_EPOCH_DAY] == null) {
                 it[Keys.SETUP_EPOCH_DAY] = today.toEpochDay()
             }
             if (it[Keys.LAST_REFILL_WEEK] == null) {
-                it[Keys.LAST_REFILL_WEEK] = monday
+                it[Keys.LAST_REFILL_WEEK] = monthStartEpoch
             }
         }
     }

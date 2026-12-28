@@ -418,12 +418,15 @@ fun FriendsScreen(
                 scope.launch {
                     when (val res = app.friendsClient.inviteByCode(code)) {
                         is ApiResult.Success -> {
-                            onDone()
+                            onDone(true)
                             showInviteSheet = false
                             showStatus(res.data.message)
                             app.friendsSyncManager.triggerImmediateRefresh(pushFirst = true)
                         }
-                        is ApiResult.Error -> showStatus(res.message, isError = true)
+                        is ApiResult.Error -> {
+                            onDone(false)
+                            showStatus(res.message, isError = true)
+                        }
                     }
                 }
             },
@@ -1034,7 +1037,7 @@ private fun InviteFriendSheet(
     onCopyCode: (String) -> Unit,
     onShareCode: (String) -> Unit,
     onRotateCode: () -> Unit,
-    onAddByCode: (String, () -> Unit) -> Unit,
+    onAddByCode: (String, (Boolean) -> Unit) -> Unit,
     onCancelOutgoing: (PendingRequestData) -> Unit
 ) {
     val context = LocalContext.current
@@ -1141,11 +1144,10 @@ private fun InviteFriendSheet(
                 strongHaptic = true,
                 onClick = {
                     submitting = true
-                    onAddByCode(codeInput) {
-                        codeInput = ""
+                    onAddByCode(codeInput) { success ->
+                        if (success) codeInput = ""
                         submitting = false
                     }
-                    submitting = false
                 }
             )
 
@@ -2000,17 +2002,6 @@ private fun FriendDetailSheet(
         }
     }
 }
-
-private val PUNCHY_AVATAR_COLORS = listOf(
-    Color(0xFFD71921), // Signal Red
-    Color(0xFF1D63FF), // Electric Blue
-    Color(0xFFFFC700), // Punchy Yellow
-    Color(0xFF00C853), // Vivid Emerald
-    Color(0xFFFF5A1F), // Neon Orange
-    Color(0xFFA855F7), // Bold Violet
-    Color(0xFF00B8D4), // Bright Cyan
-    Color(0xFFFF2E88)  // Hot Magenta
-)
 
 @Composable
 private fun monkFieldColors() = OutlinedTextFieldDefaults.colors(

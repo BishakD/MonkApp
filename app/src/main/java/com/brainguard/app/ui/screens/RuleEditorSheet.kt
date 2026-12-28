@@ -66,8 +66,9 @@ fun RuleEditorSheet(
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    var label by remember { mutableStateOf(existingRule?.label ?: "Custom reel cap") }
-    var type by remember { mutableStateOf(existingRule?.type ?: RuleType.REEL_CAP) }
+    val isEditingExistingReelCap = existingRule?.type == RuleType.REEL_CAP
+    var label by remember { mutableStateOf(existingRule?.label ?: "Focus schedule") }
+    var type by remember { mutableStateOf(existingRule?.type ?: RuleType.SCHEDULE) }
     var scope by remember { mutableStateOf(existingRule?.scope ?: RuleScope.REELS_ONLY) }
     var startMinute by remember { mutableIntStateOf(existingRule?.startMinute ?: 600) }
     var endMinute by remember { mutableIntStateOf(existingRule?.endMinute ?: 1080) }
@@ -143,14 +144,16 @@ fun RuleEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(Modifier.height(16.dp))
-            SectionHeading(text = "Rule type", modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            ConnectedToggleGroup(
-                options = listOf(RuleType.SCHEDULE, RuleType.REEL_CAP),
-                selected = type,
-                labelOf = { if (it == RuleType.SCHEDULE) "Schedule" else "Reel cap" },
-                onSelect = { type = it }
-            )
+            if (isEditingExistingReelCap) {
+                Spacer(Modifier.height(16.dp))
+                SectionHeading(text = "Rule type", modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+                ConnectedToggleGroup(
+                    options = listOf(RuleType.SCHEDULE, RuleType.REEL_CAP),
+                    selected = type,
+                    labelOf = { if (it == RuleType.SCHEDULE) "Schedule" else "Reel cap" },
+                    onSelect = { type = it }
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
             SectionHeading(text = "What to block", modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
