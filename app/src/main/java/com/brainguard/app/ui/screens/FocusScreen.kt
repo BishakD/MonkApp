@@ -10,7 +10,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -160,6 +163,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -169,12 +173,14 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.brainguard.app.R
 import com.brainguard.app.pomodoro.AmbientCatalog
 import com.brainguard.app.pomodoro.AmbientSoundItem
 import com.brainguard.app.pomodoro.AmbientSoundManager
 import com.brainguard.app.pomodoro.AmbientSoundState
 import com.brainguard.app.pomodoro.AmbientStarterMix
+import com.brainguard.app.pomodoro.FocusTodoItem
 import com.brainguard.app.pomodoro.PomodoroActiveState
 import com.brainguard.app.pomodoro.PomodoroManager
 import com.brainguard.app.pomodoro.PomodoroPhase
@@ -713,6 +719,66 @@ fun FocusScreen(
                         }
                     }
 
+                    val todos = ambientStateState.value.todos
+                    val hasTodos = todos.isNotEmpty()
+                    val allTodosDone = hasTodos && todos.all { it.done }
+                    var todoClearing by remember { mutableStateOf(false) }
+                    val todoBatchAlpha = remember { Animatable(1f) }
+
+                    LaunchedEffect(allTodosDone, showTodoDialog, todos.size) {
+                        if (allTodosDone && !showTodoDialog) {
+                            delay(480L)
+                            todoClearing = true
+                            todoBatchAlpha.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = 300,
+                                    easing = NothingMotion.DecelEase
+                                )
+                            )
+                            ambientSoundManager.clearCompletedTodos()
+                            todoClearing = false
+                            todoBatchAlpha.snapTo(1f)
+                        } else {
+                            todoClearing = false
+                            todoBatchAlpha.snapTo(1f)
+                        }
+                    }
+
+                    val heroCopyPresence by animateFloatAsState(
+                        targetValue = if (hasTodos) 0f else 1f,
+                        animationSpec = tween(
+                            durationMillis = if (hasTodos) 180 else 320,
+                            easing = NothingMotion.DecelEase
+                        ),
+                        label = "heroCopyPresence"
+                    )
+                    val drawerTimerT by animateFloatAsState(
+                        targetValue = if (isPomodoroRunning) 1f else 0f,
+                        animationSpec = tween(
+                            durationMillis = 340,
+                            easing = NothingMotion.DecelEase
+                        ),
+                        label = "todoDrawerTimerT"
+                    )
+                    val latestDrawerTimerT = rememberUpdatedState(drawerTimerT)
+                    val todoDropTProvider: () -> Float = remember(isHeroTransitionActive, heroAnimProgress) {
+                        {
+                            if (isHeroTransitionActive) {
+                                heroAnimProgress.value.coerceIn(0f, 1f)
+                            } else {
+                                latestDrawerTimerT.value
+                            }
+                        }
+                    }
+
+                    val idleTodoCenterYPx = with(density) { (heroTextTopDp + 66.dp).toPx() }
+                    val todoControlsBottomDp = dialBlockTopDp + 312.dp
+                    val todoPlayTopDp = heroHeightDp - 23.dp
+                    val todoGapDp = (todoPlayTopDp - todoControlsBottomDp).coerceAtLeast(64.dp)
+                    val compactTodoCenterYPx = with(density) { (todoControlsBottomDp + todoGapDp / 2f).toPx() }
+                    val todoCompactScale = ((todoGapDp - 22.dp) / 148.dp).coerceIn(0.64f, 0.78f)
+
                     if (isPomodoroCompleted && currentActive != null && !isHeroTransitionActive) {
                         HeroMergedCompletedNotice(
                             state = currentActive,
@@ -750,7 +816,7 @@ fun FocusScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .graphicsLayer {
-                                            alpha = idleLayerAlphaProvider()
+                                            alpha = idleLayerAlphaProvider() * heroCopyPresence
                                         }
                                 )
                                 if (pinnedPresets.isNotEmpty()) {
@@ -824,6 +890,30 @@ fun FocusScreen(
                                         scaleX = s
                                         scaleY = s
                                     }
+                            )
+                        }
+
+                        // Minimal plain-text Focus todo list: sits in hero headline slot when idle,
+                        // drops down compactly between timer controls and Play button when a timer runs.
+                        if (hasTodos) {
+                            FocusHeroTodoOverlay(
+                                todos = todos,
+                                idleCenterYPx = idleTodoCenterYPx,
+                                compactCenterYPx = compactTodoCenterYPx,
+                                compactScale = todoCompactScale,
+                                dropTProvider = todoDropTProvider,
+                                batchAlphaProvider = { todoBatchAlpha.value },
+                                scrollAlphaProvider = {
+                                    (1f - collapseProgressProvider() * 1.5f).coerceIn(0f, 1f)
+                                },
+                                interactionEnabled = !todoClearing && !gesturesBlocked,
+                                onToggleTodo = { id ->
+                                    performCrispHaptic(context, strong = false)
+                                    ambientSoundManager.toggleTodo(id)
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .zIndex(2f)
                             )
                         }
                     }
@@ -1075,26 +1165,47 @@ fun FocusScreen(
                 .padding(end = 20.dp, bottom = activeStackBottomDp)
         ) {
             val ambientState = ambientStateState.value
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AnimatedVisibility(
-                    visible = showAddPlaylistPopover,
-                    enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
-                    exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase))
+            var activeCardHeightPx by remember { mutableIntStateOf(0) }
+            val pillGapDp = 8.dp
+            val pillGapPx = with(density) { pillGapDp.roundToPx() }
+            val slideExtraPx = with(density) { 18.dp.roundToPx() }
+            val pillBottomPadDp = with(density) { (activeCardHeightPx + pillGapPx).toDp() }
+
+            Box(contentAlignment = Alignment.BottomEnd) {
+                // Pill input + SAVE float at zIndex 0f behind ActiveSoundsPopover so they emerge
+                // vertically straight from beneath the menu's top edge.
+                Box(
+                    modifier = Modifier
+                        .zIndex(0f)
+                        .padding(bottom = pillBottomPadDp)
                 ) {
-                    AddToPlaylistPopover(
-                        width = activePopupWidthDp,
-                        hasActiveSound = ambientState.hasActiveSound,
-                        onSave = { name ->
-                            if (ambientSoundManager.saveCurrentAsPreset(name)) {
-                                performCrispHaptic(context, strong = true)
-                                showAddPlaylistPopover = false
-                                Toast.makeText(context, "Saved \"$name\"", Toast.LENGTH_SHORT).show()
+                    AnimatedVisibility(
+                        visible = showAddPlaylistPopover,
+                        enter = slideInVertically(
+                            animationSpec = tween(durationMillis = 260, easing = NothingMotion.DecelEase),
+                            initialOffsetY = { fullHeight -> fullHeight + pillGapPx + slideExtraPx }
+                        ) + fadeIn(
+                            animationSpec = tween(durationMillis = 150, easing = NothingMotion.DecelEase)
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = tween(durationMillis = 200, easing = NothingMotion.StandardEase),
+                            targetOffsetY = { fullHeight -> fullHeight + pillGapPx + slideExtraPx }
+                        ) + fadeOut(
+                            animationSpec = tween(durationMillis = 140, easing = NothingMotion.StandardEase)
+                        )
+                    ) {
+                        AddToPlaylistPopover(
+                            width = activePopupWidthDp,
+                            hasActiveSound = ambientState.hasActiveSound,
+                            onSave = { name ->
+                                if (ambientSoundManager.saveCurrentAsPreset(name)) {
+                                    performCrispHaptic(context, strong = true)
+                                    showAddPlaylistPopover = false
+                                    Toast.makeText(context, "Saved \"$name\"", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 ActiveSoundsPopover(
@@ -1115,7 +1226,10 @@ fun FocusScreen(
                         ambientSoundManager.stopAllAndClear()
                         showAddPlaylistPopover = false
                         showActiveSoundsPopover = false
-                    }
+                    },
+                    modifier = Modifier
+                        .zIndex(1f)
+                        .onSizeChanged { activeCardHeightPx = it.height }
                 )
             }
         }
@@ -1565,6 +1679,129 @@ private fun FocusHeroIdleCopy(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Minimal plain-text todo checklist directly over the Focus hero background (no card or border).
+ * - Idle: sits in the hero headline slot (replacing [FocusHeroIdleCopy]).
+ * - Timer running / expanded: smoothly drops down and scales compactly into the gap between
+ *   the 4 circular timer controls and the sticky Play pill button, staying fully tappable.
+ */
+@Composable
+private fun FocusHeroTodoOverlay(
+    todos: List<FocusTodoItem>,
+    idleCenterYPx: Float,
+    compactCenterYPx: Float,
+    compactScale: Float,
+    dropTProvider: () -> Float,
+    batchAlphaProvider: () -> Float,
+    scrollAlphaProvider: () -> Float,
+    interactionEnabled: Boolean,
+    onToggleTodo: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var blockHeightPx by remember { mutableIntStateOf(0) }
+    val enterAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        enterAlpha.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 220, easing = NothingMotion.DecelEase)
+        )
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { if (it.height > 0) blockHeightPx = it.height }
+            .offset {
+                val t = dropTProvider().coerceIn(0f, 1f)
+                val centerY = idleCenterYPx + (compactCenterYPx - idleCenterYPx) * t
+                IntOffset(0, (centerY - blockHeightPx / 2f).roundToInt())
+            }
+            .graphicsLayer {
+                val t = dropTProvider().coerceIn(0f, 1f)
+                val s = (1f + (compactScale - 1f) * t).coerceAtLeast(0.01f)
+                scaleX = s
+                scaleY = s
+                transformOrigin = TransformOrigin.Center
+                alpha = (enterAlpha.value * batchAlphaProvider() * scrollAlphaProvider()).coerceIn(0f, 1f)
+            }
+    ) {
+        Column(
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .widthIn(min = 160.dp, max = 300.dp)
+                .padding(horizontal = 24.dp)
+        ) {
+            todos.forEach { item ->
+                key(item.id) {
+                    val rowInt = remember(item.id) { MutableInteractionSource() }
+                    val itemAlpha by animateFloatAsState(
+                        targetValue = if (item.done) 0.46f else 1f,
+                        animationSpec = tween(durationMillis = 180, easing = NothingMotion.DecelEase),
+                        label = "heroTodoAlpha"
+                    )
+                    val checkFillAlpha by animateFloatAsState(
+                        targetValue = if (item.done) 1f else 0f,
+                        animationSpec = tween(durationMillis = 160, easing = NothingMotion.DecelEase),
+                        label = "heroTodoCheck"
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(
+                                enabled = interactionEnabled,
+                                interactionSource = rowInt,
+                                indication = null,
+                                onClick = { onToggleTodo(item.id) }
+                            )
+                            .padding(vertical = 4.dp, horizontal = 4.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .clip(CircleShape)
+                                .background(NothingColors.White.copy(alpha = checkFillAlpha * itemAlpha))
+                                .border(
+                                    width = 1.5.dp,
+                                    color = NothingColors.White.copy(alpha = if (item.done) 0.55f else 0.90f),
+                                    shape = CircleShape
+                                )
+                        ) {
+                            if (checkFillAlpha > 0.05f) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = if (item.done) "Completed" else null,
+                                    tint = NothingColors.Black.copy(alpha = checkFillAlpha),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.width(10.dp))
+
+                        Text(
+                            text = item.text,
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 18.sp,
+                            color = NothingColors.White.copy(alpha = itemAlpha),
+                            textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FocusTopBarChrome(
     topBarHeightDp: Dp,
@@ -1904,7 +2141,7 @@ private fun PlayAMixPopover(
             mixes.forEach { mix ->
                 key(mix.id) {
                     val isThisPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying
-                    val rowBg = if (isThisPlaying) NothingColors.Surface2 else Color.Transparent
+                    val rowBg = if (isThisPlaying) NothingColors.Surface2 else NothingColors.Surface1
                     val rowContent: @Composable () -> Unit = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2067,7 +2304,8 @@ private fun ActiveSoundsPopover(
     onVolumeChange: (String, Float) -> Unit,
     onAddToPlaylistClick: () -> Unit,
     onRemoveSound: (String) -> Unit,
-    onCloseAll: () -> Unit
+    onCloseAll: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val activeEntries = remember(ambientState.selectedVolumes) {
         ambientState.selectedVolumes.entries.mapNotNull { (id, vol) ->
@@ -2078,7 +2316,7 @@ private fun ActiveSoundsPopover(
     val addPlaylistInt = remember { MutableInteractionSource() }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(width)
             .heightIn(max = maxHeight)
             .clip(PopoverShape)

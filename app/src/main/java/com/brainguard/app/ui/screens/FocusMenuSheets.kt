@@ -655,6 +655,7 @@ fun TodoChecklistDialog(
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     val doneCount = ambientState.todos.count { it.done }
+    val isAtLimit = ambientState.todos.size >= AmbientSoundManager.MAX_TODOS
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -675,7 +676,7 @@ fun TodoChecklistDialog(
             ) {
                 DialogHeader(
                     title = "Todo Checklist",
-                    badge = if (ambientState.todos.isEmpty()) "0" else "$doneCount/${ambientState.todos.size}",
+                    badge = "${ambientState.todos.size}/${AmbientSoundManager.MAX_TODOS}",
                     onDismiss = onDismiss
                 )
 
@@ -698,7 +699,7 @@ fun TodoChecklistDialog(
                     ) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = "Add a task...",
+                                text = if (isAtLimit) "Max 5 tasks reached" else "Add a task...",
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 14.sp,
                                 color = NothingColors.TextDim
@@ -707,6 +708,7 @@ fun TodoChecklistDialog(
                         BasicTextField(
                             value = draft,
                             onValueChange = { if (it.length <= 120) draft = it },
+                            enabled = !isAtLimit,
                             singleLine = true,
                             cursorBrush = SolidColor(NothingColors.White),
                             textStyle = TextStyle(
@@ -720,7 +722,7 @@ fun TodoChecklistDialog(
                             ),
                             keyboardActions = KeyboardActions(
                                 onDone = {
-                                    if (draft.isNotBlank()) {
+                                    if (!isAtLimit && draft.isNotBlank()) {
                                         performCrispHaptic(context, true)
                                         ambientSoundManager.addTodo(draft)
                                         draft = ""
@@ -731,14 +733,19 @@ fun TodoChecklistDialog(
                         )
                     }
                     val addInt = remember { MutableInteractionSource() }
+                    val canAdd = !isAtLimit && draft.isNotBlank()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .expressivePressScale(addInt, 0.90f)
+                            .then(if (canAdd) Modifier.expressivePressScale(addInt, 0.90f) else Modifier)
                             .clip(CircleShape)
-                            .background(NothingColors.White)
-                            .clickable(interactionSource = addInt, indication = null) {
+                            .background(if (isAtLimit) NothingColors.Surface2 else NothingColors.White)
+                            .clickable(
+                                enabled = !isAtLimit,
+                                interactionSource = addInt,
+                                indication = null
+                            ) {
                                 if (draft.isNotBlank()) {
                                     performCrispHaptic(context, true)
                                     ambientSoundManager.addTodo(draft)
@@ -749,7 +756,7 @@ fun TodoChecklistDialog(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "Add task",
-                            tint = NothingColors.Black,
+                            tint = if (isAtLimit) NothingColors.TextDim else NothingColors.Black,
                             modifier = Modifier.size(21.dp)
                         )
                     }

@@ -140,7 +140,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             if (json.isNullOrBlank()) emptyList()
             else {
                 val type = object : TypeToken<List<FocusTodoItem>>() {}.type
-                gson.fromJson<List<FocusTodoItem>>(json, type).orEmpty()
+                gson.fromJson<List<FocusTodoItem>>(json, type).orEmpty().take(MAX_TODOS)
             }
         }.getOrDefault(emptyList())
 
@@ -287,6 +287,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         val clean = rawText.trim()
         if (clean.isEmpty()) return
         val current = _state.value
+        if (current.todos.size >= MAX_TODOS) return
         val item = FocusTodoItem(
             id = UUID.randomUUID().toString().take(8),
             text = clean,
@@ -892,6 +893,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     companion object {
+        const val MAX_TODOS = 5
         private const val PREFS_NAME = "ambient_prefs"
         private const val KEY_FAVORITES = "favorite_sound_ids"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
