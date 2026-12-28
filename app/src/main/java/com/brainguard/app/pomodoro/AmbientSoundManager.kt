@@ -51,6 +51,7 @@ data class AmbientSoundState(
     val favoriteIds: Set<String> = emptySet(),
     val favoriteOrder: List<String> = emptyList(),
     val customPresets: List<AmbientStarterMix> = emptyList(),
+    val deletedStarterIds: Set<String> = emptySet(),
     val todos: List<FocusTodoItem> = emptyList(),
     val sleepTimerEndMillis: Long? = null
 ) {
@@ -143,10 +144,17 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             }
         }.getOrDefault(emptyList())
 
+        val deletedStarterIds = prefs.getString(KEY_DELETED_STARTER_IDS, "").orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
         return AmbientSoundState(
             favoriteIds = orderedFavs.toSet(),
             favoriteOrder = orderedFavs,
             customPresets = presets,
+            deletedStarterIds = deletedStarterIds,
             todos = todos
         )
     }
@@ -159,12 +167,19 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         prefs.edit().putString(KEY_CUSTOM_PRESETS, gson.toJson(presets)).apply()
     }
 
+    private fun persistDeletedStarters(ids: Set<String>) {
+        prefs.edit().putString(KEY_DELETED_STARTER_IDS, ids.joinToString(",")).apply()
+    }
+
     private fun persistTodos(todos: List<FocusTodoItem>) {
         prefs.edit().putString(KEY_TODOS, gson.toJson(todos)).apply()
     }
 
+    fun visibleStarterMixes(current: AmbientSoundState = _state.value): List<AmbientStarterMix> =
+        starterMixes.filter { it.id !in current.deletedStarterIds }
+
     fun allMixes(current: AmbientSoundState = _state.value): List<AmbientStarterMix> =
-        starterMixes + current.customPresets
+        visibleStarterMixes(current) + current.customPresets
 
     fun resolveActiveTitle(current: AmbientSoundState = _state.value): String {
         val mixId = current.activeMixId
@@ -248,6 +263,23 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             activeMixId = if (current.activeMixId == presetId) null else current.activeMixId
         )
         notifyServiceIfNeeded()
+    }
+
+    fun deleteMix(mixId: String) {
+        val current = _state.value
+        if (current.customPresets.any { it.id == mixId }) {
+            deleteCustomPreset(mixId)
+            return
+        }
+        if (starterMixes.any { it.id == mixId } && mixId !in current.deletedStarterIds) {
+            val nextDeleted = current.deletedStarterIds + mixId
+            persistDeletedStarters(nextDeleted)
+            _state.value = current.copy(
+                deletedStarterIds = nextDeleted,
+                activeMixId = if (current.activeMixId == mixId) null else current.activeMixId
+            )
+            notifyServiceIfNeeded()
+        }
     }
 
     // ---- Todo Checklist ----
@@ -452,7 +484,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         when {
             current.isPlaying -> pauseAll()
             current.selectedVolumes.isNotEmpty() -> resumeAll()
-            else -> playMix(starterMixes.first())
+            else -> allMixes(current).firstOrNull()?.let { playMix(it) }
         }
     }
 
@@ -863,6 +895,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         private const val PREFS_NAME = "ambient_prefs"
         private const val KEY_FAVORITES = "favorite_sound_ids"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
+        private const val KEY_DELETED_STARTER_IDS = "deleted_starter_mix_ids"
         private const val KEY_TODOS = "focus_todos_json"
 
         internal val defaultStarterMixes: List<AmbientStarterMix> = listOf(

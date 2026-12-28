@@ -612,37 +612,50 @@ fun AnimatedReelCount(
 }
 
 /**
- * Custom vector flame glyph matching BrainPal's streak flames and blue freeze flames.
+ * Crisp minimalist notched flame icon with inner teardrop cutout (matching user reference icon).
+ * Renders warm flame gradient by default, cool blue when [frozen], or a solid [tint] override.
  */
 @Composable
 fun FlameGlyph(
     frozen: Boolean = false,
     size: Dp = 20.dp,
+    tint: Color? = null,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
+        val sx = this.size.width / 24f
+        val sy = this.size.height / 24f
         val outer = Path().apply {
-            moveTo(w * 0.52f, h * 0.04f)
-            cubicTo(w * 0.85f, h * 0.32f, w * 0.94f, h * 0.62f, w * 0.72f, h * 0.86f)
-            cubicTo(w * 0.58f, h * 0.99f, w * 0.34f, h * 0.99f, w * 0.22f, h * 0.82f)
-            cubicTo(w * 0.08f, h * 0.62f, w * 0.16f, h * 0.36f, w * 0.30f, h * 0.24f)
-            cubicTo(w * 0.28f, h * 0.42f, w * 0.38f, h * 0.48f, w * 0.40f, h * 0.42f)
-            cubicTo(w * 0.42f, h * 0.26f, w * 0.46f, h * 0.14f, w * 0.52f, h * 0.04f)
+            moveTo(11.0f * sx, 0.7f * sy)
+            cubicTo(6.0f * sx, 4.8f * sy, 0.9f * sx, 10.2f * sy, 1.0f * sx, 16.0f * sy)
+            cubicTo(1.1f * sx, 18.8f * sy, 2.4f * sx, 21.0f * sy, 4.7f * sx, 22.3f * sy)
+            cubicTo(3.8f * sx, 19.3f * sy, 5.0f * sx, 15.2f * sy, 8.6f * sx, 12.2f * sy)
+            cubicTo(10.3f * sx, 10.8f * sy, 11.3f * sx, 10.0f * sy, 12.0f * sx, 9.8f * sy)
+            cubicTo(12.7f * sx, 10.0f * sy, 13.7f * sx, 10.8f * sy, 15.4f * sx, 12.2f * sy)
+            cubicTo(19.0f * sx, 15.2f * sy, 20.2f * sx, 19.3f * sy, 19.3f * sx, 22.3f * sy)
+            cubicTo(21.6f * sx, 21.0f * sy, 22.9f * sx, 18.8f * sy, 23.0f * sx, 16.0f * sy)
+            cubicTo(23.1f * sx, 11.2f * sy, 21.2f * sx, 7.6f * sy, 18.6f * sx, 5.3f * sy)
+            cubicTo(17.8f * sx, 4.6f * sy, 17.0f * sx, 5.0f * sy, 16.6f * sx, 5.8f * sy)
+            cubicTo(15.8f * sx, 7.1f * sy, 13.9f * sx, 7.2f * sy, 13.1f * sx, 5.6f * sy)
+            cubicTo(12.6f * sx, 4.2f * sy, 12.8f * sx, 2.0f * sy, 11.0f * sx, 0.7f * sy)
             close()
         }
-        val inner = Path().apply {
-            moveTo(w * 0.50f, h * 0.48f)
-            cubicTo(w * 0.66f, h * 0.62f, w * 0.66f, h * 0.82f, w * 0.50f, h * 0.90f)
-            cubicTo(w * 0.34f, h * 0.82f, w * 0.34f, h * 0.62f, w * 0.50f, h * 0.48f)
+        val drop = Path().apply {
+            moveTo(12.0f * sx, 13.0f * sy)
+            cubicTo(14.6f * sx, 15.6f * sy, 16.2f * sx, 17.6f * sy, 16.2f * sx, 19.7f * sy)
+            cubicTo(16.2f * sx, 22.1f * sy, 14.3f * sx, 23.5f * sy, 12.0f * sx, 23.5f * sy)
+            cubicTo(9.7f * sx, 23.5f * sy, 7.8f * sx, 22.1f * sy, 7.8f * sx, 19.7f * sy)
+            cubicTo(7.8f * sx, 17.6f * sy, 9.4f * sx, 15.6f * sy, 12.0f * sx, 13.0f * sy)
             close()
         }
-        drawPath(outer, brush = if (frozen) BrainColors.FreezeBrush else BrainColors.FlameBrush)
-        drawPath(
-            inner,
-            color = if (frozen) Color(0xFFD6F7FF) else Color(0xFFFFE69A)
-        )
+        if (tint != null) {
+            drawPath(outer, color = tint)
+            drawPath(drop, color = tint)
+        } else {
+            val brush = if (frozen) BrainColors.FreezeBrush else BrainColors.FlameBrush
+            drawPath(outer, brush = brush)
+            drawPath(drop, brush = brush)
+        }
     }
 }
 

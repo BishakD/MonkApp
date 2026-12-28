@@ -143,7 +143,8 @@ fun YourPresetsDialog(
 ) {
     val context = LocalContext.current
     var presetName by remember { mutableStateOf("") }
-    val totalCount = ambientSoundManager.starterMixes.size + ambientState.customPresets.size
+    val visibleStarters = ambientSoundManager.visibleStarterMixes(ambientState)
+    val totalCount = visibleStarters.size + ambientState.customPresets.size
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -299,33 +300,68 @@ fun YourPresetsDialog(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "STARTER MIXES",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.4.sp,
-                    color = NothingColors.TextDim
-                )
-                Spacer(Modifier.height(8.dp))
-                ambientSoundManager.starterMixes.forEachIndexed { idx, mix ->
-                    PresetTileRow(
-                        preset = mix,
-                        isPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying,
-                        onPlay = {
-                            performCrispHaptic(context, true)
-                            if (ambientState.activeMixId == mix.id && ambientState.isPlaying) {
-                                ambientSoundManager.togglePlayPause()
-                            } else {
-                                ambientSoundManager.playMix(mix)
-                            }
-                            onDismiss()
-                        },
-                        onDelete = null
+                if (visibleStarters.isNotEmpty()) {
+                    var openStarterId by remember { mutableStateOf<String?>(null) }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = "STARTER MIXES",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 1.4.sp,
+                        color = NothingColors.TextDim
                     )
-                    if (idx < ambientSoundManager.starterMixes.lastIndex) {
-                        Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.EXPAND_MS,
+                                    easing = NothingMotion.DecelEase
+                                )
+                            )
+                    ) {
+                        visibleStarters.forEach { mix ->
+                            key(mix.id) {
+                                val isThisPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying
+                                SwipeablePlaylistRow(
+                                    itemKey = mix.id,
+                                    isOpen = openStarterId == mix.id,
+                                    onOpenChange = { open ->
+                                        openStarterId = if (open) mix.id
+                                        else if (openStarterId == mix.id) null
+                                        else openStarterId
+                                    },
+                                    cornerRadius = 14.dp,
+                                    revealCornerRadius = 14.dp,
+                                    backgroundColor = if (isThisPlaying) NothingColors.Surface3 else NothingColors.Black,
+                                    onClick = {
+                                        if (openStarterId != null) {
+                                            openStarterId = null
+                                        } else {
+                                            performCrispHaptic(context, true)
+                                            if (ambientState.activeMixId == mix.id && ambientState.isPlaying) {
+                                                ambientSoundManager.togglePlayPause()
+                                            } else {
+                                                ambientSoundManager.playMix(mix)
+                                            }
+                                            onDismiss()
+                                        }
+                                    },
+                                    onDelete = {
+                                        if (openStarterId == mix.id) openStarterId = null
+                                        ambientSoundManager.deleteMix(mix.id)
+                                    }
+                                ) {
+                                    PresetTileContent(
+                                        preset = mix,
+                                        isPlaying = isThisPlaying
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

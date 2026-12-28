@@ -4,17 +4,16 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 /**
- * Pure Kotlin streak engine for Monk App:
- * - Streak stays lit each day strictly UNDER dailyLimit (totalReels < dailyLimit).
+ * Pure Kotlin streak engine for NekoNap:
+ * - Streak starts at 0 and climbs day 1, day 2, day 3... for each day strictly UNDER dailyLimit (totalReels < dailyLimit).
  * - Hitting or exceeding dailyLimit consumes 1 of 2 monthly streak savers (freezes).
  * - 2 streak savers per calendar month, automatically refilled on the 1st of each month.
- * - If no streak savers remain, the streak breaks immediately.
- * - Win-back rule: if streak breaks, a day at <= floor(limit / 2) within 3 days restores it!
+ * - If no streak savers remain, the whole streak resets to 0 immediately (no win-back).
+ * - All-time bestStreak is always preserved.
  */
 object StreakCalculator {
     const val MAX_MONTHLY_FREEZES = 2
     const val MAX_WEEKLY_FREEZES = MAX_MONTHLY_FREEZES
-    const val WIN_BACK_WINDOW_DAYS = 3
 
     fun monthStartOf(date: LocalDate): LocalDate = date.withDayOfMonth(1)
 
@@ -46,7 +45,6 @@ object StreakCalculator {
         today: LocalDate = LocalDate.now()
     ): StreakSnapshot {
         val safeLimit = currentDailyLimit.coerceAtLeast(1)
-        val winBackTarget = (safeLimit / 2).coerceAtLeast(1)
         val (availableFreezes, _) = effectiveFreezesLeft(freezesLeft, lastRefillWeekEpochDay, today)
 
         val statsByDay = allDays.associateBy { it.epochDay }
@@ -58,9 +56,6 @@ object StreakCalculator {
         var best = storedBestStreak
         var activeMonth = YearMonth.from(startDate)
         var remainingFreezes = if (activeMonth == YearMonth.from(today)) availableFreezes else MAX_MONTHLY_FREEZES
-        var brokenStreakValue = 0
-        var daysSinceBreak = 0
-        var winBackEligible = false
 
         var cursor = startDate
         while (!cursor.isAfter(today)) {
@@ -79,11 +74,7 @@ object StreakCalculator {
             if (isToday) {
                 if (underLimit) {
                     statuses[cursor] = StreakDayStatus.HIT
-                    if (winBackEligible && count <= winBackTarget) {
-                        best = maxOf(best, brokenStreakValue + 1)
-                    } else {
-                        best = maxOf(best, runningStreak + 1)
-                    }
+                    best = maxOf(best, runningStreak + 1)
                 } else {
                     // Hit/exceeded daily limit today: auto-save with 1 monthly streak saver if available
                     if (remainingFreezes > 0 && runningStreak > 0) {
@@ -91,11 +82,6 @@ object StreakCalculator {
                         remainingFreezes -= 1
                     } else {
                         statuses[cursor] = StreakDayStatus.MISSED
-                        if (runningStreak > 0) {
-                            brokenStreakValue = runningStreak
-                            winBackEligible = true
-                            daysSinceBreak = 1
-                        }
                         runningStreak = 0
                     }
                 }
@@ -107,21 +93,7 @@ object StreakCalculator {
                     }
                     underLimit -> {
                         statuses[cursor] = StreakDayStatus.HIT
-                        if (winBackEligible && daysSinceBreak <= WIN_BACK_WINDOW_DAYS && count <= winBackTarget) {
-                            runningStreak = brokenStreakValue + 1
-                            winBackEligible = false
-                            brokenStreakValue = 0
-                            daysSinceBreak = 0
-                        } else {
-                            if (winBackEligible) {
-                                daysSinceBreak += 1
-                                if (daysSinceBreak > WIN_BACK_WINDOW_DAYS) {
-                                    winBackEligible = false
-                                    brokenStreakValue = 0
-                                }
-                            }
-                            runningStreak += 1
-                        }
+                        runningStreak += 1
                     }
                     remainingFreezes > 0 && runningStreak > 0 -> {
                         statuses[cursor] = StreakDayStatus.FROZEN
@@ -130,17 +102,6 @@ object StreakCalculator {
                     }
                     else -> {
                         statuses[cursor] = StreakDayStatus.MISSED
-                        if (runningStreak > 0) {
-                            brokenStreakValue = runningStreak
-                            winBackEligible = true
-                            daysSinceBreak = 1
-                        } else if (winBackEligible) {
-                            daysSinceBreak += 1
-                            if (daysSinceBreak > WIN_BACK_WINDOW_DAYS) {
-                                winBackEligible = false
-                                brokenStreakValue = 0
-                            }
-                        }
                         runningStreak = 0
                     }
                 }
@@ -154,23 +115,16 @@ object StreakCalculator {
         val todayQualifies = todayCount < safeLimit
         val todaySaved = statuses[today] == StreakDayStatus.FROZEN
         val displayStreak = when {
-            todayQualifies && winBackEligible -> brokenStreakValue + 1
             todayQualifies -> runningStreak + 1
             todaySaved -> runningStreak + 1
             else -> runningStreak
         }
-        val winBackDaysLeft = if (winBackEligible) {
-            (WIN_BACK_WINDOW_DAYS - daysSinceBreak + 1).coerceIn(1, WIN_BACK_WINDOW_DAYS)
-        } else 0
 
         return StreakSnapshot(
             currentStreak = displayStreak,
             bestStreak = maxOf(best, displayStreak),
             freezesLeft = remainingFreezes,
             todayQualifies = todayQualifies,
-            winBackActive = winBackEligible,
-            winBackDaysLeft = winBackDaysLeft,
-            winBackTargetCount = winBackTarget,
             dayStatuses = statuses
         )
     }

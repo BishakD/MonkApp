@@ -72,28 +72,30 @@ class StreakCalculatorTest {
     }
 
     @Test
-    fun brokenStreakIsWonBackWithinThreeDaysAtHalfLimit() {
-        val today = LocalDate.of(2026, 12, 23)
-        val start = today.minusDays(3)
+    fun missingBeyondTwoMonthlySaversResetsStreakToZeroWithNoWinBack() {
+        val today = LocalDate.of(2026, 12, 25)
+        val start = today.minusDays(5)
         val days = listOf(
-            DailyStatEntity(start.toEpochDay(), totalReels = 2, dailyLimitSnapshot = 10),
-            DailyStatEntity(start.plusDays(1).toEpochDay(), totalReels = 5, dailyLimitSnapshot = 10),
-            DailyStatEntity(start.plusDays(2).toEpochDay(), totalReels = 40, dailyLimitSnapshot = 10), // broke!
-            DailyStatEntity(today.toEpochDay(), totalReels = 3, dailyLimitSnapshot = 10)              // <=5 wins back!
+            DailyStatEntity(start.toEpochDay(), totalReels = 2, dailyLimitSnapshot = 10),                // day 1
+            DailyStatEntity(start.plusDays(1).toEpochDay(), totalReels = 5, dailyLimitSnapshot = 10),    // day 2
+            DailyStatEntity(start.plusDays(2).toEpochDay(), totalReels = 40, dailyLimitSnapshot = 10),   // saver 1 -> day 3
+            DailyStatEntity(start.plusDays(3).toEpochDay(), totalReels = 40, dailyLimitSnapshot = 10),   // saver 2 -> day 4
+            DailyStatEntity(start.plusDays(4).toEpochDay(), totalReels = 40, dailyLimitSnapshot = 10),   // 3rd miss -> broke!
+            DailyStatEntity(today.toEpochDay(), totalReels = 1, dailyLimitSnapshot = 10)                 // starts fresh at day 1 (no win-back!)
         )
         val snap = StreakCalculator.calculate(
             allDays = days,
             currentDailyLimit = 10,
             setupEpochDay = start.toEpochDay(),
-            freezesLeft = 0,
+            freezesLeft = 2,
             lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
             storedBestStreak = 0,
             today = today
         )
-        assertTrue(snap.winBackActive)
-        assertEquals(5, snap.winBackTargetCount)
-        assertEquals(3, snap.currentStreak)
-        assertFalse(snap.dayStatuses[start.plusDays(2)] == StreakDayStatus.HIT)
+        assertEquals(1, snap.currentStreak)
+        assertEquals(4, snap.bestStreak)
+        assertEquals(0, snap.freezesLeft)
+        assertEquals(StreakDayStatus.MISSED, snap.dayStatuses[start.plusDays(4)])
     }
 
     @Test

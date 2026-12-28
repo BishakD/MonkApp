@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.brainguard.app.ui.components.FlameGlyph
 import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
@@ -164,13 +165,11 @@ fun TodayScreen(
                             )
                             .padding(horizontal = 13.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (currentStreak > 0) NothingColors.Yellow else NothingColors.TextDim)
+                        FlameGlyph(
+                            size = 15.dp,
+                            tint = if (currentStreak > 0) NothingColors.Yellow else NothingColors.TextDim
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = "${currentStreak}D",
                             fontFamily = NothingFonts.Sans,

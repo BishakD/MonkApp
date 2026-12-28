@@ -136,9 +136,6 @@ data class StreakSnapshot(
     val bestStreak: Int,
     val freezesLeft: Int,
     val todayQualifies: Boolean,
-    val winBackActive: Boolean,
-    val winBackDaysLeft: Int,
-    val winBackTargetCount: Int,
     val dayStatuses: Map<LocalDate, StreakDayStatus>
 )
 

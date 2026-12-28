@@ -272,7 +272,7 @@ fun StreakScreen(
         Spacer(Modifier.height(16.dp))
 
         Text(
-            text = "Broke it? A day at ${snapshot.winBackTargetCount} or under within 3 days wins it back.",
+            text = "2 streak savers per month. Miss beyond them and your streak resets to 0.",
             fontFamily = NothingFonts.Mono,
             color = NothingColors.TextDim,
             fontSize = 10.5.sp,

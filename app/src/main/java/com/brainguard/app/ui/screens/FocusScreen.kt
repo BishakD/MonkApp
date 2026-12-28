@@ -481,9 +481,9 @@ fun FocusScreen(
         }
     }
 
-    // Hero dial deterministic geometry so the morphing clock digits stay pixel-locked
-    val availForDialDp = (heroHeightDp - statusBarTopDp - topBarHeightDp - 44.dp).coerceAtLeast(260.dp)
-    val dialBlockTopDp = statusBarTopDp + topBarHeightDp + ((availForDialDp - 312.dp) / 2f).coerceAtLeast(4.dp)
+    // Hero dial positioned cleanly over the hero headline area (matching user layout sketch)
+    // so the 204dp ring sits high and the 4 controls sit right above the pinned mini-timer row.
+    val dialBlockTopDp = statusBarTopDp + topBarHeightDp + 18.dp
     val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
 
     val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
@@ -1046,7 +1046,7 @@ fun FocusScreen(
                     showMixPopover = false
                 },
                 onDeleteCustomMix = { mixId ->
-                    ambientSoundManager.deleteCustomPreset(mixId)
+                    ambientSoundManager.deleteMix(mixId)
                 }
             )
         }
@@ -1870,7 +1870,6 @@ private fun PlayAMixPopover(
     onSelectMix: (AmbientStarterMix) -> Unit,
     onDeleteCustomMix: (String) -> Unit
 ) {
-    val context = LocalContext.current
     var openMixId by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -1883,7 +1882,7 @@ private fun PlayAMixPopover(
             .padding(vertical = 8.dp, horizontal = 6.dp)
     ) {
         Text(
-            text = "Choose a mix, then adjust the sounds.",
+            text = if (mixes.isEmpty()) "No playlists saved yet." else "Choose a mix, then adjust the sounds.",
             fontFamily = NothingFonts.Sans,
             fontSize = 13.sp,
             color = NothingColors.GreyDim,
@@ -1943,54 +1942,30 @@ private fun PlayAMixPopover(
                         }
                     }
 
-                    if (mix.isCustom) {
-                        SwipeablePlaylistRow(
-                            itemKey = mix.id,
-                            isOpen = openMixId == mix.id,
-                            onOpenChange = { open ->
-                                openMixId = if (open) mix.id
-                                else if (openMixId == mix.id) null
-                                else openMixId
-                            },
-                            cornerRadius = 6.dp,
-                            revealCornerRadius = 10.dp,
-                            backgroundColor = rowBg,
-                            onClick = {
-                                if (openMixId != null) {
-                                    openMixId = null
-                                } else {
-                                    onSelectMix(mix)
-                                }
-                            },
-                            onDelete = {
-                                if (openMixId == mix.id) openMixId = null
-                                onDeleteCustomMix(mix.id)
-                            },
-                            content = rowContent
-                        )
-                    } else {
-                        val rowInt = remember(mix.id) { MutableInteractionSource() }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(rowBg)
-                                .clickable(
-                                    interactionSource = rowInt,
-                                    indication = null,
-                                    onClick = {
-                                        if (openMixId != null) {
-                                            performCrispHaptic(context, false)
-                                            openMixId = null
-                                        } else {
-                                            onSelectMix(mix)
-                                        }
-                                    }
-                                )
-                        ) {
-                            rowContent()
-                        }
-                    }
+                    SwipeablePlaylistRow(
+                        itemKey = mix.id,
+                        isOpen = openMixId == mix.id,
+                        onOpenChange = { open ->
+                            openMixId = if (open) mix.id
+                            else if (openMixId == mix.id) null
+                            else openMixId
+                        },
+                        cornerRadius = 6.dp,
+                        revealCornerRadius = 10.dp,
+                        backgroundColor = rowBg,
+                        onClick = {
+                            if (openMixId != null) {
+                                openMixId = null
+                            } else {
+                                onSelectMix(mix)
+                            }
+                        },
+                        onDelete = {
+                            if (openMixId == mix.id) openMixId = null
+                            onDeleteCustomMix(mix.id)
+                        },
+                        content = rowContent
+                    )
                 }
             }
         }
@@ -2013,83 +1988,74 @@ private fun AddToPlaylistPopover(
         runCatching { focusRequester.requestFocus() }
     }
 
-    Column(
-        modifier = Modifier
-            .width(width)
-            .clip(PopoverShape)
-            .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.width(width)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .weight(1f)
+                .height(42.dp)
+                .clip(CircleShape)
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .padding(horizontal = 16.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(NothingColors.Black)
-                    .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp)
-            ) {
-                if (name.isEmpty()) {
-                    Text(
-                        text = if (hasActiveSound) "Playlist name..." else "No active sounds",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 13.5.sp,
-                        color = NothingColors.TextDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = name,
-                    onValueChange = { if (it.length <= 28) name = it },
-                    singleLine = true,
-                    enabled = hasActiveSound,
-                    cursorBrush = SolidColor(NothingColors.White),
-                    textStyle = TextStyle(
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 13.5.sp,
-                        color = NothingColors.White
-                    ),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (canSave) {
-                                onSave(trimmed)
-                                name = ""
-                            }
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
+            if (name.isEmpty()) {
+                Text(
+                    text = if (hasActiveSound) "Playlist name..." else "No active sounds",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 13.5.sp,
+                    color = NothingColors.TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-
-            NothingPillButton(
-                text = "Save",
-                style = NothingButtonStyle.PRIMARY_INVERTED,
-                height = 38.dp,
-                enabled = canSave,
-                strongHaptic = true,
-                onClick = {
-                    if (canSave) {
-                        onSave(trimmed)
-                        name = ""
+            BasicTextField(
+                value = name,
+                onValueChange = { if (it.length <= 28) name = it },
+                singleLine = true,
+                enabled = hasActiveSound,
+                cursorBrush = SolidColor(NothingColors.White),
+                textStyle = TextStyle(
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 13.5.sp,
+                    color = NothingColors.White
+                ),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (canSave) {
+                            onSave(trimmed)
+                            name = ""
+                        }
                     }
-                },
-                modifier = Modifier.width(68.dp)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
             )
         }
+
+        NothingPillButton(
+            text = "SAVE",
+            style = NothingButtonStyle.PRIMARY_INVERTED,
+            height = 42.dp,
+            enabled = canSave,
+            strongHaptic = true,
+            onClick = {
+                if (canSave) {
+                    onSave(trimmed)
+                    name = ""
+                }
+            },
+            modifier = Modifier.widthIn(min = 84.dp)
+        )
     }
 }
 
