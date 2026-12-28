@@ -1,5 +1,7 @@
 package com.brainguard.app.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +76,7 @@ import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
+import com.brainguard.app.ui.theme.NothingMotion
 import kotlinx.coroutines.delay
 
 @Composable
@@ -231,6 +235,7 @@ fun YourPresetsDialog(
                 }
 
                 if (ambientState.customPresets.isNotEmpty()) {
+                    var openPresetId by remember { mutableStateOf<String?>(null) }
                     Spacer(Modifier.height(18.dp))
                     Text(
                         text = "SAVED",
@@ -241,26 +246,55 @@ fun YourPresetsDialog(
                         color = NothingColors.TextDim
                     )
                     Spacer(Modifier.height(8.dp))
-                    ambientState.customPresets.forEachIndexed { idx, preset ->
-                        PresetTileRow(
-                            preset = preset,
-                            isPlaying = ambientState.activeMixId == preset.id && ambientState.isPlaying,
-                            onPlay = {
-                                performCrispHaptic(context, true)
-                                if (ambientState.activeMixId == preset.id && ambientState.isPlaying) {
-                                    ambientSoundManager.togglePlayPause()
-                                } else {
-                                    ambientSoundManager.playMix(preset)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.EXPAND_MS,
+                                    easing = NothingMotion.DecelEase
+                                )
+                            )
+                    ) {
+                        ambientState.customPresets.forEach { preset ->
+                            key(preset.id) {
+                                val isThisPlaying = ambientState.activeMixId == preset.id && ambientState.isPlaying
+                                SwipeablePlaylistRow(
+                                    itemKey = preset.id,
+                                    isOpen = openPresetId == preset.id,
+                                    onOpenChange = { open ->
+                                        openPresetId = if (open) preset.id
+                                        else if (openPresetId == preset.id) null
+                                        else openPresetId
+                                    },
+                                    cornerRadius = 14.dp,
+                                    revealCornerRadius = 14.dp,
+                                    backgroundColor = if (isThisPlaying) NothingColors.Surface3 else NothingColors.Black,
+                                    onClick = {
+                                        if (openPresetId != null) {
+                                            openPresetId = null
+                                        } else {
+                                            performCrispHaptic(context, true)
+                                            if (ambientState.activeMixId == preset.id && ambientState.isPlaying) {
+                                                ambientSoundManager.togglePlayPause()
+                                            } else {
+                                                ambientSoundManager.playMix(preset)
+                                            }
+                                            onDismiss()
+                                        }
+                                    },
+                                    onDelete = {
+                                        if (openPresetId == preset.id) openPresetId = null
+                                        ambientSoundManager.deleteCustomPreset(preset.id)
+                                    }
+                                ) {
+                                    PresetTileContent(
+                                        preset = preset,
+                                        isPlaying = isThisPlaying
+                                    )
                                 }
-                                onDismiss()
-                            },
-                            onDelete = {
-                                performCrispHaptic(context, false)
-                                ambientSoundManager.deleteCustomPreset(preset.id)
                             }
-                        )
-                        if (idx < ambientState.customPresets.lastIndex) {
-                            Spacer(Modifier.height(4.dp))
                         }
                     }
                 }
@@ -300,20 +334,14 @@ fun YourPresetsDialog(
 }
 
 @Composable
-private fun PresetTileRow(
+private fun PresetTileContent(
     preset: AmbientStarterMix,
-    isPlaying: Boolean,
-    onPlay: () -> Unit,
-    onDelete: (() -> Unit)?
+    isPlaying: Boolean
 ) {
-    val rowInt = remember(preset.id) { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isPlaying) NothingColors.Surface3 else NothingColors.Black)
-            .clickable(interactionSource = rowInt, indication = null, onClick = onPlay)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -336,23 +364,7 @@ private fun PresetTileRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (onDelete != null) {
-            val delInt = remember(preset.id) { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clickable(interactionSource = delInt, indication = null, onClick = onDelete)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = "Delete preset",
-                    tint = NothingColors.TextDim,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-        }
+        Spacer(Modifier.width(8.dp))
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -366,6 +378,45 @@ private fun PresetTileRow(
                 tint = if (isPlaying) NothingColors.Black else NothingColors.White,
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun PresetTileRow(
+    preset: AmbientStarterMix,
+    isPlaying: Boolean,
+    onPlay: () -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    val rowInt = remember(preset.id) { MutableInteractionSource() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isPlaying) NothingColors.Surface3 else NothingColors.Black)
+            .clickable(interactionSource = rowInt, indication = null, onClick = onPlay)
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            PresetTileContent(preset = preset, isPlaying = isPlaying)
+        }
+        if (onDelete != null) {
+            val delInt = remember(preset.id) { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(34.dp)
+                    .clickable(interactionSource = delInt, indication = null, onClick = onDelete)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete preset",
+                    tint = NothingColors.TextDim,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

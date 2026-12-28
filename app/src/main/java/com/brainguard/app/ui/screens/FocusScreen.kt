@@ -3,6 +3,7 @@ package com.brainguard.app.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -45,6 +46,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -97,6 +100,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +114,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -120,11 +126,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -148,6 +157,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -353,6 +363,7 @@ fun FocusScreen(
 
     var showMixPopover by remember { mutableStateOf(false) }
     var showActiveSoundsPopover by remember { mutableStateOf(false) }
+    var showAddPlaylistPopover by remember { mutableStateOf(false) }
     var showMenuPopover by remember { mutableStateOf(false) }
     var showPresetsDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
@@ -382,10 +393,15 @@ fun FocusScreen(
         pomodoroManager.ensureServiceSynced()
     }
 
+    LaunchedEffect(showActiveSoundsPopover) {
+        if (!showActiveSoundsPopover) showAddPlaylistPopover = false
+    }
+
     val gesturesBlocked by rememberUpdatedState(
         searchExpanded ||
             showMixPopover ||
             showActiveSoundsPopover ||
+            showAddPlaylistPopover ||
             showMenuPopover ||
             showPresetsDialog ||
             showSleepTimerDialog ||
@@ -393,12 +409,15 @@ fun FocusScreen(
             panelController.isTargetOpen
     )
 
-    BackHandler(enabled = searchExpanded || showMixPopover || showActiveSoundsPopover || showMenuPopover || showPresetsDialog || showSleepTimerDialog || showTodoDialog) {
+    BackHandler(enabled = searchExpanded || showMixPopover || showActiveSoundsPopover || showAddPlaylistPopover || showMenuPopover || showPresetsDialog || showSleepTimerDialog || showTodoDialog) {
         when {
             showPresetsDialog || showSleepTimerDialog || showTodoDialog -> {
                 showPresetsDialog = false
                 showSleepTimerDialog = false
                 showTodoDialog = false
+            }
+            showAddPlaylistPopover -> {
+                showAddPlaylistPopover = false
             }
             searchExpanded -> {
                 searchExpanded = false
@@ -407,6 +426,7 @@ fun FocusScreen(
             else -> {
                 showMixPopover = false
                 showActiveSoundsPopover = false
+                showAddPlaylistPopover = false
                 showMenuPopover = false
             }
         }
@@ -946,7 +966,7 @@ fun FocusScreen(
         }
 
         // Tap-outside scrim while search bar or popovers are open
-        if (searchExpanded || showMixPopover || showActiveSoundsPopover || showMenuPopover) {
+        if (searchExpanded || showMixPopover || showActiveSoundsPopover || showAddPlaylistPopover || showMenuPopover) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -955,11 +975,16 @@ fun FocusScreen(
                         interactionSource = null,
                         indication = null,
                         onClick = {
-                            searchExpanded = false
-                            searchQuery = ""
-                            showMixPopover = false
-                            showActiveSoundsPopover = false
-                            showMenuPopover = false
+                            if (showAddPlaylistPopover && !searchExpanded && !showMixPopover && !showMenuPopover) {
+                                showAddPlaylistPopover = false
+                            } else {
+                                searchExpanded = false
+                                searchQuery = ""
+                                showMixPopover = false
+                                showActiveSoundsPopover = false
+                                showAddPlaylistPopover = false
+                                showMenuPopover = false
+                            }
                         }
                     )
             )
@@ -975,6 +1000,7 @@ fun FocusScreen(
             onExpand = {
                 showMixPopover = false
                 showActiveSoundsPopover = false
+                showAddPlaylistPopover = false
                 showMenuPopover = false
                 searchExpanded = true
             },
@@ -995,7 +1021,7 @@ fun FocusScreen(
                 .padding(top = 9.dp, end = 16.dp)
         )
 
-        // "Play a mix" popover anchored above the bottom-right 3-icon stack
+        // "Play a mix" / Playlists popover anchored above the bottom-right 3-icon stack
         AnimatedVisibility(
             visible = showMixPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -1009,6 +1035,7 @@ fun FocusScreen(
             PlayAMixPopover(
                 mixes = ambientSoundManager.allMixes(ambientState),
                 ambientState = ambientState,
+                maxHeight = menuMaxHeightDp,
                 onSelectMix = { mix ->
                     performCrispHaptic(context, strong = true)
                     if (ambientState.activeMixId == mix.id && ambientState.isPlaying) {
@@ -1017,33 +1044,80 @@ fun FocusScreen(
                         ambientSoundManager.playMix(mix)
                     }
                     showMixPopover = false
+                },
+                onDeleteCustomMix = { mixId ->
+                    ambientSoundManager.deleteCustomPreset(mixId)
                 }
             )
         }
 
-        // Active sounds popover showing how many noises are active with individual remove + Close all
+        // Wider Active sounds popover + compact "Add to playlist" popup stacked directly above it
+        val activePopupWidthDp = (maxWidthDp * 0.84f).coerceIn(280.dp, 380.dp)
+        val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val activeStackBottomDp = if (imeBottomDp > navBottomDp) {
+            imeBottomDp + 16.dp
+        } else {
+            navBottomDp + 248.dp
+        }
+        val effectiveActiveMaxHeight = if (imeBottomDp > navBottomDp) {
+            (maxHeightDp - activeStackBottomDp - statusBarTopDp - 130.dp).coerceAtLeast(110.dp)
+        } else {
+            menuMaxHeightDp
+        }
+
         AnimatedVisibility(
             visible = showActiveSoundsPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
             exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 248.dp)
+                .padding(end = 20.dp, bottom = activeStackBottomDp)
         ) {
-            ActiveSoundsPopover(
-                maxHeight = menuMaxHeightDp,
-                ambientState = ambientStateState.value,
-                onRemoveSound = { soundId ->
-                    performCrispHaptic(context, strong = false)
-                    ambientSoundManager.unselectSound(soundId)
-                },
-                onCloseAll = {
-                    performCrispHaptic(context, strong = true)
-                    ambientSoundManager.stopAllAndClear()
-                    showActiveSoundsPopover = false
+            val ambientState = ambientStateState.value
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = showAddPlaylistPopover,
+                    enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
+                    exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase))
+                ) {
+                    AddToPlaylistPopover(
+                        width = activePopupWidthDp,
+                        hasActiveSound = ambientState.hasActiveSound,
+                        onSave = { name ->
+                            if (ambientSoundManager.saveCurrentAsPreset(name)) {
+                                performCrispHaptic(context, strong = true)
+                                showAddPlaylistPopover = false
+                                Toast.makeText(context, "Saved \"$name\"", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
                 }
-            )
+
+                ActiveSoundsPopover(
+                    width = activePopupWidthDp,
+                    maxHeight = effectiveActiveMaxHeight,
+                    ambientState = ambientState,
+                    onVolumeChange = onVolumeChange,
+                    onAddToPlaylistClick = {
+                        performCrispHaptic(context, strong = false)
+                        showAddPlaylistPopover = !showAddPlaylistPopover
+                    },
+                    onRemoveSound = { soundId ->
+                        performCrispHaptic(context, strong = false)
+                        ambientSoundManager.unselectSound(soundId)
+                    },
+                    onCloseAll = {
+                        performCrispHaptic(context, strong = true)
+                        ambientSoundManager.stopAllAndClear()
+                        showAddPlaylistPopover = false
+                        showActiveSoundsPopover = false
+                    }
+                )
+            }
         }
 
         // Trimmed 4-item Focus options menu popover anchored above the bottom-right 3-icon stack
@@ -1500,12 +1574,6 @@ private fun FocusTopBarChrome(
     stickTProvider: () -> Float,
     onStopTimer: () -> Unit
 ) {
-    val stopInteractive by remember(isPomodoroRunning, searchExpanded, collapseProgressProvider) {
-        derivedStateOf {
-            isPomodoroRunning && !searchExpanded && collapseProgressProvider() > 0.78f
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         // Solid AMOLED top bar backdrop fading in via drawBehind (zero offscreen saveLayer)
         val topBarAlphaProvider: () -> Float = remember(searchExpanded, collapseProgressProvider) {
@@ -1557,40 +1625,6 @@ private fun FocusTopBarChrome(
                     scaleY = s
                 }
         )
-
-        // Top-right Stop button inside the retracted horizontal timer bar once scrolled past hero
-        if (isPomodoroRunning && !searchExpanded) {
-            val stopInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, end = 66.dp)
-                    .size(36.dp)
-                    .graphicsLayer {
-                        val p = collapseProgressProvider()
-                        alpha = ((p - 0.68f) / 0.32f).coerceIn(0f, 1f)
-                    }
-                    .expressivePressScale(stopInt, 0.90f)
-                    .clip(CircleShape)
-                    .background(NothingColors.Surface1)
-                    .border(1.dp, NothingColors.Red.copy(alpha = 0.55f), CircleShape)
-                    .clickable(
-                        interactionSource = stopInt,
-                        indication = null,
-                        enabled = stopInteractive,
-                        onClick = onStopTimer
-                    )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Stop,
-                    contentDescription = "Stop timer",
-                    tint = NothingColors.Red,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
     }
 }
 
@@ -1832,11 +1866,17 @@ private fun SoundwaveGlyph(
 private fun PlayAMixPopover(
     mixes: List<AmbientStarterMix>,
     ambientState: AmbientSoundState,
-    onSelectMix: (AmbientStarterMix) -> Unit
+    maxHeight: Dp,
+    onSelectMix: (AmbientStarterMix) -> Unit,
+    onDeleteCustomMix: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    var openMixId by remember { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier
             .width(296.dp)
+            .heightIn(max = maxHeight)
             .clip(PopoverShape)
             .background(NothingColors.Surface1)
             .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
@@ -1850,58 +1890,216 @@ private fun PlayAMixPopover(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         )
 
-        mixes.forEach { mix ->
-            val isThisPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying
-            val rowInt = remember(mix.id) { MutableInteractionSource() }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isThisPlaying) NothingColors.Surface2 else Color.Transparent)
-                    .clickable(
-                        interactionSource = rowInt,
-                        indication = null,
-                        onClick = { onSelectMix(mix) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .animateContentSize(
+                    animationSpec = tween(
+                        durationMillis = NothingMotion.EXPAND_MS,
+                        easing = NothingMotion.DecelEase
                     )
-                    .padding(horizontal = 12.dp, vertical = 11.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = mix.name,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = NothingColors.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = mix.description,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 12.5.sp,
-                        color = NothingColors.GreyDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Icon(
-                    imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isThisPlaying) "Pause ${mix.name}" else "Play ${mix.name}",
-                    tint = NothingColors.White,
-                    modifier = Modifier.size(19.dp)
                 )
+        ) {
+            mixes.forEach { mix ->
+                key(mix.id) {
+                    val isThisPlaying = ambientState.activeMixId == mix.id && ambientState.isPlaying
+                    val rowBg = if (isThisPlaying) NothingColors.Surface2 else Color.Transparent
+                    val rowContent: @Composable () -> Unit = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mix.name,
+                                    fontFamily = NothingFonts.Sans,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NothingColors.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = mix.description,
+                                    fontFamily = NothingFonts.Sans,
+                                    fontSize = 12.5.sp,
+                                    color = NothingColors.GreyDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Icon(
+                                imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isThisPlaying) "Pause ${mix.name}" else "Play ${mix.name}",
+                                tint = NothingColors.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    if (mix.isCustom) {
+                        SwipeablePlaylistRow(
+                            itemKey = mix.id,
+                            isOpen = openMixId == mix.id,
+                            onOpenChange = { open ->
+                                openMixId = if (open) mix.id
+                                else if (openMixId == mix.id) null
+                                else openMixId
+                            },
+                            cornerRadius = 6.dp,
+                            revealCornerRadius = 10.dp,
+                            backgroundColor = rowBg,
+                            onClick = {
+                                if (openMixId != null) {
+                                    openMixId = null
+                                } else {
+                                    onSelectMix(mix)
+                                }
+                            },
+                            onDelete = {
+                                if (openMixId == mix.id) openMixId = null
+                                onDeleteCustomMix(mix.id)
+                            },
+                            content = rowContent
+                        )
+                    } else {
+                        val rowInt = remember(mix.id) { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(rowBg)
+                                .clickable(
+                                    interactionSource = rowInt,
+                                    indication = null,
+                                    onClick = {
+                                        if (openMixId != null) {
+                                            performCrispHaptic(context, false)
+                                            openMixId = null
+                                        } else {
+                                            onSelectMix(mix)
+                                        }
+                                    }
+                                )
+                        ) {
+                            rowContent()
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
+private fun AddToPlaylistPopover(
+    width: Dp,
+    hasActiveSound: Boolean,
+    onSave: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val trimmed = name.trim()
+    val canSave = trimmed.isNotEmpty() && hasActiveSound
+
+    LaunchedEffect(Unit) {
+        delay(40L)
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(width)
+            .clip(PopoverShape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp)
+            ) {
+                if (name.isEmpty()) {
+                    Text(
+                        text = if (hasActiveSound) "Playlist name..." else "No active sounds",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 13.5.sp,
+                        color = NothingColors.TextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 28) name = it },
+                    singleLine = true,
+                    enabled = hasActiveSound,
+                    cursorBrush = SolidColor(NothingColors.White),
+                    textStyle = TextStyle(
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 13.5.sp,
+                        color = NothingColors.White
+                    ),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (canSave) {
+                                onSave(trimmed)
+                                name = ""
+                            }
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                )
+            }
+
+            NothingPillButton(
+                text = "Save",
+                style = NothingButtonStyle.PRIMARY_INVERTED,
+                height = 38.dp,
+                enabled = canSave,
+                strongHaptic = true,
+                onClick = {
+                    if (canSave) {
+                        onSave(trimmed)
+                        name = ""
+                    }
+                },
+                modifier = Modifier.width(68.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun ActiveSoundsPopover(
+    width: Dp,
     maxHeight: Dp,
     ambientState: AmbientSoundState,
+    onVolumeChange: (String, Float) -> Unit,
+    onAddToPlaylistClick: () -> Unit,
     onRemoveSound: (String) -> Unit,
     onCloseAll: () -> Unit
 ) {
@@ -1910,10 +2108,12 @@ private fun ActiveSoundsPopover(
             AmbientCatalog.byId[id]?.let { item -> item to vol }
         }
     }
+    val hasActive = activeEntries.isNotEmpty()
+    val addPlaylistInt = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier
-            .width(268.dp)
+            .width(width)
             .heightIn(max = maxHeight)
             .clip(PopoverShape)
             .background(NothingColors.Surface1)
@@ -1932,15 +2132,40 @@ private fun ActiveSoundsPopover(
                 fontFamily = NothingFonts.Sans,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = NothingColors.White
+                color = NothingColors.White,
+                maxLines = 1
             )
-            NothingBracketBadge(
-                text = "${activeEntries.size}",
-                color = if (activeEntries.isNotEmpty()) NothingColors.White else NothingColors.TextDim
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(
+                        interactionSource = addPlaylistInt,
+                        indication = null,
+                        enabled = hasActive,
+                        onClick = onAddToPlaylistClick
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "Add to playlist",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add to playlist",
+                    tint = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
         }
 
-        if (activeEntries.isEmpty()) {
+        if (!hasActive) {
             Text(
                 text = "No noises playing.",
                 fontFamily = NothingFonts.Sans,
@@ -1956,7 +2181,6 @@ private fun ActiveSoundsPopover(
                     .verticalScroll(rememberScrollState())
             ) {
                 activeEntries.forEach { (item, volume) ->
-                    val pct = (volume * 100f).roundToInt().coerceIn(0, 100)
                     val removeInt = remember(item.id) { MutableInteractionSource() }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1970,27 +2194,25 @@ private fun ActiveSoundsPopover(
                             tint = NothingColors.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = item.label,
                             fontFamily = NothingFonts.Sans,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             color = NothingColors.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "$pct%",
-                            color = NothingColors.GreyDim,
-                            style = TextStyle(
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 10.5.sp,
-                                fontFeatureSettings = "tnum"
-                            )
+                        Spacer(Modifier.width(10.dp))
+                        SlimVolumeSlider(
+                            soundId = item.id,
+                            value = volume,
+                            enabled = true,
+                            onValueChange = onVolumeChange,
+                            modifier = Modifier.width(104.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -2870,20 +3092,13 @@ private fun SwipeableMinimalTimerTile(
 
             Spacer(Modifier.width(10.dp))
 
-            // Pin/Unpin toggle right beside Play/Pause (filled when pinned, outlined when unpinned)
+            // Pin/Unpin standalone icon toggle right beside Play/Pause (filled when pinned, outlined when unpinned)
             val pinInt = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(38.dp)
                     .expressivePressScale(pinInt, 0.90f)
-                    .clip(CircleShape)
-                    .background(if (isPinned) NothingColors.White.copy(alpha = 0.14f) else Color.Transparent)
-                    .border(
-                        width = 1.dp,
-                        color = if (isPinned) NothingColors.White.copy(alpha = 0.45f) else NothingColors.HairlineStrong,
-                        shape = CircleShape
-                    )
                     .clickable(
                         interactionSource = pinInt,
                         indication = null,

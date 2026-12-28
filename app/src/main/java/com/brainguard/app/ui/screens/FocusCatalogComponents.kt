@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +41,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -58,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -94,12 +99,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -378,7 +386,7 @@ fun MoodistSoundCard(
 }
 
 @Composable
-private fun SlimVolumeSlider(
+internal fun SlimVolumeSlider(
     soundId: String,
     value: Float,
     enabled: Boolean,
@@ -1261,12 +1269,20 @@ private fun MiniTimerRingContent(
         }
         Text(
             text = minuteText,
-            fontFamily = NothingFonts.DotMatrix,
-            fontSize = digitFontSize,
-            fontWeight = FontWeight.Medium,
-            color = NothingColors.White,
             maxLines = 1,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            style = TextStyle(
+                fontFamily = NothingFonts.DotMatrix,
+                fontSize = digitFontSize,
+                lineHeight = digitFontSize,
+                fontWeight = FontWeight.Medium,
+                color = NothingColors.White,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.Both
+                )
+            )
         )
         Icon(
             imageVector = Icons.Rounded.PushPin,
@@ -1394,4 +1410,261 @@ fun HeroExpandFlyingTimer(
         )
     }
 }
+
+/**
+ * Reusable 3-zone right-to-left swipe-to-delete row matching [SwipeableMinimalTimerTile] exactly:
+ * - Short swipe left past 55% of 80dp fires light haptic; releasing pins open the red bin button.
+ * - Tapping the revealed red bin deletes; tapping the foreground row closes or invokes [onClick].
+ * - Swiping past 75% of row width fires strong haptic (darkening red + scaling icon); releasing deletes.
+ * - Full-width drag (>= 96%) deletes immediately.
+ */
+@Composable
+fun SwipeablePlaylistRow(
+    itemKey: String,
+    isOpen: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 10.dp,
+    revealCornerRadius: Dp = 12.dp,
+    backgroundColor: Color = Color.Transparent,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val offsetX = remember(itemKey) { Animatable(0f) }
+    val revealWidthPx = remember(density) { with(density) { 80.dp.toPx() } }
+    var rowWidthPx by remember(itemKey) { mutableFloatStateOf(1f) }
+    var armedForReveal by remember(itemKey) { mutableStateOf(false) }
+    var armedForDelete by remember(itemKey) { mutableStateOf(false) }
+    var deleted by remember(itemKey) { mutableStateOf(false) }
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val currentOnOpenChange by rememberUpdatedState(onOpenChange)
+    val currentIsOpen by rememberUpdatedState(isOpen)
+
+    LaunchedEffect(isOpen) {
+        if (!deleted && !isOpen && offsetX.value < -1f) {
+            armedForReveal = false
+            armedForDelete = false
+            offsetX.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 220, easing = NothingMotion.DecelEase)
+            )
+        }
+    }
+
+    val swipePx = (-offsetX.value).coerceAtLeast(0f)
+    val safeBaseR = cornerRadius.coerceAtLeast(0.dp)
+    val outerShape = remember(safeBaseR) { RoundedCornerShape(safeBaseR) }
+    val tileShape = if (swipePx > 0.5f) {
+        val cornerLerp = (swipePx / revealWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val dynamicRight = (safeBaseR.value + (revealCornerRadius.value - safeBaseR.value) * cornerLerp)
+            .dp.coerceAtLeast(0.dp)
+        RoundedCornerShape(
+            topStart = safeBaseR,
+            topEnd = dynamicRight,
+            bottomStart = safeBaseR,
+            bottomEnd = dynamicRight
+        )
+    } else {
+        outerShape
+    }
+
+    val iconScale by animateFloatAsState(
+        targetValue = if (armedForDelete) 1.22f else 1f,
+        animationSpec = tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase),
+        label = "playlistBinScale"
+    )
+    val revealWidthDp = with(density) { swipePx.toDp() }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { size ->
+                if (size.width > 0) rowWidthPx = size.width.toFloat()
+            }
+            .clip(outerShape)
+    ) {
+        if (swipePx > 0.5f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
+            ) {
+                val binInt = remember(itemKey) { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(revealWidthDp.coerceAtLeast(0.dp))
+                        .clickable(
+                            interactionSource = binInt,
+                            indication = null,
+                            onClick = {
+                                if (!deleted) {
+                                    deleted = true
+                                    performCrispHaptic(context, strong = true)
+                                    val w = rowWidthPx.coerceAtLeast(1f)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -w,
+                                            animationSpec = tween(
+                                                durationMillis = NothingMotion.FAST_MS,
+                                                easing = NothingMotion.StandardEase
+                                            )
+                                        )
+                                        currentOnDelete()
+                                    }
+                                }
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Delete playlist",
+                        tint = NothingColors.White,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .scale(iconScale)
+                    )
+                }
+            }
+        }
+
+        val rowInt = remember(itemKey) { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .clip(tileShape)
+                .background(backgroundColor)
+                .pointerInput(itemKey) {
+                    var dragOffsetPx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragOffsetPx = offsetX.value },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (deleted) return@detectHorizontalDragGestures
+                            val width = rowWidthPx.coerceAtLeast(1f)
+                            val target = (dragOffsetPx + dragAmount).coerceIn(-width, 0f)
+                            if (dragOffsetPx < 0f || dragAmount < 0f) {
+                                change.consume()
+                            }
+                            dragOffsetPx = target
+                            scope.launch { offsetX.snapTo(target) }
+
+                            val revealTrigger = revealWidthPx * 0.55f
+                            val deleteThreshold = width * 0.75f
+                            val fullThreshold = width * 0.96f
+                            val absOffset = abs(target)
+
+                            if (absOffset >= fullThreshold) {
+                                deleted = true
+                                if (!armedForDelete) {
+                                    armedForDelete = true
+                                    performCrispHaptic(context, strong = true)
+                                }
+                                currentOnDelete()
+                            } else if (absOffset >= deleteThreshold && !armedForDelete) {
+                                armedForDelete = true
+                                armedForReveal = true
+                                performCrispHaptic(context, strong = true)
+                            } else if (absOffset < deleteThreshold && armedForDelete) {
+                                armedForDelete = false
+                                performCrispHaptic(context, strong = false)
+                            } else if (absOffset >= revealTrigger && !armedForReveal) {
+                                armedForReveal = true
+                                performCrispHaptic(context, strong = false)
+                            } else if (absOffset < revealTrigger && armedForReveal) {
+                                armedForReveal = false
+                            }
+                        },
+                        onDragEnd = {
+                            if (deleted) return@detectHorizontalDragGestures
+                            val width = rowWidthPx.coerceAtLeast(1f)
+                            val revealTrigger = revealWidthPx * 0.55f
+                            val deleteThreshold = width * 0.75f
+                            val absDrag = abs(dragOffsetPx)
+
+                            when {
+                                absDrag >= deleteThreshold -> {
+                                    deleted = true
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -width,
+                                            animationSpec = tween(
+                                                durationMillis = NothingMotion.FAST_MS,
+                                                easing = NothingMotion.StandardEase
+                                            )
+                                        )
+                                        currentOnDelete()
+                                    }
+                                }
+                                absDrag >= revealTrigger -> {
+                                    armedForDelete = false
+                                    armedForReveal = true
+                                    currentOnOpenChange(true)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = -revealWidthPx,
+                                            animationSpec = tween(
+                                                durationMillis = 200,
+                                                easing = NothingMotion.DecelEase
+                                            )
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    armedForDelete = false
+                                    armedForReveal = false
+                                    currentOnOpenChange(false)
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(
+                                                durationMillis = 200,
+                                                easing = NothingMotion.DecelEase
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            if (deleted) return@detectHorizontalDragGestures
+                            armedForDelete = false
+                            val target = if (currentIsOpen) -revealWidthPx else 0f
+                            armedForReveal = currentIsOpen
+                            scope.launch {
+                                offsetX.animateTo(
+                                    targetValue = target,
+                                    animationSpec = tween(
+                                        durationMillis = 200,
+                                        easing = NothingMotion.DecelEase
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+                .clickable(
+                    interactionSource = rowInt,
+                    indication = null,
+                    onClick = {
+                        if (isOpen || abs(offsetX.value) >= revealWidthPx * 0.4f) {
+                            performCrispHaptic(context, false)
+                            onOpenChange(false)
+                        } else if (abs(offsetX.value) < 6f) {
+                            onClick()
+                        }
+                    }
+                )
+        ) {
+            content()
+        }
+    }
+}
+
 
