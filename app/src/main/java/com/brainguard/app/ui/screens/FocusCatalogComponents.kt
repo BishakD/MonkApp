@@ -2,15 +2,19 @@ package com.brainguard.app.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
@@ -52,8 +57,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +72,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,13 +81,19 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -87,9 +103,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.brainguard.app.pomodoro.AmbientSoundItem
 import com.brainguard.app.pomodoro.PomodoroActiveState
 import com.brainguard.app.pomodoro.PomodoroPhase
+import com.brainguard.app.pomodoro.PomodoroPreset
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.ui.components.expressivePressScale
@@ -816,7 +834,9 @@ fun HeroMergedPomodoroDial(
     onReset: () -> Unit,
     onStopRingAdvance: () -> Unit,
     onStop: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideRing: Boolean = false,
+    chromeAlphaProvider: () -> Float = { 1f }
 ) {
     val isBreak = state.currentSegment?.phase == PomodoroPhase.BREAK
     val isRinging = state.status == PomodoroStatus.RINGING
@@ -857,13 +877,19 @@ fun HeroMergedPomodoroDial(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.height(20.dp)
+            modifier = Modifier
+                .height(20.dp)
+                .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
         )
 
         Spacer(Modifier.height(16.dp))
 
         // Open ring dial directly on top of the sky/cloud hero image (digits rendered in morph layer)
-        Canvas(modifier = Modifier.size(204.dp)) {
+        Canvas(
+            modifier = Modifier
+                .size(HERO_DIAL_DIAMETER_DP)
+                .graphicsLayer { alpha = if (hideRing) 0f else 1f }
+        ) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension / 2f - 5.dp.toPx()
 
@@ -894,7 +920,9 @@ fun HeroMergedPomodoroDial(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.height(50.dp)
+                modifier = Modifier
+                    .height(50.dp)
+                    .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
             ) {
                 TranslucentGlassPill(
                     text = "End",
@@ -918,7 +946,9 @@ fun HeroMergedPomodoroDial(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.height(50.dp)
+                modifier = Modifier
+                    .height(50.dp)
+                    .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
             ) {
                 TranslucentDialIconButton(
                     icon = Icons.Rounded.Replay,
@@ -1083,3 +1113,285 @@ fun HeroMergedCompletedNotice(
         }
     }
 }
+
+val HERO_DIAL_DIAMETER_DP: Dp = 204.dp
+val MINI_TIMER_DIAMETER_DP: Dp = 88.dp
+val MINI_TIMER_GAP_DP: Dp = 16.dp
+
+/**
+ * Centered row of up to 3 pinned mini circular timers on the Focus hero screen.
+ * Reuses the exact white circular ring and [NothingFonts.DotMatrix] readout from [HeroMergedPomodoroDial].
+ * - Tap opens/expands that timer via the hero-expand transition.
+ * - Long-press triggers strong haptic feedback, animates scale+fade out, and unpins it.
+ */
+@Composable
+fun PinnedMiniTimersRow(
+    pinnedPresets: List<PomodoroPreset>,
+    hiddenPresetId: String?,
+    otherAlphaProvider: () -> Float,
+    interactionEnabled: Boolean,
+    onBoundsChanged: (String, Rect) -> Unit,
+    onTapPreset: (PomodoroPreset) -> Unit,
+    onUnpinPreset: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (pinnedPresets.isEmpty()) return
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(MINI_TIMER_GAP_DP, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = tween(
+                    durationMillis = NothingMotion.EXPAND_MS,
+                    easing = NothingMotion.DecelEase
+                )
+            )
+    ) {
+        pinnedPresets.forEach { preset ->
+            key(preset.id) {
+                PinnedMiniTimerCircle(
+                    preset = preset,
+                    isHidden = preset.id == hiddenPresetId,
+                    alphaProvider = otherAlphaProvider,
+                    interactionEnabled = interactionEnabled,
+                    onBoundsChanged = { rect -> onBoundsChanged(preset.id, rect) },
+                    onTap = { onTapPreset(preset) },
+                    onUnpin = { onUnpinPreset(preset.id) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PinnedMiniTimerCircle(
+    preset: PomodoroPreset,
+    isHidden: Boolean,
+    alphaProvider: () -> Float,
+    interactionEnabled: Boolean,
+    onBoundsChanged: (Rect) -> Unit,
+    onTap: () -> Unit,
+    onUnpin: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
+    val unpinAnim = remember(preset.id) { Animatable(0f) }
+    var isUnpinning by remember(preset.id) { mutableStateOf(false) }
+
+    val minuteText = preset.focusMinutes.toString()
+    val digitFontSize = if (minuteText.length >= 3) 22.sp else 26.sp
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(MINI_TIMER_DIAMETER_DP)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    onBoundsChanged(coords.boundsInRoot())
+                }
+            }
+            .graphicsLayer {
+                val u = unpinAnim.value.coerceIn(0f, 1f)
+                val baseAlpha = if (isHidden) 0f else alphaProvider().coerceIn(0f, 1f)
+                alpha = (baseAlpha * (1f - u)).coerceIn(0f, 1f)
+                val s = 1f - 0.36f * u
+                scaleX = s
+                scaleY = s
+            }
+            .expressivePressScale(interactionSource, 0.93f)
+            .clip(CircleShape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = interactionEnabled && !isUnpinning,
+                onClick = onTap,
+                onLongClick = {
+                    if (isUnpinning) return@combinedClickable
+                    isUnpinning = true
+                    performCrispHaptic(context, strong = true)
+                    scope.launch {
+                        unpinAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = NothingMotion.FAST_MS,
+                                easing = NothingMotion.StandardEase
+                            )
+                        )
+                        onUnpin()
+                    }
+                }
+            )
+    ) {
+        MiniTimerRingContent(
+            minuteText = minuteText,
+            digitFontSize = digitFontSize
+        )
+    }
+}
+
+@Composable
+private fun MiniTimerRingContent(
+    minuteText: String,
+    digitFontSize: androidx.compose.ui.unit.TextUnit,
+    drawRing: Boolean = true
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (drawRing) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = (size.minDimension / 2f - 2.dp.toPx()).coerceAtLeast(1f)
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.22f),
+                    radius = radius,
+                    center = center
+                )
+                drawCircle(
+                    color = NothingColors.White,
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = 2.2.dp.toPx())
+                )
+            }
+        }
+        Text(
+            text = minuteText,
+            fontFamily = NothingFonts.DotMatrix,
+            fontSize = digitFontSize,
+            fontWeight = FontWeight.Medium,
+            color = NothingColors.White,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+        Icon(
+            imageVector = Icons.Rounded.PushPin,
+            contentDescription = null,
+            tint = NothingColors.White.copy(alpha = 0.52f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 11.dp)
+                .size(11.dp)
+        )
+    }
+}
+
+/**
+ * Shared-element-style overlay driving the smooth circle flight between a pinned mini-timer
+ * and the expanded [HeroMergedPomodoroDial] position/size at 120fps via draw/graphicsLayer phases.
+ */
+@Composable
+fun HeroExpandFlyingTimer(
+    preset: PomodoroPreset,
+    clockText: String,
+    ringColor: Color,
+    startRect: Rect,
+    endCenter: Offset,
+    endDiameterPx: Float,
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val miniStrokePx = remember(density) { with(density) { 2.2.dp.toPx() } }
+    val heroStrokePx = remember(density) { with(density) { 3.dp.toPx() } }
+    val miniInsetPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val heroInsetPx = remember(density) { with(density) { 5.dp.toPx() } }
+    val miniDiameterPx = remember(density) { with(density) { MINI_TIMER_DIAMETER_DP.toPx() } }
+
+    val minuteText = preset.focusMinutes.toString()
+    val miniFontSize = if (minuteText.length >= 3) 22.sp else 26.sp
+    val heroFontSize = if (clockText.length > 5) 36.sp else 48.sp
+
+    var heroTextWidthPx by remember { mutableIntStateOf(0) }
+    var heroTextHeightPx by remember { mutableIntStateOf(0) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Interpolated white circular ring drawn in draw phase (zero relayout/recomposition)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val t = progressProvider().coerceIn(0f, 1f)
+            val cx = startRect.center.x + (endCenter.x - startRect.center.x) * t
+            val cy = startRect.center.y + (endCenter.y - startRect.center.y) * t
+            val diameter = startRect.width + (endDiameterPx - startRect.width) * t
+            val inset = miniInsetPx + (heroInsetPx - miniInsetPx) * t
+            val strokeW = miniStrokePx + (heroStrokePx - miniStrokePx) * t
+            val radius = (diameter / 2f - inset).coerceAtLeast(1f)
+            val center = Offset(cx, cy)
+
+            val fillAlpha = (0.22f * (1f - t)).coerceIn(0f, 1f)
+            if (fillAlpha > 0.005f) {
+                drawCircle(
+                    color = Color.Black,
+                    radius = radius,
+                    center = center,
+                    alpha = fillAlpha
+                )
+            }
+            drawCircle(
+                color = ringColor,
+                radius = radius,
+                center = center,
+                style = Stroke(width = strokeW)
+            )
+        }
+
+        // Outgoing/incoming compact minute readout + bottom pin icon
+        Box(
+            modifier = Modifier
+                .size(MINI_TIMER_DIAMETER_DP)
+                .graphicsLayer {
+                    val t = progressProvider().coerceIn(0f, 1f)
+                    val cx = startRect.center.x + (endCenter.x - startRect.center.x) * t
+                    val cy = startRect.center.y + (endCenter.y - startRect.center.y) * t
+                    val s = 1f + 0.35f * t
+                    transformOrigin = TransformOrigin.Center
+                    translationX = cx - miniDiameterPx / 2f
+                    translationY = cy - miniDiameterPx / 2f
+                    scaleX = s
+                    scaleY = s
+                    alpha = (1f - t * 2.2f).coerceIn(0f, 1f)
+                }
+        ) {
+            MiniTimerRingContent(
+                minuteText = minuteText,
+                digitFontSize = miniFontSize,
+                drawRing = false
+            )
+        }
+
+        // Incoming/outgoing full MM:SS dot-matrix readout matching FocusMorphingClockText exactly
+        Text(
+            text = clockText,
+            fontFamily = NothingFonts.DotMatrix,
+            fontSize = heroFontSize,
+            fontWeight = FontWeight.Medium,
+            color = ringColor,
+            maxLines = 1,
+            modifier = Modifier
+                .onSizeChanged { sz ->
+                    if (sz.width > 0) heroTextWidthPx = sz.width
+                    if (sz.height > 0) heroTextHeightPx = sz.height
+                }
+                .graphicsLayer {
+                    if (heroTextWidthPx <= 0) {
+                        alpha = 0f
+                        return@graphicsLayer
+                    }
+                    val t = progressProvider().coerceIn(0f, 1f)
+                    val cx = startRect.center.x + (endCenter.x - startRect.center.x) * t
+                    val cy = startRect.center.y + (endCenter.y - startRect.center.y) * t
+                    val s = 0.56f + 0.44f * t
+                    transformOrigin = TransformOrigin.Center
+                    translationX = cx - heroTextWidthPx / 2f
+                    translationY = cy - heroTextHeightPx / 2f
+                    scaleX = s
+                    scaleY = s
+                    alpha = ((t - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                }
+        )
+    }
+}
+

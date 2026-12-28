@@ -1,5 +1,6 @@
 package com.brainguard.app.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircleOutline
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -118,6 +121,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -131,7 +135,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -165,6 +171,7 @@ import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroPreset
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
+import com.brainguard.app.pomodoro.PomodoroStore
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
 import com.brainguard.app.ui.components.NothingCard
@@ -320,9 +327,29 @@ fun FocusScreen(
     // Collect without `by` delegation so FocusScreen's root body never reads full state objects!
     val activeStateState = pomodoroManager.activeState.collectAsState()
     val ambientStateState = ambientSoundManager.state.collectAsState()
+    val presetsState = pomodoroManager.presets.collectAsState()
+    val pinnedIdsState = pomodoroManager.pinnedPresetIds.collectAsState()
     val ambientStateProvider: () -> AmbientSoundState = remember(ambientStateState) {
         { ambientStateState.value }
     }
+    val pinnedPresets by remember(presetsState, pinnedIdsState) {
+        derivedStateOf {
+            val byId = presetsState.value.associateBy { it.id }
+            pinnedIdsState.value.mapNotNull { byId[it] }.take(PomodoroStore.MAX_PINNED_TIMERS)
+        }
+    }
+
+    // Hero-expand / reverse-collapse shared-element transition state
+    val miniCircleBounds = remember { mutableStateMapOf<String, Rect>() }
+    var rootPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    var isHeroTransitionActive by remember { mutableStateOf(false) }
+    var flyingPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
+    var flyingStartRect by remember { mutableStateOf<Rect?>(null) }
+    var flyingClockText by remember { mutableStateOf("25:00") }
+    var flyingRingColor by remember { mutableStateOf(NothingColors.White) }
+    var collapsingActiveSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
+    val heroAnimProgress = remember { Animatable(0f) }
+    var heroTransitionJob by remember { mutableStateOf<Job?>(null) }
 
     var showMixPopover by remember { mutableStateOf(false) }
     var showActiveSoundsPopover by remember { mutableStateOf(false) }
@@ -440,12 +467,104 @@ fun FocusScreen(
     val dialCenterYPx = with(density) { (dialBlockTopDp + 138.dp).toPx() }
 
     val heroTextTopDp = (maxHeightDp * 0.22f).coerceAtLeast(statusBarTopDp + 76.dp)
+    val miniRowTopGapDp = ((heroHeightDp - 23.dp - (heroTextTopDp + 132.dp) - MINI_TIMER_DIAMETER_DP) / 2f)
+        .coerceIn(28.dp, 68.dp)
+    val heroDialDiameterPx = with(density) { HERO_DIAL_DIAMETER_DP.toPx() }
+    val miniDiameterPx = with(density) { MINI_TIMER_DIAMETER_DP.toPx() }
+    val miniGapPx = with(density) { MINI_TIMER_GAP_DP.toPx() }
     val menuMaxHeightDp = (maxHeightDp - 326.dp).coerceAtLeast(220.dp)
+
+    fun fallbackMiniRectFor(presetId: String): Rect {
+        val count = pinnedPresets.size.coerceAtLeast(1)
+        val idx = pinnedPresets.indexOfFirst { it.id == presetId }.coerceAtLeast(0)
+        val totalW = count * miniDiameterPx + (count - 1) * miniGapPx
+        val startLeft = (maxWidthPx - totalW) / 2f + idx * (miniDiameterPx + miniGapPx)
+        val top = with(density) { (heroTextTopDp + 132.dp + miniRowTopGapDp).toPx() }
+        return Rect(startLeft, top, startLeft + miniDiameterPx, top + miniDiameterPx)
+    }
+
+    fun launchExpandFromMini(preset: PomodoroPreset) {
+        if (isHeroTransitionActive) return
+        val firstDur = preset.segments.firstOrNull()?.durationMillis ?: (preset.focusMinutes * 60_000L)
+        val localStart = miniCircleBounds[preset.id]?.translate(-rootPosInRoot) ?: fallbackMiniRectFor(preset.id)
+        performCrispHaptic(context, strong = true)
+        heroTransitionJob?.cancel()
+        collapsingActiveSnapshot = null
+        flyingPreset = preset
+        flyingStartRect = localStart
+        flyingClockText = PomodoroSchedule.formatClock(firstDur)
+        flyingRingColor = NothingColors.White
+        isHeroTransitionActive = true
+        heroTransitionJob = scope.launch {
+            heroAnimProgress.snapTo(0f)
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                launch { listState.animateScrollToItem(0) }
+            }
+            pomodoroManager.startPreset(preset)
+            heroAnimProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 340, easing = NothingMotion.DecelEase)
+            )
+            isHeroTransitionActive = false
+            flyingPreset = null
+            flyingStartRect = null
+        }
+    }
+
+    fun launchCollapseFromActive(cur: PomodoroActiveState) {
+        if (isHeroTransitionActive) return
+        val pinnedTarget = pinnedPresets.firstOrNull { it.id == cur.presetId }
+        val now = System.currentTimeMillis()
+        val clockText = if (cur.status == PomodoroStatus.RINGING) {
+            "00:00"
+        } else {
+            PomodoroSchedule.formatClock(cur.segmentRemainingAt(now))
+        }
+        val ringCol = when {
+            cur.status == PomodoroStatus.RINGING -> NothingColors.Red
+            cur.currentSegment?.phase == PomodoroPhase.BREAK -> NothingColors.Yellow
+            else -> NothingColors.White
+        }
+        heroTransitionJob?.cancel()
+        collapsingActiveSnapshot = cur
+        flyingClockText = clockText
+        flyingRingColor = ringCol
+        if (pinnedTarget != null) {
+            flyingPreset = pinnedTarget
+            flyingStartRect = miniCircleBounds[pinnedTarget.id]?.translate(-rootPosInRoot)
+                ?: fallbackMiniRectFor(pinnedTarget.id)
+        } else {
+            // Unpinned while expanded: smoothly fade out without flying back to a missing slot
+            flyingPreset = null
+            flyingStartRect = null
+        }
+        isHeroTransitionActive = true
+        heroTransitionJob = scope.launch {
+            heroAnimProgress.snapTo(1f)
+            pomodoroManager.stopAndDismiss()
+            heroAnimProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (pinnedTarget != null) 300 else 220,
+                    easing = NothingMotion.StandardEase
+                )
+            )
+            isHeroTransitionActive = false
+            flyingPreset = null
+            flyingStartRect = null
+            collapsingActiveSnapshot = null
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(NothingColors.Black)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    rootPosInRoot = coords.positionInRoot()
+                }
+            }
             .onSizeChanged { sz ->
                 if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
                 if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
@@ -558,10 +677,93 @@ fun FocusScreen(
                     )
 
                     val currentActive = activeStateState.value
-                    when {
-                        isPomodoroRunning && currentActive != null -> {
+                    val activeOrCollapsing = if (isPomodoroRunning && currentActive != null) {
+                        currentActive
+                    } else if (isHeroTransitionActive && collapsingActiveSnapshot != null) {
+                        collapsingActiveSnapshot
+                    } else {
+                        null
+                    }
+                    val showIdleLayer = activeOrCollapsing == null || isHeroTransitionActive
+                    val idleLayerAlphaProvider: () -> Float = remember(isHeroTransitionActive, heroAnimProgress, collapseProgressProvider) {
+                        {
+                            val scrollFade = (1f - collapseProgressProvider() * 1.4f).coerceIn(0f, 1f)
+                            val transitionFade = if (isHeroTransitionActive) (1f - heroAnimProgress.value).coerceIn(0f, 1f) else 1f
+                            scrollFade * transitionFade
+                        }
+                    }
+
+                    if (isPomodoroCompleted && currentActive != null && !isHeroTransitionActive) {
+                        HeroMergedCompletedNotice(
+                            state = currentActive,
+                            onDismiss = {
+                                performCrispHaptic(context, false)
+                                pomodoroManager.stopAndDismiss()
+                            },
+                            onRestart = {
+                                performCrispHaptic(context, true)
+                                pomodoroManager.startPreset(
+                                    PomodoroPreset(
+                                        id = currentActive.presetId,
+                                        label = currentActive.label,
+                                        focusMinutes = currentActive.focusMinutes,
+                                        breakMinutes = currentActive.breakMinutes,
+                                        totalMinutes = currentActive.totalMinutes
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = heroTextTopDp + 18.dp)
+                        )
+                    } else {
+                        // Idle hero headline + 84 ambient sounds badge + centered pinned mini-timers row
+                        if (showIdleLayer) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(top = heroTextTopDp, start = 24.dp, end = 24.dp)
+                            ) {
+                                FocusHeroIdleCopy(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            alpha = idleLayerAlphaProvider()
+                                        }
+                                )
+                                if (pinnedPresets.isNotEmpty()) {
+                                    Spacer(Modifier.height(miniRowTopGapDp))
+                                    PinnedMiniTimersRow(
+                                        pinnedPresets = pinnedPresets,
+                                        hiddenPresetId = if (isHeroTransitionActive) flyingPreset?.id else null,
+                                        otherAlphaProvider = idleLayerAlphaProvider,
+                                        interactionEnabled = !isPomodoroRunning && !isHeroTransitionActive && !gesturesBlocked,
+                                        onBoundsChanged = { id, rect -> miniCircleBounds[id] = rect },
+                                        onTapPreset = { preset -> launchExpandFromMini(preset) },
+                                        onUnpinPreset = { id -> pomodoroManager.unpinPreset(id) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Expanded Pomodoro dial (seamless ring handoff with HeroExpandFlyingTimer)
+                        if (activeOrCollapsing != null) {
+                            val usingFlyingRing = isHeroTransitionActive && flyingPreset != null && flyingStartRect != null
+                            val dialChromeAlphaProvider: () -> Float = remember(isHeroTransitionActive, heroAnimProgress) {
+                                {
+                                    if (isHeroTransitionActive) {
+                                        ((heroAnimProgress.value - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                }
+                            }
                             HeroMergedPomodoroDial(
-                                state = currentActive,
+                                state = activeOrCollapsing,
+                                hideRing = usingFlyingRing,
+                                chromeAlphaProvider = dialChromeAlphaProvider,
                                 onPause = {
                                     performCrispHaptic(context, false)
                                     pomodoroManager.pause()
@@ -584,53 +786,23 @@ fun FocusScreen(
                                 },
                                 onStop = {
                                     performCrispHaptic(context, true)
-                                    pomodoroManager.stopAndDismiss()
+                                    launchCollapseFromActive(activeOrCollapsing)
                                 },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = dialBlockTopDp)
                                     .graphicsLayer {
                                         val p = collapseProgressProvider()
-                                        alpha = (1f - p * 1.65f).coerceIn(0f, 1f)
+                                        val scrollAlpha = (1f - p * 1.65f).coerceIn(0f, 1f)
+                                        val unpinnedFade = if (isHeroTransitionActive && !usingFlyingRing) {
+                                            heroAnimProgress.value.coerceIn(0f, 1f)
+                                        } else {
+                                            1f
+                                        }
+                                        alpha = scrollAlpha * unpinnedFade
                                         val s = 1f - p * 0.22f
                                         scaleX = s
                                         scaleY = s
-                                    }
-                            )
-                        }
-                        isPomodoroCompleted && currentActive != null -> {
-                            HeroMergedCompletedNotice(
-                                state = currentActive,
-                                onDismiss = {
-                                    performCrispHaptic(context, false)
-                                    pomodoroManager.stopAndDismiss()
-                                },
-                                onRestart = {
-                                    performCrispHaptic(context, true)
-                                    pomodoroManager.startPreset(
-                                        PomodoroPreset(
-                                            id = currentActive.presetId,
-                                            label = currentActive.label,
-                                            focusMinutes = currentActive.focusMinutes,
-                                            breakMinutes = currentActive.breakMinutes,
-                                            totalMinutes = currentActive.totalMinutes
-                                        )
-                                    )
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = heroTextTopDp + 18.dp)
-                            )
-                        }
-                        else -> {
-                            // Idle hero headline + 84 ambient sounds badge (no logo icon, no subtitle)
-                            FocusHeroIdleCopy(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .padding(top = heroTextTopDp, start = 24.dp, end = 24.dp)
-                                    .graphicsLayer {
-                                        alpha = (1f - collapseProgressProvider() * 1.4f).coerceIn(0f, 1f)
                                     }
                             )
                         }
@@ -726,13 +898,34 @@ fun FocusScreen(
         )
 
         // Single morphing timer countdown clock gliding from center dial -> top-left bar
-        if (isPomodoroRunning && !searchExpanded) {
-            FocusMorphingClockSlot(
-                activeStateState = activeStateState,
+        val usingFlyingRingOverlay = isHeroTransitionActive && flyingPreset != null && flyingStartRect != null
+        val clockActiveForSlot = activeStateState.value
+            ?: if (isHeroTransitionActive && !usingFlyingRingOverlay) collapsingActiveSnapshot else null
+        if (clockActiveForSlot != null && clockActiveForSlot.status != PomodoroStatus.COMPLETED && !searchExpanded && !usingFlyingRingOverlay) {
+            FocusMorphingClockText(
+                activeState = clockActiveForSlot,
                 maxWidthPx = maxWidthPx,
                 dialCenterYPx = dialCenterYPx,
                 topBarCenterYPx = topBarCenterYPx,
-                collapseProgressProvider = collapseProgressProvider
+                collapseProgressProvider = collapseProgressProvider,
+                extraAlphaProvider = {
+                    if (isHeroTransitionActive) heroAnimProgress.value.coerceIn(0f, 1f) else 1f
+                }
+            )
+        }
+
+        // Seamless flying ring + cross-fading dot-matrix digits during pinned mini-timer expand/collapse
+        val activeFlyingPreset = flyingPreset
+        val activeFlyingStartRect = flyingStartRect
+        if (usingFlyingRingOverlay && activeFlyingPreset != null && activeFlyingStartRect != null && !searchExpanded) {
+            HeroExpandFlyingTimer(
+                preset = activeFlyingPreset,
+                clockText = flyingClockText,
+                ringColor = flyingRingColor,
+                startRect = activeFlyingStartRect,
+                endCenter = Offset(maxWidthPx / 2f, dialCenterYPx),
+                endDiameterPx = heroDialDiameterPx,
+                progressProvider = { heroAnimProgress.value }
             )
         }
 
@@ -1407,7 +1600,8 @@ private fun FocusMorphingClockText(
     maxWidthPx: Float,
     dialCenterYPx: Float,
     topBarCenterYPx: Float,
-    collapseProgressProvider: () -> Float
+    collapseProgressProvider: () -> Float,
+    extraAlphaProvider: () -> Float = { 1f }
 ) {
     val density = LocalDensity.current
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1449,7 +1643,7 @@ private fun FocusMorphingClockText(
                     alpha = 0f
                     return@graphicsLayer
                 }
-                alpha = 1f
+                alpha = extraAlphaProvider().coerceIn(0f, 1f)
                 val morphT = NothingMotion.StandardEase.transform(collapseProgressProvider())
                 val curScale = 1f + (targetScale - 1f) * morphT
                 val startCenterX = maxWidthPx / 2f
@@ -1974,6 +2168,7 @@ fun FocusTimersSidePanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val presets by pomodoroManager.presets.collectAsState()
+    val pinnedPresetIds by pomodoroManager.pinnedPresetIds.collectAsState()
     val activeState by pomodoroManager.activeState.collectAsState()
     var openPresetId by remember { mutableStateOf<String?>(null) }
 
@@ -2261,6 +2456,7 @@ fun FocusTimersSidePanel(
                                         preset = preset,
                                         isActive = isActive,
                                         isRunning = isRunning,
+                                        isPinned = preset.id in pinnedPresetIds,
                                         isOpen = openPresetId == preset.id,
                                         onOpenChange = { open ->
                                             openPresetId = if (open) preset.id
@@ -2275,6 +2471,23 @@ fun FocusTimersSidePanel(
                                             } else {
                                                 performCrispHaptic(context, false)
                                                 onEditTimer(preset)
+                                            }
+                                        },
+                                        onTogglePin = {
+                                            openPresetId = null
+                                            when (pomodoroManager.togglePin(preset.id)) {
+                                                PomodoroManager.PinToggleResult.PINNED,
+                                                PomodoroManager.PinToggleResult.UNPINNED -> {
+                                                    performCrispHaptic(context, strong = false)
+                                                }
+                                                PomodoroManager.PinToggleResult.LIMIT_REACHED -> {
+                                                    performCrispHaptic(context, strong = true)
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Max 3 timers pinned — hold one on Focus to unpin",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
                                             }
                                         },
                                         onTogglePlayPause = {
@@ -2356,11 +2569,13 @@ private fun SwipeableMinimalTimerTile(
     preset: PomodoroPreset,
     isActive: Boolean,
     isRunning: Boolean,
+    isPinned: Boolean,
     isOpen: Boolean,
     onOpenChange: (Boolean) -> Unit,
     topCorner: Dp,
     bottomCorner: Dp,
     onEdit: () -> Unit,
+    onTogglePin: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -2653,9 +2868,39 @@ private fun SwipeableMinimalTimerTile(
                 )
             }
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
 
-            // Single circular Play/Pause control on the right (no delete icon beside it)
+            // Pin/Unpin toggle right beside Play/Pause (filled when pinned, outlined when unpinned)
+            val pinInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .expressivePressScale(pinInt, 0.90f)
+                    .clip(CircleShape)
+                    .background(if (isPinned) NothingColors.White.copy(alpha = 0.14f) else Color.Transparent)
+                    .border(
+                        width = 1.dp,
+                        color = if (isPinned) NothingColors.White.copy(alpha = 0.45f) else NothingColors.HairlineStrong,
+                        shape = CircleShape
+                    )
+                    .clickable(
+                        interactionSource = pinInt,
+                        indication = null,
+                        onClick = onTogglePin
+                    )
+            ) {
+                Icon(
+                    imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (isPinned) "Unpin from Focus" else "Pin to Focus",
+                    tint = if (isPinned) NothingColors.White else NothingColors.TextDim,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            // Circular Play/Pause control on the right
             val playInt = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,

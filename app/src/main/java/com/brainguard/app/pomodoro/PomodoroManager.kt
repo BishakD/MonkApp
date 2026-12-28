@@ -13,9 +13,16 @@ import java.util.UUID
  */
 class PomodoroManager private constructor(private val appContext: Context) {
 
+    enum class PinToggleResult {
+        PINNED,
+        UNPINNED,
+        LIMIT_REACHED
+    }
+
     val store = PomodoroStore(appContext)
     val presets: StateFlow<List<PomodoroPreset>> = store.presets
     val activeState: StateFlow<PomodoroActiveState?> = store.activeState
+    val pinnedPresetIds: StateFlow<List<String>> = store.pinnedPresetIds
 
     fun startPreset(preset: PomodoroPreset) {
         val segments = preset.segments
@@ -111,6 +118,31 @@ class PomodoroManager private constructor(private val appContext: Context) {
     fun deletePreset(presetId: String) {
         val updated = store.presets.value.filterNot { it.id == presetId }
         store.savePresets(updated)
+        unpinPreset(presetId)
+    }
+
+    fun isPinned(presetId: String): Boolean = presetId in store.pinnedPresetIds.value
+
+    fun togglePin(presetId: String): PinToggleResult {
+        val current = store.pinnedPresetIds.value
+        return when {
+            presetId in current -> {
+                store.savePinnedPresetIds(current.filterNot { it == presetId })
+                PinToggleResult.UNPINNED
+            }
+            current.size >= PomodoroStore.MAX_PINNED_TIMERS -> PinToggleResult.LIMIT_REACHED
+            else -> {
+                store.savePinnedPresetIds(current + presetId)
+                PinToggleResult.PINNED
+            }
+        }
+    }
+
+    fun unpinPreset(presetId: String) {
+        val current = store.pinnedPresetIds.value
+        if (presetId in current) {
+            store.savePinnedPresetIds(current.filterNot { it == presetId })
+        }
     }
 
     fun pause() {
