@@ -6,12 +6,12 @@ A **local-first, pure-AMOLED native Android app** (Kotlin + Jetpack Compose) tha
 
 Download the latest signed, R8-minified APK directly from the **Releases** page:
 
-**[Download NekoNap v4.1 APK](https://github.com/BishakD/MonkApp/releases/latest)**
+**[Download NekoNap v4.2 APK](https://github.com/BishakD/MonkApp/releases/latest)**
 
 > **Requirements:** Android 8.0+ (API 26–35)
 
 ### Installing on Android
-1. Download **`NekoNap_v4.1.apk`** from **[Releases](https://github.com/BishakD/MonkApp/releases/latest)** and tap it to install (*allow "Install unknown apps"* if prompted).
+1. Download **`NekoNap_v4.2.apk`** from **[Releases](https://github.com/BishakD/MonkApp/releases/latest)** and tap it to install (*allow "Install unknown apps"* if prompted).
 2. **Android 13+ note:** If Android greys out NekoNap inside Accessibility settings with *"Restricted setting"*, open **Settings → Apps → NekoNap → ⋮ (top right) → Allow restricted settings**, then return and enable Accessibility.
 3. Follow the quick in-app setup to enable **Accessibility**, **Display over other apps**, and **Unrestricted battery**.
 

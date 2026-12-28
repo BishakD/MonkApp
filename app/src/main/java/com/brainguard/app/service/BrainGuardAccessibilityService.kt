@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
@@ -68,6 +69,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var settings = GuardSettings()
     @Volatile private var rules: List<BlockRuleEntity> = emptyList()
     @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
+    @Volatile private var blockedPackageNames: Array<String> = emptyArray()
+    @Volatile private var powerManager: PowerManager? = null
     @Volatile private var todayReels: Int = 0
     @Volatile private var currentEpochDay: Long = LocalDate.now().toEpochDay()
     private val dayEpochFlow = MutableStateFlow(currentEpochDay)
@@ -111,6 +114,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val app = application as BrainGuardApp
 
         ensureCurrentDay()
@@ -219,7 +223,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             app.dao.observeRules().collectLatest { rules = it }
         }
         serviceScope.launch {
-            app.dao.observeBlockedApps().collectLatest { blockedApps = it }
+            app.dao.observeBlockedApps().collectLatest { list ->
+                blockedApps = list
+                blockedPackageNames = list.map { it.packageName }.distinct().toTypedArray()
+            }
         }
         serviceScope.launch {
             dayEpochFlow
@@ -293,8 +300,28 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        val pkg = event.packageName?.toString() ?: return
+        val pm = powerManager ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager).also { powerManager = it }
+        if (pm != null && !pm.isInteractive) return
+
+        val rawPkg = event.packageName ?: return
         val nowMillis = System.currentTimeMillis()
+        val currentSettings = settings
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val lockActive = currentSettings.isStrictLockActive(nowMillis) ||
+                currentSettings.isReelsLockActive(nowMillis)
+            if (shouldSkipContentChangedEvent(
+                    packageName = rawPkg,
+                    enabledPlatforms = currentSettings.enabledPlatforms,
+                    blockedPackageNames = blockedPackageNames,
+                    napOrReelsLockActive = lockActive
+                )
+            ) {
+                return
+            }
+        }
+
+        val pkg = rawPkg.toString()
 
         // Midnight / clock / timezone rollover (re-subscribes observeDay to the new day!)
         ensureCurrentDay(LocalDate.now().toEpochDay())
@@ -985,6 +1012,80 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         ): Boolean = emittedEpoch == activeEpoch &&
             emittedEpoch == systemTodayEpoch &&
             inFlightWrites == 0
+
+        internal fun shouldSkipContentChangedEvent(
+            packageName: CharSequence,
+            enabledPlatforms: Set<String>,
+            blockedPackageNames: Array<String>,
+            napOrReelsLockActive: Boolean
+        ): Boolean {
+            if (isEnabledTrackedPlatformPackage(packageName, enabledPlatforms)) return false
+            for (i in blockedPackageNames.indices) {
+                if (blockedPackageNames[i].contentEquals(packageName)) return false
+            }
+            if (napOrReelsLockActive && isSettingsOrInstallerCharSeq(packageName)) return false
+            return true
+        }
+
+        internal fun isEnabledTrackedPlatformPackage(
+            packageName: CharSequence,
+            enabledPlatforms: Set<String>
+        ): Boolean {
+            val entries = TrackedPlatform.entries
+            for (i in entries.indices) {
+                val platform = entries[i]
+                if (platform.key !in enabledPlatforms) continue
+                val pkgs = platform.packageNames
+                for (j in pkgs.indices) {
+                    if (pkgs[j].contentEquals(packageName)) return true
+                }
+            }
+            return false
+        }
+
+        internal fun isSettingsOrInstallerCharSeq(packageName: CharSequence): Boolean =
+            charSeqContainsIgnoreCase(packageName, "packageinstaller") ||
+                charSeqContainsIgnoreCase(packageName, "permissioncontroller") ||
+                charSeqContainsIgnoreCase(packageName, "safecenter") ||
+                charSeqContainsIgnoreCase(packageName, "securitycenter") ||
+                charSeqContainsIgnoreCase(packageName, "appmanager") ||
+                charSeqEqualsIgnoreCase(packageName, "com.android.settings") ||
+                charSeqEqualsIgnoreCase(packageName, "com.google.android.settings") ||
+                charSeqEndsWithIgnoreCase(packageName, ".settings") ||
+                charSeqContainsIgnoreCase(packageName, ".settings.")
+
+        private fun charSeqContainsIgnoreCase(haystack: CharSequence, needleLower: String): Boolean {
+            val hLen = haystack.length
+            val nLen = needleLower.length
+            if (nLen == 0) return true
+            if (nLen > hLen) return false
+            outer@ for (i in 0..(hLen - nLen)) {
+                for (j in 0 until nLen) {
+                    if (haystack[i + j].lowercaseChar() != needleLower[j]) continue@outer
+                }
+                return true
+            }
+            return false
+        }
+
+        private fun charSeqEndsWithIgnoreCase(haystack: CharSequence, suffixLower: String): Boolean {
+            val hLen = haystack.length
+            val sLen = suffixLower.length
+            if (sLen > hLen) return false
+            val offset = hLen - sLen
+            for (i in 0 until sLen) {
+                if (haystack[offset + i].lowercaseChar() != suffixLower[i]) return false
+            }
+            return true
+        }
+
+        private fun charSeqEqualsIgnoreCase(a: CharSequence, bLower: String): Boolean {
+            if (a.length != bLower.length) return false
+            for (i in bLower.indices) {
+                if (a[i].lowercaseChar() != bLower[i]) return false
+            }
+            return true
+        }
 
         internal fun isLikelyYouTubeInPlayerControl(labelLower: String): Boolean {
             if (labelLower.isEmpty()) return false

@@ -91,16 +91,33 @@ class NekoCatOverlayView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (animated && !running) {
+        startTickerIfEligible()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == View.VISIBLE) {
+            startTickerIfEligible()
+        } else {
+            stopTicker()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopTicker()
+        super.onDetachedFromWindow()
+    }
+
+    private fun startTickerIfEligible() {
+        if (animated && isAttachedToWindow && windowVisibility == View.VISIBLE && !running) {
             running = true
             handler.post(ticker)
         }
     }
 
-    override fun onDetachedFromWindow() {
+    private fun stopTicker() {
         running = false
         handler.removeCallbacks(ticker)
-        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
