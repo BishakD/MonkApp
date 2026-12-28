@@ -21,7 +21,7 @@ jobs:
         with:
           version: latest
 
-      - name: Deploy all 8 Monk App Edge Functions
+      - name: Deploy all 8 NekoNap Edge Functions
         run: |
           FUNCTIONS="auth-check-username auth-register auth-login auth-reset-password auth-delete friend-invite friend-action friend-rotate-code"
           supabase --version

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MonkApp"
+rootProject.name = "NekoNap"
 include(":app")

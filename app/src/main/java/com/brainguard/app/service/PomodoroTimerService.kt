@@ -266,7 +266,7 @@ class PomodoroTimerService : Service() {
         releaseWakeLock()
         runCatching {
             val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MonkApp:PomodoroChime").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NekoNap:PomodoroChime").apply {
                 setReferenceCounted(false)
                 acquire(timeoutMs)
             }

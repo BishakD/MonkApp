@@ -14,7 +14,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /**
- * Pure testable decision engine for BrainGuard:
+ * Pure testable decision engine for NekoNap:
  * 1. Timed Strict Mode (productivity lock, 15m up to 2 days, own app bucket + optional Reels)
  * 2. Sleep Window (daily recurring window, default 12:30 am - 6:30 am, own app bucket + optional Reels)
  * 3. Custom Schedule rules

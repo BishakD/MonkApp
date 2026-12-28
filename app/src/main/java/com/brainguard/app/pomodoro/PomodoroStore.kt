@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Fully isolated local persistence for the Pomodoro timer feature.
- * Uses its own SharedPreferences file so Reel tracking, Room DB, and Monk Mode remain untouched.
+ * Uses its own SharedPreferences file so Reel tracking, Room DB, and Nap Mode remain untouched.
  */
 class PomodoroStore(context: Context) {
     private val prefs: SharedPreferences =

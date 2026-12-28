@@ -9,7 +9,7 @@ import java.util.UUID
 
 /**
  * Coordinates the standalone Pomodoro timer state and its foreground service.
- * Completely independent from ReelDetector, BlockEvaluator, AccessibilityService, and Monk Mode.
+ * Completely independent from ReelDetector, BlockEvaluator, AccessibilityService, and Nap Mode.
  */
 class PomodoroManager private constructor(private val appContext: Context) {
 

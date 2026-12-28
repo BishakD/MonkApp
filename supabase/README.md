@@ -1,12 +1,12 @@
-# Monk App — Supabase Free Tier Setup Guide ($0/mo)
+# NekoNap — Supabase Free Tier Setup Guide ($0/mo)
 
 Everything required to power **Friends** (username + password accounts with zero email/OAuth, one-time recovery keys, friend codes, and derived daily count sync) lives in this folder.
 
 ## 1. Create Your Free Supabase Project
 1. Go to [supabase.com](https://supabase.com/) → **Start your project** (no credit card required).
-2. Create a project named `monk-app` (pick the closest region, e.g., Mumbai `ap-south-1`).
+2. Create a project named `nekonap` (pick the closest region, e.g., Mumbai `ap-south-1`).
 3. Once ready, open **Authentication → Sign In / Providers → Email**:
-   - Keep **Email** enabled (used internally with random `<uuid>@accounts.monkapp.invalid` addresses hidden from users).
+   - Keep **Email** enabled (used internally with random `<uuid>@accounts.nekonap.invalid` addresses hidden from users).
    - **Turn OFF "Confirm email"** so instant username-only signups work without sending emails.
 
 ## 2. Run the SQL Schema
@@ -37,7 +37,7 @@ supabase functions deploy auth-check-username auth-register auth-login auth-rese
 3. On GitHub (`BishakD/MonkApp` → **Settings → Secrets and variables → Actions**), add repository secrets:
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
-4. Re-build/tag `MonkApp_v1.0.apk` — the Friends tab lights up automatically!
+4. Push a release tag (e.g., `v4.0`) to build `NekoNap_v4.0.apk` — the Friends tab lights up automatically!
 
 ## Important Free-Tier Notes
 - **7-day inactivity pause:** Supabase pauses Free projects after 1 week with very low DB activity (you receive a warning email first, and can click **Resume** anytime within 1 year with zero data loss).

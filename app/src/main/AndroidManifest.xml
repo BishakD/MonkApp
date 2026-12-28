@@ -65,7 +65,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Optional OS-level uninstall lock to block silent drag-to-uninstall on MIUI/OEM launchers during Monk Mode -->
+        <!-- Optional OS-level uninstall lock to block silent drag-to-uninstall on MIUI/OEM launchers during Nap Mode -->
         <receiver
             android:name=".service.MonkDeviceAdminReceiver"
             android:exported="true"

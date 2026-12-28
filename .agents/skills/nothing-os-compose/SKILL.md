@@ -4,7 +4,7 @@ description: >-
   Apply authentic Nothing OS–inspired monochromatic AMOLED design tokens, open-source
   dot-matrix typography (Doto + Space Grotesk/Geist + Space Mono), mechanical zero-overshoot
   motion, sliding pill navigation, and Canvas dot-matrix glyphs in Jetpack Compose apps.
-  Use when designing, building, or refactoring Monk App UI screens, sheets, widgets, or overlays.
+  Use when designing, building, or refactoring NekoNap UI screens, sheets, widgets, or overlays.
 ---
 
 # Nothing OS Compose Design System

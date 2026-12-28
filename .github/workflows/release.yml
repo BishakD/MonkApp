@@ -36,8 +36,8 @@ jobs:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
           if [ -n "$SIGNING_KEYSTORE_B64" ]; then
-            echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/monkapp-signing.jks"
-            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/monkapp-signing.jks" >> "$GITHUB_ENV"
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nekonap-signing.jks"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/nekonap-signing.jks" >> "$GITHUB_ENV"
           fi
 
       - name: Build APK
@@ -53,7 +53,7 @@ jobs:
 
       - name: Cleanup keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/monkapp-signing.jks"
+        run: rm -f "$RUNNER_TEMP/nekonap-signing.jks"
 
       - name: Prepare APK asset
         env:
@@ -76,7 +76,7 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --title "NekoNap ${TAG}" \
               --latest \
-              --notes "Release **NekoNap ${TAG}** (formerly Monk App — updates in place with all data intact). A local-first native Android app with your animated pixel-art cat companion to track Reels & Shorts, protect your streak, lock distractions with timed Nap Mode, focus with the minimal Pomodoro dial, and compare daily counts with **Friends**.
+              --notes "Release **NekoNap ${TAG}**. A local-first, pure-AMOLED native Android app with your animated pixel-art cat companion to track Reels & Shorts, protect your streak, lock distractions with timed Nap Mode, focus with the minimal Pomodoro dial & 84 ambient sounds, and compare daily counts with **Friends**.
 
           ### Download
           Grab **\`${APK_NAME}\`** below (Android 8.0+ / API 26–35) and tap to install.

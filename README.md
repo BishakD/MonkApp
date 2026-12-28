@@ -1,42 +1,66 @@
-# Monk App
+# NekoNap
 
-A **native Android app** (Kotlin + Jetpack Compose + Material 3 Expressive) that helps you cut back on doomscrolling with real-time Reels/Shorts counting, streak tracking, full app blocking, an unbypassable timed **Monk Mode**, and optional **Friends** Scroll Battles — with **zero ads, zero subscriptions, and no email/phone/Google login required**.
-
-<p align="center">
-  <img src="assets/mascot_lineup.png" alt="Monk App Mascot Lineup" width="100%" />
-</p>
+A **local-first, pure-AMOLED native Android app** (Kotlin + Jetpack Compose) that helps you beat doomscrolling and stay focused — pairing real-time Reels & Shorts counting, timed **Nap Mode**, a **Focus** workspace with 84 ambient sounds and gapless synthesized noise, streak tracking, custom blocking rules, and optional **Friends** Scroll Battles. **Zero ads, zero subscriptions, and no email, phone, or Google login required.**
 
 ## Download (APK)
 
-Download the ready-to-install Android APK directly from the **Releases** page:
+Download the latest signed, R8-minified APK directly from the **Releases** page:
 
-**[Download Monk App v1.0 APK](https://github.com/BishakD/MonkApp/releases/latest)**
+**[Download NekoNap v4.0 APK](https://github.com/BishakD/MonkApp/releases/latest)**
 
 > **Requirements:** Android 8.0+ (API 26–35)
 
 ### Installing on Android
-1. Download **`MonkApp_v1.0.apk`** from **[Releases](https://github.com/BishakD/MonkApp/releases/latest)** and tap it to install (*allow "Install unknown apps"* if prompted).
-2. **Android 13+ note:** If Android greys out Monk App inside Accessibility settings with *"Restricted setting"*, open **Settings → Apps → Monk App → ⋮ (top right) → Allow restricted settings**, then return and enable Accessibility.
+1. Download **`NekoNap_v4.0.apk`** from **[Releases](https://github.com/BishakD/MonkApp/releases/latest)** and tap it to install (*allow "Install unknown apps"* if prompted).
+2. **Android 13+ note:** If Android greys out NekoNap inside Accessibility settings with *"Restricted setting"*, open **Settings → Apps → NekoNap → ⋮ (top right) → Allow restricted settings**, then return and enable Accessibility.
 3. Follow the quick in-app setup to enable **Accessibility**, **Display over other apps**, and **Unrestricted battery**.
 
-## What It Does
+## Features
 
-- **Real-Time Reels & Shorts Counter:** Tracks Instagram Reels, YouTube Shorts, Facebook Reels, Snapchat Spotlight, and TikTok using a floating, draggable pill counter with vertical odometer animations that stays safely below the Notification Shade and Control Center.
-- **Full-Exposure Accuracy & Stories Exclusion:** Counts only fully visible reels (ignoring half-swipes, Home-feed scrolling, and **Instagram Stories** with multi-layer class/ID/UI/progress-bar filtering), keeps up with rapid swipes, lets you drag-to-close with hide durations (`1 hour`, `1 day`, or until re-enabled), and expands on tap to show reels remaining plus a one-tap **Lock reels for 1 hour** button.
-- **Daily Limit Reminder:** Reaching your daily reel limit smoothly expands the floating pill into a friendly center-screen reminder without locking you out of the app.
-- **Timed Monk Mode (15 min – 2 days):** Praying monk companion greets you on entry and switches to a floating meditating monk while Monk Mode is active. Lock selected distracting apps and optionally Reels & Shorts with a live countdown and study motivation messages. While active, you cannot shorten the timer, uncheck locked apps, raise your daily limit, disable rules, or uninstall Monk App from Settings.
-- **Friends & Scroll Battles (Optional, $0 Free Tier):** Create a **username + password** account (no email, phone, or Google Sign-In) with a one-time recovery key, share your 8-character **friend code**, approve requests, and compare daily reel counts side by side (*lower count wins!*). Self-host on a free Supabase project using [`supabase/README.md`](supabase/README.md).
-- **Sleep Window (Nightly Cutoff):** Set a recurring nightly schedule with its own separate app list to disconnect before bed.
-- **Custom Rules & Progress:** Create custom schedule or cap rules, review weekly bar charts and per-app breakdowns, and track your mood across 8 custom transparent monk mascot poses.
-- **Streak & Freeze System:** Daily flame streak calendar with automatic blue freeze tokens (`2 per week`, refilled every Monday) and a 3-day half-limit win-back rule.
-- **Home Screen Widget:** Rounded cream widget showing your live monk mood, daily reel count, and current streak flame with smooth Android launcher expand/retract animations.
-- **Material 3 Expressive UI, Haptics & Back Navigation:** Spring-driven physics, wavy progress indicators, segmented tonal groups, floating pill navigation dock, crisp hardware haptics (`VibrationEffect`) across every toggle, icon, stepper, and navigation action, proper Android Back/edge-swipe navigation stack, optional Android 12+ **Dynamic Color (Material You)**, and a **Calmer motion** toggle.
+### Today — Companion & Real-Time Counter
+- **Interactive Pixel-Art Cat Companion:** Calm tap-only NekoNap mascot that naps automatically while **Nap Mode** is active.
+- **Real-Time Reels & Shorts Counter:** Tracks **Instagram Reels**, **YouTube Shorts**, **Facebook Reels**, **Snapchat Spotlight**, and **TikTok** using a floating, draggable pill counter with smooth odometer animations.
+- **Full-Exposure Accuracy & Stories Exclusion:** Counts only fully visible reels (ignoring half-swipes, Home-feed scrolling, and Instagram Stories via multi-layer class/ID/UI/progress-bar filtering), keeps up with rapid swipes, supports drag-to-close with hide durations (`1 hour`, `1 day`, or until re-enabled), and expands on tap to show remaining reels plus a one-tap **Lock reels for 1 hour** button.
+- **Daily Limit Reminder:** Reaching your daily cap expands the floating pill into a friendly center-screen reminder without hard-locking you out of the app.
+- **High-Contrast Control Tiles:** **Nap Mode** and **Focus Mode** tiles invert cleanly to solid white with black ink whenever active.
+
+### Focus — Pomodoro Dial & 84 Ambient Sounds
+- **Merged Hero Timer:** Start a Pomodoro session and the dial merges seamlessly onto the atmospheric hero background with translucent controls and a scroll-linked morphing clock that collapses into a compact top bar with a **Stop** button as you browse.
+- **Left-Edge Draggable Timers Panel:** Drag left-to-right anywhere on the Focus screen (or tap the bottom-left stopwatch icon) to open the full-height Timers drawer with swipe-to-delete tiles and a quick `+` creator orb. Drag right-to-left to close.
+- **84-Sound Moodist Ambient Catalog:** Browse 8 categories (Nature, Rain, Animals, Urban, Places, Transport, Things, Noise) with **Favorites** pinned at the top, individual volume sliders, and an expanding top-right **Search** bar with live suggestions.
+- **Gapless Offline Noise Synthesis:** **White Noise**, **Pink Noise**, and **Brown Noise** are synthesized live on-device via `AudioTrack` (`48 kHz`) with zero downloads, zero loop seams, and click-free fading. 5 additional starter tracks (Light Rain, Café, Rain on Window, Waves, Campfire) are bundled offline inside the APK; the remaining 76 download once and cache locally on disk for offline playback.
+- **Bottom-Right Control Stack:**
+  - **Play a Mix:** Circular button opening curated starter mixes and your saved custom presets.
+  - **Active Sounds:** Circular button with a centered live count badge listing every playing sound, its volume, individual stop buttons, and a one-tap **Close all** button for a fresh start.
+  - **Menu:** Compact 4-item popover for **Your Presets**, **Shuffle Sounds**, **Sleep Timer** (with live fade-out countdown), and **Todo Checklist**.
+- **MediaStyle Notification Player:** Native `MediaSession` + `Notification.MediaStyle` foreground service with hero artwork, Previous / Play-Pause / Next / Close controls, and lock-screen support.
+
+### Blocks — Minimal AMOLED Distraction Control
+- **Timed Nap Mode (15 min – 2 days):** Pure `#000000` hairline card that inverts to solid `#FFFFFF` with a live `Doto` countdown when locked. Seals selected apps (and optionally Reels & Shorts) until the timer finishes — you cannot shorten the timer, uncheck locked apps, raise your daily limit, disable active rules, or uninstall NekoNap from Settings while active.
+- **Custom Rules:** Create recurring schedule rules or reel-cap reminder rules with clean monochrome toggles.
+- **Sleep Window:** Set a nightly cutoff window with its own separate app list to disconnect before bed.
+
+### Progress, Streak & Widget
+- **Weekly & Daily Breakdown:** Clean monochrome bar/range charts, expandable daily rows, solid straight average and daily cap reference lines, per-platform today breakdown (resets at midnight), and a week switcher.
+- **Streak & Freeze System:** Inverted solid yellow **Streak** circle matching the white **Today** circle, backed by a daily calendar with automatic blue freeze tokens (`2 per week`, refilled every Monday) and a 3-day half-limit win-back rule.
+- **Home Screen Widget:** Displays your live companion mood, daily reel count, and current streak flame.
+
+### Friends — Optional Scroll Battles ($0 Free Tier)
+- Create a **username + password** account (zero email, phone, or Google Sign-In) with a one-time recovery key.
+- Share your 8-character **friend code**, approve requests, and compare daily reel counts side by side (*lower count wins*).
+- Self-host on a free Supabase project using [`supabase/README.md`](supabase/README.md).
+
+### Design & Feel
+- **Nothing OS–Inspired Pure AMOLED UI:** True `#000000` canvas, `#141414` / `#1C1C1C` surfaces, crisp `1.dp` hairlines, monochrome inversion for active states, sparse signal red (`#D71921`) and rare yellow (`#FFC700`) accents, flat docked bottom navigation bar, and zero drop shadows.
+- **Open-Source Typography:** `Doto` dot-matrix for hero counters and Progress `TODAY` / `STREAK` circles, paired with `Space Grotesk`, `Space Mono`, `Fraunces`, and tabular `Roboto` (`tnum`) for crisp small numerals.
+- **Mechanical Motion & Crisp Haptics:** Zero-overshoot easing with hardware `VibrationEffect` haptics across every tab, toggle, stepper, slider, and action button.
 
 ## Privacy
 
-Monk App is **local-first by design**:
-- All reel tracking, rules, and preferences stay locally on your device (Room SQLite + DataStore) — you can use the entire core app without creating an account.
-- **Optional `INTERNET` sync:** Only when you sign into **Friends** (using a distinct username and password — no email/phone/OAuth) are derived daily reel counts, streak count, and monk mood synced over HTTPS to your Supabase backend and visible only to accepted friends (per-app breakdowns are **off by default**).
+NekoNap is **local-first by design**:
+- All reel tracking, rules, focus sessions, custom presets, todo checklists, and preferences stay locally on your device (Room SQLite + DataStore / SharedPreferences) — no account is required for the core app.
+- **Optional `INTERNET` sync:** Only when you sign into **Friends** (username + password, no email/phone/OAuth) are derived daily reel counts, streak count, and mood synced over HTTPS to your Supabase backend and visible only to accepted friends (per-app breakdowns are **off by default**).
+- Ambient sound downloads fetch only the audio files you tap and cache them locally for offline playback.
 - Reel fingerprinting uses in-memory SHA-256 hashes only — screen content, video captions, and messages never leave your device.
 - Auth tokens are stored with AndroidKeyStore AES-256-GCM encryption and excluded from Android Auto Backup. You can delete your cloud account and synced data anytime inside **Friends → Account & Privacy**.
 
@@ -47,3 +71,11 @@ Monk App is **local-first by design**:
 ```
 
 Debug APK output: `app/build/outputs/apk/debug/app-debug.apk`.
+
+To build the R8-minified, resource-shrunk release distribution APK:
+
+```bash
+./gradlew assembleDist
+```
+
+Distribution APK output: `app/build/outputs/apk/dist/app-dist.apk`.

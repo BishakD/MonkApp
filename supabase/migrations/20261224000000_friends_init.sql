@@ -1,4 +1,4 @@
--- Monk App — Friends Feature Schema (Supabase Free Tier / Postgres)
+-- NekoNap — Friends Feature Schema (Supabase Free Tier / Postgres)
 -- Run this in Supabase Dashboard -> SQL Editor (or `supabase db push`).
 -- Zero email/phone/OAuth exposed to users; Edge Functions manage auth mapping & friend codes.
 
