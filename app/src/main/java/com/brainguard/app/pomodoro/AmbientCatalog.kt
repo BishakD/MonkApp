@@ -80,10 +80,11 @@ data class AmbientSoundItem(
     val fileExtension: String
         get() = relativePath.substringAfterLast('.', "mp3")
 
+    // Pinned to verified upstream remvze/moodist commit (main as of 2026-12-28) for immutable audio URLs
     val candidateUrls: List<String>
         get() = listOf(
-            "https://cdn.jsdelivr.net/gh/remvze/moodist@main/public/$relativePath",
-            "https://raw.githubusercontent.com/remvze/moodist/main/public/$relativePath"
+            "https://cdn.jsdelivr.net/gh/remvze/moodist@${AmbientCatalog.MOODIST_COMMIT}/public/$relativePath",
+            "https://raw.githubusercontent.com/remvze/moodist/${AmbientCatalog.MOODIST_COMMIT}/public/$relativePath"
         )
 }
 
@@ -101,6 +102,9 @@ data class AmbientSoundCategory(
  * and cache permanently in internal storage on first tap.
  */
 object AmbientCatalog {
+    /** Pinned upstream remvze/moodist commit SHA (main as of 2026-12-28). */
+    const val MOODIST_COMMIT = "11c0be2200116a3635880d600fd6953899cc51a3"
+
     val categories: List<AmbientSoundCategory> = listOf(
         AmbientSoundCategory(
             id = "nature",

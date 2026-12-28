@@ -27,8 +27,8 @@ android {
         applicationId = "com.brainguard.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 64
-        versionName = "4.4"
+        versionCode = 65
+        versionName = "4.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -133,8 +133,6 @@ dependencies {
     implementation("androidx.graphics:graphics-shapes:1.0.1")
     implementation("androidx.compose.material:material-icons-extended")
 
-    implementation("androidx.navigation:navigation-compose:2.8.5")
-
     // Local Room database (source of truth for on-device tracking)
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
@@ -142,10 +140,6 @@ dependencies {
 
     // DataStore preferences
     implementation("androidx.datastore:datastore-preferences:1.1.1")
-
-    // Home screen widget (Jetpack Glance)
-    implementation("androidx.glance:glance-appwidget:1.1.1")
-    implementation("androidx.glance:glance-material3:1.1.1")
 
     // Optional Friends cloud sync (Supabase REST + Edge Functions)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

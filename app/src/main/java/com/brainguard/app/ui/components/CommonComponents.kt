@@ -1,14 +1,11 @@
 package com.brainguard.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,7 +13,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,12 +54,10 @@ import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -91,7 +85,6 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -104,7 +97,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -115,8 +107,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.brainguard.app.R
-import com.brainguard.app.data.BrainMood
 import com.brainguard.app.ui.theme.BrainColors
 
 @Volatile
@@ -161,14 +151,6 @@ fun performCrispHaptic(context: Context, strong: Boolean = false) {
             )
         }
     }
-}
-
-fun mascotDrawableForMood(mood: BrainMood): Int = when (mood) {
-    BrainMood.HEALTHY -> R.drawable.brain_healthy
-    BrainMood.WORRIED -> R.drawable.brain_worried
-    BrainMood.TIRED -> R.drawable.brain_tired
-    BrainMood.DROOPY -> R.drawable.brain_droopy
-    BrainMood.ROTTED -> R.drawable.brain_rotted
 }
 
 /**
@@ -627,144 +609,6 @@ fun AnimatedReelCount(
             )
         )
     }
-}
-
-/**
- * Subtle organic MaterialShapes decorative frame used strictly behind hero mascots & badges.
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun rememberHeroBlobShape(softBurst: Boolean = true): Shape =
-    if (softBurst) MaterialShapes.SoftBurst.toShape() else MaterialShapes.Cookie9Sided.toShape()
-
-/**
- * Animated brain mascot with gentle floating idle motion, floor shadow, and optional organic M3E halo.
- */
-@Composable
-fun BrainMascot(
-    drawableRes: Int,
-    size: Dp = 210.dp,
-    showShadow: Boolean = true,
-    showSparkles: Boolean = false,
-    onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val context = LocalContext.current
-    val infinite = rememberInfiniteTransition(label = "mascot")
-    val bobY by infinite.animateFloat(
-        initialValue = -4f,
-        targetValue = 4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "bob"
-    )
-    val twinkleState = if (showSparkles) {
-        infinite.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "twinkle"
-        )
-    } else null
-    val blobShape = if (showSparkles) rememberHeroBlobShape(softBurst = true) else CircleShape
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(size)
-                .let { m ->
-                    if (onClick != null) {
-                        m.expressivePressScale(interactionSource, pressedScale = 0.92f)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context)
-                                    onClick()
-                                }
-                            )
-                    } else m
-                }
-        ) {
-            if (showSparkles && twinkleState != null) {
-                Box(
-                    modifier = Modifier
-                        .size(size * 0.86f)
-                        .clip(blobShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f))
-                )
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val twinkle = twinkleState.value
-                    drawSparkle(
-                        center = Offset(this.size.width * 0.08f, this.size.height * 0.22f),
-                        radius = this.size.minDimension * 0.055f,
-                        alpha = twinkle
-                    )
-                    drawSparkle(
-                        center = Offset(this.size.width * 0.90f, this.size.height * 0.14f),
-                        radius = this.size.minDimension * 0.04f,
-                        alpha = 1.15f - twinkle
-                    )
-                }
-            }
-            Crossfade(
-                targetState = drawableRes,
-                animationSpec = tween(220),
-                label = "mascotFade"
-            ) { res ->
-                Image(
-                    painter = painterResource(res),
-                    contentDescription = "NekoNap mascot",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(size)
-                        .graphicsLayer {
-                            translationY = bobY.dp.toPx()
-                        }
-                )
-            }
-        }
-        if (showShadow) {
-            Box(
-                modifier = Modifier
-                    .width(size * 0.62f)
-                    .height(14.dp)
-                    .scale(1f - bobY * 0.015f)
-                    .background(
-                        brush = Brush.radialGradient(
-                            listOf(Color(0x558B6540), Color.Transparent)
-                        ),
-                        shape = CircleShape
-                    )
-            )
-        }
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSparkle(
-    center: Offset,
-    radius: Float,
-    alpha: Float
-) {
-    val path = Path().apply {
-        moveTo(center.x, center.y - radius)
-        quadraticTo(center.x, center.y, center.x + radius, center.y)
-        quadraticTo(center.x, center.y, center.x, center.y + radius)
-        quadraticTo(center.x, center.y, center.x - radius, center.y)
-        quadraticTo(center.x, center.y, center.x, center.y - radius)
-        close()
-    }
-    drawPath(path, color = BrainColors.TextPrimary.copy(alpha = alpha.coerceIn(0f, 1f)))
 }
 
 /**
