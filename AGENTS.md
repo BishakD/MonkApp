@@ -6,7 +6,7 @@ description: Project invariants, UI/haptics conventions, detection isolation, an
 
 ## Identity & Packaging
 - Display name is **NekoNap** (`@string/app_name`), lock mode name is **Nap Mode** (not "Strict Mode" or "Monk Mode").
-- **Increment the distributed APK version filename by `0.1` on every new change/release** (currently **`NekoNap_v4.6.apk`**). Push releases to **GitHub only** (no Drive upload).
+- **Increment the distributed APK version filename by `0.1` on every new change/release** (currently **`NekoNap_v4.7.apk`**). Push releases to **GitHub only** (no Drive upload).
 - Keep `applicationId = "com.brainguard.app"` and package namespace `com.brainguard.app` unless the user explicitly asks for a breaking reinstall migration (preserves in-place upgrades and existing user data).
 - Preserve existing drawable resource names that are still referenced in code unless refactoring references deliberately.
 

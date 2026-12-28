@@ -46,10 +46,9 @@ private const val KEY_SELECTED_POSE = "selected_pose"
  * Never switches automatically — stays on the user's chosen pose indefinitely.
  */
 private enum class CatPose {
-    IDLE,        // Default: classic sitting orange tabby (no sunglasses)
+    IDLE,        // Default: classic standing/sitting orange tabby (no sunglasses)
     SUNGLASSES,  // Cool front-facing shades with subtle lens glint sweep
-    LOAF,        // Cozy tucked-in loaf, mostly still with slow sleepy blinks
-    GROOM_BELLY  // One leg up, one down: licks belly -> looks at camera -> scratches belly
+    COZY_LOAF    // Curled 3/4 tabby loaf with gentle breathing, blinks, ear twitch & tail wag
 }
 
 private class PixelSprite(
@@ -102,28 +101,14 @@ private val SHADES_FRAMES by lazy {
     listOf(base, base, base, base, base, base, g1, g2, g3, base, base, base)
 }
 
-private val LOAF_FRAMES by lazy {
-    val open = PixelSprite.fromGrid(NekoCatData.LOAF_OPEN)
-    val half = PixelSprite.fromGrid(NekoCatData.LOAF_HALF)
-    val blink = PixelSprite.fromGrid(NekoCatData.LOAF_BLINK)
-    val tail = PixelSprite.fromGrid(NekoCatData.LOAF_TAIL)
-    // Mostly still & serene — occasional slow blink and subtle tail tip shift
-    listOf(open, open, open, open, half, blink, half, open, open, tail, tail, open)
-}
-
-private val GROOM_FRAMES by lazy {
-    val lick0 = PixelSprite.fromGrid(NekoCatData.GROOM_LICK_0)
-    val lick1 = PixelSprite.fromGrid(NekoCatData.GROOM_LICK_1)
-    val look = PixelSprite.fromGrid(NekoCatData.GROOM_LOOK)
-    val scratch0 = PixelSprite.fromGrid(NekoCatData.GROOM_SCRATCH_0)
-    val scratch1 = PixelSprite.fromGrid(NekoCatData.GROOM_SCRATCH_1)
-    // Licks belly -> pauses and looks straight at the screen -> gently scratches belly
-    listOf(
-        lick0, lick1, lick0, lick1, lick0, lick1,
-        look, look, look, look,
-        scratch0, scratch1, scratch0, scratch1, scratch0, scratch1,
-        look, look
-    )
+private val COZY_LOAF_FRAMES by lazy {
+    val open = PixelSprite.fromGrid(NekoCatData.COZY_OPEN)
+    val breathe = PixelSprite.fromGrid(NekoCatData.COZY_BREATHE)
+    val blink = PixelSprite.fromGrid(NekoCatData.COZY_BLINK)
+    val ear = PixelSprite.fromGrid(NekoCatData.COZY_EAR)
+    val tail = PixelSprite.fromGrid(NekoCatData.COZY_TAIL)
+    // Peaceful curled tabby loaf — soft breathing, slow blink, ear twitch & curled tail flick
+    listOf(open, open, open, breathe, breathe, open, blink, open, ear, open, tail, tail, open)
 }
 
 private val SLEEP_FRAMES by lazy {
@@ -141,8 +126,8 @@ private val HEART_SPRITE by lazy { PixelSprite.fromGrid(NekoCatData.PIXEL_HEART)
 
 /**
  * Calm, persistent, tap-to-switch retro pixel-art cat companion for NekoNap.
- * - Defaults to the classic sitting cat (no sunglasses).
- * - Tapping cycles through gentle poses: Idle → Sunglasses → Cozy Loaf → Belly Grooming → Idle,
+ * - Defaults to the classic standing/sitting cat (no sunglasses).
+ * - Tapping cycles through gentle poses: Idle → Sunglasses → Curled Loaf → Idle,
  *   and saves the user's pick permanently so it never switches on its own.
  * - Sleeps automatically with rising pixel Zzz while a Focus timer is running ([sleeping]).
  */
@@ -199,8 +184,7 @@ fun InteractiveNekoCat(
         if (!animate || !isResumed) return@LaunchedEffect
         val frameDelayMs = when {
             sleeping -> 360L
-            activePose == CatPose.LOAF -> 420L
-            activePose == CatPose.GROOM_BELLY -> 260L
+            activePose == CatPose.COZY_LOAF -> 380L
             else -> 300L
         }
         while (true) {
@@ -235,8 +219,7 @@ fun InteractiveNekoCat(
             val sprite = when {
                 sleeping -> SLEEP_FRAMES[tick % SLEEP_FRAMES.size]
                 activePose == CatPose.SUNGLASSES -> SHADES_FRAMES[tick % SHADES_FRAMES.size]
-                activePose == CatPose.LOAF -> LOAF_FRAMES[tick % LOAF_FRAMES.size]
-                activePose == CatPose.GROOM_BELLY -> GROOM_FRAMES[tick % GROOM_FRAMES.size]
+                activePose == CatPose.COZY_LOAF -> COZY_LOAF_FRAMES[tick % COZY_LOAF_FRAMES.size]
                 else -> IDLE_FRAMES[tick % IDLE_FRAMES.size]
             }
 
