@@ -52,6 +52,7 @@ class FriendsSyncManager(
         .build()
 
     private val refCounter = AtomicInteger(1)
+    private val wsLock = Any()
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
@@ -59,6 +60,9 @@ class FriendsSyncManager(
     private var autoPushJob: Job? = null
     private var realtimePullJob: Job? = null
     private var reconnectAttempt = 0
+
+    @Volatile
+    private var isAppInForeground = false
 
     @Volatile
     private var realtimeConnected = false
@@ -92,12 +96,25 @@ class FriendsSyncManager(
             return
         }
         FriendsSyncWorker.schedulePeriodic(context)
-        connectWebSocket()
-        ensureForegroundPolling()
+        val inForeground = synchronized(wsLock) {
+            if (BrainGuardApp.isMainActivityResumed) {
+                isAppInForeground = true
+            }
+            isAppInForeground && BrainGuardApp.isMainActivityResumed
+        }
+        if (inForeground) {
+            connectWebSocket()
+            ensureForegroundPolling()
+        }
         triggerImmediateRefresh()
     }
 
     fun onAppResumed() {
+        synchronized(wsLock) {
+            isAppInForeground = true
+            reconnectJob?.cancel()
+            reconnectJob = null
+        }
         if (app.authStore.getSession() != null && app.friendsClient.isConfigured) {
             connectWebSocket()
             ensureForegroundPolling()
@@ -107,24 +124,44 @@ class FriendsSyncManager(
     }
 
     fun onAppPaused() {
-        foregroundPollJob?.cancel()
-        foregroundPollJob = null
+        val wsToClose = synchronized(wsLock) {
+            isAppInForeground = false
+            reconnectAttempt = 0
+            foregroundPollJob?.cancel()
+            foregroundPollJob = null
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            reconnectJob?.cancel()
+            reconnectJob = null
+            realtimePullJob?.cancel()
+            realtimePullJob = null
+            realtimeConnected = false
+            val current = webSocket
+            webSocket = null
+            current
+        }
+        wsToClose?.close(1000, "App backgrounded")
     }
 
     fun stop() {
-        reconnectJob?.cancel()
-        reconnectJob = null
-        heartbeatJob?.cancel()
-        heartbeatJob = null
-        foregroundPollJob?.cancel()
-        foregroundPollJob = null
-        autoPushJob?.cancel()
-        autoPushJob = null
-        realtimePullJob?.cancel()
-        realtimePullJob = null
-        realtimeConnected = false
-        webSocket?.close(1000, "Signed out")
-        webSocket = null
+        val wsToClose = synchronized(wsLock) {
+            reconnectAttempt = 0
+            reconnectJob?.cancel()
+            reconnectJob = null
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            foregroundPollJob?.cancel()
+            foregroundPollJob = null
+            autoPushJob?.cancel()
+            autoPushJob = null
+            realtimePullJob?.cancel()
+            realtimePullJob = null
+            realtimeConnected = false
+            val current = webSocket
+            webSocket = null
+            current
+        }
+        wsToClose?.close(1000, "Signed out")
         _incomingRequestCount.value = 0
         _lastError.value = null
         notifPrefs.edit().clear().apply()
@@ -259,25 +296,31 @@ class FriendsSyncManager(
     }
 
     private fun ensureForegroundPolling() {
-        if (foregroundPollJob?.isActive == true) return
-        foregroundPollJob = scope.launch {
-            while (BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
-                val intervalMs = when {
-                    onFriendsScreen && !realtimeConnected -> 5_000L
-                    onFriendsScreen -> 15_000L
-                    !realtimeConnected -> 15_000L
-                    else -> 30_000L
-                }
-                delay(intervalMs)
-                if (BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
-                    pullDashboardNow()
+        synchronized(wsLock) {
+            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+            if (foregroundPollJob?.isActive == true) return
+            foregroundPollJob = scope.launch {
+                while (isAppInForeground && BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
+                    val intervalMs = when {
+                        onFriendsScreen && !realtimeConnected -> 5_000L
+                        onFriendsScreen -> 15_000L
+                        !realtimeConnected -> 15_000L
+                        else -> 30_000L
+                    }
+                    delay(intervalMs)
+                    if (isAppInForeground && BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
+                        pullDashboardNow()
+                    }
                 }
             }
         }
     }
 
+    private fun isActiveSocket(ws: WebSocket): Boolean = synchronized(wsLock) {
+        webSocket === ws && isAppInForeground && BrainGuardApp.isMainActivityResumed
+    }
+
     private fun connectWebSocket() {
-        if (webSocket != null) return
         val session = app.authStore.getSession() ?: return
         val baseUrl = com.brainguard.app.BuildConfig.SUPABASE_URL.trim().trimEnd('/')
         val anonKey = com.brainguard.app.BuildConfig.SUPABASE_ANON_KEY.trim()
@@ -285,63 +328,92 @@ class FriendsSyncManager(
 
         val wsUrl = baseUrl.replaceFirst("https://", "wss://") +
             "/realtime/v1/websocket?apikey=$anonKey&vsn=1.0.0"
-
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                reconnectAttempt = 0
-                val freshToken = app.authStore.getSession()?.accessToken ?: session.accessToken
-                sendJoin(ws, freshToken)
-                startHeartbeat(ws)
-            }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                val obj = runCatching { gson.fromJson(text, JsonObject::class.java) }.getOrNull() ?: return
-                val event = obj.get("event")?.asString.orEmpty()
-                when (event) {
-                    "phx_reply" -> {
-                        val status = obj.getAsJsonObject("payload")?.get("status")?.asString
-                        val topic = obj.get("topic")?.asString.orEmpty()
-                        if (topic == REALTIME_TOPIC && status == "ok") {
-                            realtimeConnected = true
+        synchronized(wsLock) {
+            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+            if (webSocket != null) return
+            if (app.authStore.getSession() == null) return
+
+            webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    val token = synchronized(wsLock) {
+                        if (webSocket !== ws || !isAppInForeground || !BrainGuardApp.isMainActivityResumed) {
+                            return@synchronized null
                         }
+                        reconnectAttempt = 0
+                        app.authStore.getSession()?.accessToken ?: session.accessToken
                     }
-                    "postgres_changes" -> {
-                        // Any insert/update/delete on friendships, profiles, or daily_stats_sync refreshes instantly!
-                        realtimePullJob?.cancel()
-                        realtimePullJob = scope.launch {
-                            delay(250L)
-                            pullDashboardNow()
+                    if (token == null) {
+                        ws.close(1000, "Stale socket")
+                        return
+                    }
+                    sendJoin(ws, token)
+                    startHeartbeat(ws)
+                }
+
+                override fun onMessage(ws: WebSocket, text: String) {
+                    if (!isActiveSocket(ws)) return
+                    val obj = runCatching { gson.fromJson(text, JsonObject::class.java) }.getOrNull() ?: return
+                    val event = obj.get("event")?.asString.orEmpty()
+                    when (event) {
+                        "phx_reply" -> {
+                            val status = obj.getAsJsonObject("payload")?.get("status")?.asString
+                            val topic = obj.get("topic")?.asString.orEmpty()
+                            if (topic == REALTIME_TOPIC && status == "ok") {
+                                synchronized(wsLock) {
+                                    if (webSocket === ws && isAppInForeground && BrainGuardApp.isMainActivityResumed) {
+                                        realtimeConnected = true
+                                    }
+                                }
+                            }
+                        }
+                        "postgres_changes" -> {
+                            // Any insert/update/delete on friendships, profiles, or daily_stats_sync refreshes instantly!
+                            synchronized(wsLock) {
+                                if (webSocket !== ws || !isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+                                realtimePullJob?.cancel()
+                                realtimePullJob = scope.launch {
+                                    delay(250L)
+                                    pullDashboardNow()
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                onSocketDropped(ws)
-            }
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    onSocketDropped(ws)
+                }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                onSocketDropped(ws)
-            }
-        })
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    onSocketDropped(ws)
+                }
+            })
+        }
     }
 
     private fun onSocketDropped(ws: WebSocket) {
-        if (webSocket === ws) {
+        synchronized(wsLock) {
+            // Ignore callbacks from sockets already closed or replaced by pause, stop, or reconnect
+            if (webSocket !== ws) return
             webSocket = null
-        }
-        realtimeConnected = false
-        heartbeatJob?.cancel()
-        heartbeatJob = null
-        if (app.authStore.getSession() == null) return
+            realtimeConnected = false
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed || app.authStore.getSession() == null) {
+                reconnectJob?.cancel()
+                reconnectJob = null
+                return
+            }
 
-        reconnectJob?.cancel()
-        val backoffMs = (3_000L * (1L shl reconnectAttempt.coerceAtMost(4))).coerceAtMost(30_000L)
-        reconnectAttempt++
-        reconnectJob = scope.launch {
-            delay(backoffMs)
-            connectWebSocket()
+            reconnectJob?.cancel()
+            val backoffMs = (3_000L * (1L shl reconnectAttempt.coerceAtMost(4))).coerceAtMost(30_000L)
+            reconnectAttempt++
+            reconnectJob = scope.launch {
+                delay(backoffMs)
+                connectWebSocket()
+            }
         }
     }
 
@@ -367,16 +439,20 @@ class FriendsSyncManager(
     }
 
     private fun startHeartbeat(ws: WebSocket) {
-        heartbeatJob?.cancel()
-        heartbeatJob = scope.launch {
-            while (webSocket === ws && app.authStore.getSession() != null) {
-                delay(25_000L)
-                val hb = """{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"${refCounter.getAndIncrement()}"}"""
-                ws.send(hb)
-                // Keep Realtime channel JWT fresh after token auto-refreshes
-                app.authStore.getSession()?.accessToken?.let { fresh ->
-                    val tokenMsg = """{"topic":"$REALTIME_TOPIC","event":"access_token","payload":{"access_token":"$fresh"},"ref":"${refCounter.getAndIncrement()}"}"""
-                    ws.send(tokenMsg)
+        synchronized(wsLock) {
+            if (webSocket !== ws || !isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+            heartbeatJob?.cancel()
+            heartbeatJob = scope.launch {
+                while (isActiveSocket(ws) && app.authStore.getSession() != null) {
+                    delay(25_000L)
+                    if (!isActiveSocket(ws) || app.authStore.getSession() == null) break
+                    val hb = """{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"${refCounter.getAndIncrement()}"}"""
+                    if (!ws.send(hb)) break
+                    // Keep Realtime channel JWT fresh after token auto-refreshes
+                    app.authStore.getSession()?.accessToken?.let { fresh ->
+                        val tokenMsg = """{"topic":"$REALTIME_TOPIC","event":"access_token","payload":{"access_token":"$fresh"},"ref":"${refCounter.getAndIncrement()}"}"""
+                        ws.send(tokenMsg)
+                    }
                 }
             }
         }

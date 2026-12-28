@@ -100,13 +100,19 @@ import com.brainguard.app.ui.screens.TodayScreen
 import com.brainguard.app.ui.theme.BrainGuardTheme
 import com.brainguard.app.util.PermissionUtils
 import android.content.Intent
+import android.os.SystemClock
 import com.brainguard.app.data.FriendsSyncManager
 import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.service.PomodoroTimerService
 import com.brainguard.app.widget.BrainGuardWidget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
     private val openFriendsSignal = MutableStateFlow(false)
@@ -161,6 +167,9 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 }
+
+private const val WIDGET_REFRESH_DEBOUNCE_MS = 350L
+private const val WIDGET_REFRESH_MIN_INTERVAL_MS = 1_500L
 
 private enum class SubScreen {
     NONE,
@@ -325,11 +334,36 @@ private fun BrainGuardRoot(
         )
     }
 
+    val widgetRefreshJob = remember { AtomicReference<Job?>(null) }
+    val lastWidgetRefreshElapsedMs = remember { AtomicLong(0L) }
+    val requestWidgetRefresh: () -> Unit = remember(scope, app) {
+        {
+            val newJob = scope.launch(Dispatchers.IO) {
+                delay(WIDGET_REFRESH_DEBOUNCE_MS)
+                val now = SystemClock.elapsedRealtime()
+                val last = lastWidgetRefreshElapsedMs.get()
+                val waitMs = WIDGET_REFRESH_MIN_INTERVAL_MS - (now - last)
+                if (last != 0L && waitMs > 0L) {
+                    delay(waitMs)
+                }
+                try {
+                    lastWidgetRefreshElapsedMs.set(SystemClock.elapsedRealtime())
+                    BrainGuardWidget.refreshAll(app)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort widget refresh
+                }
+            }
+            widgetRefreshJob.getAndSet(newJob)?.cancel()
+        }
+    }
+
     LaunchedEffect(streakSnapshot.bestStreak, streakSnapshot.currentStreak, todayReels, settings.dailyLimit) {
         if (streakSnapshot.bestStreak > settings.bestStreak) {
             app.prefs.updateBestStreak(streakSnapshot.bestStreak)
         }
-        runCatching { BrainGuardWidget.refreshAll(context) }
+        requestWidgetRefresh()
         app.friendsSyncManager.scheduleAutoPush()
     }
 
@@ -440,7 +474,7 @@ private fun BrainGuardRoot(
                             if (updated) {
                                 rules.firstOrNull { it.type == RuleType.REEL_CAP && it.label == "Daily reel limit" }
                                     ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
-                                runCatching { BrainGuardWidget.refreshAll(context) }
+                                requestWidgetRefresh()
                                 val nextFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
                                 val nextDate = Instant.ofEpochMilli(nowMillis + GuardSettings.DAILY_LIMIT_COOLDOWN_MILLIS)
                                     .atZone(ZoneId.systemDefault())

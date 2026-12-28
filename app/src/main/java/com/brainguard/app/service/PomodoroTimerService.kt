@@ -17,6 +17,7 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.format.DateFormat
 import androidx.core.app.NotificationCompat
 import com.brainguard.app.MainActivity
 import com.brainguard.app.R
@@ -25,6 +26,7 @@ import com.brainguard.app.pomodoro.PomodoroManager
 import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
+import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,7 +48,7 @@ class PomodoroTimerService : Service() {
     private lateinit var manager: PomodoroManager
     private lateinit var nm: NotificationManager
 
-    private var tickJob: Job? = null
+    private var completionJob: Job? = null
     private var ringJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -128,18 +130,18 @@ class PomodoroTimerService : Service() {
                 val notif = buildOngoingNotification(state, now)
                 promoteOrUpdate(notif)
                 scheduleWakeAlarm(state.segmentEndTimeMillis)
-                startTicker()
+                scheduleCompletionJob(state.segmentEndTimeMillis)
             }
             PomodoroStatus.PAUSED -> {
                 stopAlarmAudio()
                 cancelWakeAlarm()
-                tickJob?.cancel()
+                cancelCompletionJob()
                 val notif = buildOngoingNotification(state, now)
                 promoteOrUpdate(notif)
             }
             PomodoroStatus.RINGING -> {
                 cancelWakeAlarm()
-                tickJob?.cancel()
+                cancelCompletionJob()
                 val notif = buildRingingNotification(state)
                 promoteOrUpdate(notif)
                 startOneMinuteAlarm(state)
@@ -147,29 +149,50 @@ class PomodoroTimerService : Service() {
             PomodoroStatus.COMPLETED -> {
                 stopAlarmAudio()
                 cancelWakeAlarm()
-                tickJob?.cancel()
+                cancelCompletionJob()
                 showCompletedNotification(state)
                 stopSelfCleanly()
             }
         }
     }
 
-    private fun startTicker() {
-        tickJob?.cancel()
-        tickJob = scope.launch {
-            while (isActive) {
-                val state = manager.store.getActiveState()
-                if (state == null || state.status != PomodoroStatus.RUNNING) break
-                val now = System.currentTimeMillis()
-                if (now >= state.segmentEndTimeMillis) {
-                    manager.markCurrentSegmentFinished(now)
-                    applyCurrentState()
-                    break
-                }
-                nm.notify(NOTIF_ID, buildOngoingNotification(state, now))
-                delay(1_000L)
+    /**
+     * Single one-shot coroutine that completes the active segment on time while awake,
+     * complementing [scheduleWakeAlarm] (which falls back to inexact delivery without
+     * exact-alarm permission on API 31-35) with zero periodic polling.
+     */
+    private fun scheduleCompletionJob(endTimeMillis: Long) {
+        cancelCompletionJob()
+        val delayMs = (endTimeMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (delayMs == 0L) {
+            // Segment is already due; avoid synchronous re-entrant assignment on Main.immediate.
+            val latest = manager.store.getActiveState() ?: return
+            if (latest.status != PomodoroStatus.RUNNING) return
+            if (System.currentTimeMillis() < latest.segmentEndTimeMillis) {
+                scheduleCompletionJob(latest.segmentEndTimeMillis)
+            } else {
+                applyCurrentState()
             }
+            return
         }
+        completionJob = scope.launch {
+            delay(delayMs)
+            // Clear before applyCurrentState() so cancelCompletionJob() in RINGING/COMPLETED
+            // or stopSelfCleanly() is a no-op and never self-cancels mid-transition.
+            completionJob = null
+            val latest = manager.store.getActiveState() ?: return@launch
+            if (latest.status != PomodoroStatus.RUNNING) return@launch
+            if (System.currentTimeMillis() < latest.segmentEndTimeMillis) {
+                scheduleCompletionJob(latest.segmentEndTimeMillis)
+                return@launch
+            }
+            applyCurrentState()
+        }
+    }
+
+    private fun cancelCompletionJob() {
+        completionJob?.cancel()
+        completionJob = null
     }
 
     private fun startOneMinuteAlarm(state: PomodoroActiveState) {
@@ -321,7 +344,7 @@ class PomodoroTimerService : Service() {
     }
 
     private fun stopSelfCleanly() {
-        tickJob?.cancel()
+        cancelCompletionJob()
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
@@ -335,17 +358,29 @@ class PomodoroTimerService : Service() {
         val seg = state.currentSegment
         val isFocus = seg?.phase != PomodoroPhase.BREAK
         val phaseWord = if (isFocus) "Focus" else "Break"
-        val remText = PomodoroSchedule.formatClock(state.segmentRemainingAt(nowMillis))
+        val isRunning = state.status == PomodoroStatus.RUNNING
         val roundInfo = if (seg != null) "Round ${seg.roundNumber}/${seg.totalRounds}" else ""
-        val pausedTag = if (state.status == PomodoroStatus.PAUSED) " · Paused" else ""
-        val title = "$remText  ·  $phaseWord$pausedTag"
-        val body = listOfNotNull(
-            state.label,
-            roundInfo.takeIf { it.isNotBlank() },
-            "${PomodoroSchedule.formatRemainingMillisCompact(state.totalRemainingAt(nowMillis))} left"
-        ).joinToString("  •  ")
 
-        val progress = (state.segmentProgressAt(nowMillis) * 1000).toInt().coerceIn(0, 1000)
+        val title: String
+        val body: String
+        if (isRunning) {
+            // Live countdown is rendered by the OS chronometer so text stays static & never goes stale.
+            title = listOfNotNull(phaseWord, state.label.takeIf { it.isNotBlank() }).joinToString("  ·  ")
+            val endTimeText = DateFormat.getTimeFormat(this)
+                .format(Date(state.estimatedEndTimeMillis(nowMillis)))
+            body = listOfNotNull(
+                roundInfo.takeIf { it.isNotBlank() },
+                "Ends $endTimeText"
+            ).joinToString("  •  ")
+        } else {
+            val remText = PomodoroSchedule.formatClock(state.segmentRemainingAt(nowMillis))
+            title = "$remText  ·  $phaseWord · Paused"
+            body = listOfNotNull(
+                state.label.takeIf { it.isNotBlank() },
+                roundInfo.takeIf { it.isNotBlank() },
+                "${PomodoroSchedule.formatRemainingMillisCompact(state.totalRemainingAt(nowMillis))} left"
+            ).joinToString("  •  ")
+        }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ONGOING_ID)
             .setSmallIcon(R.drawable.brain_pill_icon)
@@ -357,12 +392,22 @@ class PomodoroTimerService : Service() {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setProgress(1000, progress, false)
             .setContentIntent(openFocusPendingIntent())
 
-        if (state.status == PomodoroStatus.RUNNING) {
+        if (isRunning) {
+            builder
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .setShowWhen(true)
+                .setWhen(state.segmentEndTimeMillis)
             builder.addAction(0, "Pause", servicePendingIntent(ACTION_PAUSE, REQ_PAUSE))
         } else {
+            val progress = (state.segmentProgressAt(nowMillis) * 1000).toInt().coerceIn(0, 1000)
+            builder
+                .setUsesChronometer(false)
+                .setChronometerCountDown(false)
+                .setShowWhen(false)
+                .setProgress(1000, progress, false)
             builder.addAction(0, "Resume", servicePendingIntent(ACTION_RESUME, REQ_RESUME))
         }
         builder.addAction(0, "+1 min", servicePendingIntent(ACTION_ADD_MIN, REQ_ADD_MIN))
@@ -459,7 +504,7 @@ class PomodoroTimerService : Service() {
     override fun onDestroy() {
         stopAlarmAudio()
         cancelWakeAlarm()
-        tickJob?.cancel()
+        cancelCompletionJob()
         scope.cancel()
         super.onDestroy()
     }

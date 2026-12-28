@@ -20,6 +20,9 @@ import com.brainguard.app.data.StreakCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 /**
@@ -29,52 +32,78 @@ import java.time.LocalDate
  */
 object BrainGuardWidget {
 
-    suspend fun refreshAll(context: Context) {
-        val app = context.applicationContext as BrainGuardApp
-        val today = LocalDate.now()
-        val settings = app.prefs.getSettings()
-        val allDays = app.dao.getAllDays()
-        val todayCount = allDays.firstOrNull { it.epochDay == today.toEpochDay() }?.totalReels ?: 0
+    @Volatile
+    private var lastRenderedTriple: Triple<Int, Int, Int>? = null
+    private val renderMutex = Mutex()
 
-        val streakSnap = StreakCalculator.calculate(
-            allDays = allDays,
-            currentDailyLimit = settings.dailyLimit,
-            setupEpochDay = settings.setupEpochDay,
-            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
-            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
-            storedBestStreak = settings.bestStreak,
-            today = today
-        )
+    fun invalidateCache() {
+        lastRenderedTriple = null
+    }
 
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val bmp = renderDotMatrixBitmap(
-            context = context,
-            count = todayCount,
-            limit = settings.dailyLimit,
-            streak = streakSnap.currentStreak
-        )
-
-        val views = RemoteViews(context.packageName, R.layout.widget_brainguard).apply {
-            setImageViewBitmap(R.id.widget_dot_canvas, bmp)
-            setOnClickPendingIntent(android.R.id.background, pendingIntent)
-        }
-
-        val manager = AppWidgetManager.getInstance(context)
-        val component = ComponentName(context, BrainGuardWidgetReceiver::class.java)
+    suspend fun refreshAll(context: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val manager = AppWidgetManager.getInstance(appContext)
+        val component = ComponentName(appContext, BrainGuardWidgetReceiver::class.java)
         val ids = manager.getAppWidgetIds(component)
-        if (ids.isNotEmpty()) {
-            manager.updateAppWidget(ids, views)
+        if (ids.isEmpty()) {
+            lastRenderedTriple = null
+            return@withContext
+        }
+
+        renderMutex.withLock {
+            val latestIds = manager.getAppWidgetIds(component)
+            if (latestIds.isEmpty()) {
+                lastRenderedTriple = null
+                return@withLock
+            }
+
+            val app = appContext as BrainGuardApp
+            val today = LocalDate.now()
+            val settings = app.prefs.getSettings()
+            val allDays = app.dao.getAllDays()
+            val todayCount = allDays.firstOrNull { it.epochDay == today.toEpochDay() }?.totalReels ?: 0
+
+            val streakSnap = StreakCalculator.calculate(
+                allDays = allDays,
+                currentDailyLimit = settings.dailyLimit,
+                setupEpochDay = settings.setupEpochDay,
+                freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+                lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+                storedBestStreak = settings.bestStreak,
+                today = today
+            )
+
+            val stateTriple = Triple(todayCount, settings.dailyLimit, streakSnap.currentStreak)
+            if (!force && lastRenderedTriple == stateTriple) {
+                return@withLock
+            }
+
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val bmp = renderDotMatrixBitmap(
+                context = appContext,
+                count = todayCount,
+                limit = settings.dailyLimit,
+                streak = streakSnap.currentStreak
+            )
+
+            val views = RemoteViews(appContext.packageName, R.layout.widget_brainguard).apply {
+                setImageViewBitmap(R.id.widget_dot_canvas, bmp)
+                setOnClickPendingIntent(android.R.id.background, pendingIntent)
+            }
+
+            manager.updateAppWidget(latestIds, views)
+            lastRenderedTriple = stateTriple
         }
     }
 
@@ -201,6 +230,16 @@ object BrainGuardWidget {
 }
 
 class BrainGuardWidgetReceiver : AppWidgetProvider() {
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        BrainGuardWidget.invalidateCache()
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        BrainGuardWidget.invalidateCache()
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -209,7 +248,7 @@ class BrainGuardWidgetReceiver : AppWidgetProvider() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                BrainGuardWidget.refreshAll(context.applicationContext)
+                BrainGuardWidget.refreshAll(context.applicationContext, force = true)
             } finally {
                 pendingResult.finish()
             }
