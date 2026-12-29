@@ -456,38 +456,60 @@ private fun BrainGuardRoot(
                     onBack = navigateBack
                 )
 
-                SubScreen.SETTINGS -> SettingsScreen(
-                    settings = settings,
-                    strictModeActive = strictModeActive,
-                    accessibilityOk = accessibilityOk,
-                    overlayOk = overlayOk,
-                    batteryOk = batteryOk,
-                    onOpenDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) },
-                    onCycleCounterSize = { size -> scope.launch { app.prefs.setCounterSize(size) } },
-                    onCycleBlockStyle = { style ->
-                        if (!settings.isStrictLockActive()) {
-                            scope.launch { app.prefs.setBlockStyle(style) }
-                        }
-                    },
-                    onCycleCooldown = { sec ->
-                        if (!settings.isStrictLockActive()) {
-                            scope.launch { app.prefs.setCooldownSeconds(sec) }
-                        }
-                    },
-                    onTogglePlatform = { key, enabled ->
-                        // Defense-in-depth: cannot disable tracked platforms while Strict Mode blocks Reels
-                        if (!(settings.isStrictLockActive() && settings.strictLockBlockReels && !enabled)) {
-                            scope.launch { app.prefs.togglePlatform(key, enabled) }
-                        }
-                    },
-                    onToggleDynamicColor = { enabled ->
-                        scope.launch { app.prefs.setUseDynamicColor(enabled) }
-                    },
-                    onToggleCalmerMotion = { enabled ->
-                        scope.launch { app.prefs.setCalmerMotion(enabled) }
-                    },
-                    onBack = navigateBack
-                )
+                SubScreen.SETTINGS -> {
+                    val bootCount = remember(context) { com.brainguard.app.data.PreferencesStore.readBootCount(context) }
+                    val elapsedNow = SystemClock.elapsedRealtime()
+                    val settingsLockActive = settings.isStrictLockActive(
+                        elapsedRealtimeMillis = elapsedNow,
+                        bootCount = bootCount
+                    ) || settings.isReelsLockActive(
+                        elapsedRealtimeMillis = elapsedNow,
+                        bootCount = bootCount
+                    )
+                    SettingsScreen(
+                        settings = settings,
+                        strictModeActive = settingsLockActive,
+                        accessibilityOk = accessibilityOk,
+                        overlayOk = overlayOk,
+                        batteryOk = batteryOk,
+                        onOpenDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) },
+                        onCycleCounterSize = { size -> scope.launch { app.prefs.setCounterSize(size) } },
+                        onCycleBlockStyle = { style ->
+                            val e = SystemClock.elapsedRealtime()
+                            if (!settings.isStrictLockActive(elapsedRealtimeMillis = e, bootCount = bootCount) &&
+                                !settings.isReelsLockActive(elapsedRealtimeMillis = e, bootCount = bootCount)
+                            ) {
+                                scope.launch { app.prefs.setBlockStyle(style) }
+                            }
+                        },
+                        onCycleCooldown = { sec ->
+                            val e = SystemClock.elapsedRealtime()
+                            if (!settings.isStrictLockActive(elapsedRealtimeMillis = e, bootCount = bootCount) &&
+                                !settings.isReelsLockActive(elapsedRealtimeMillis = e, bootCount = bootCount)
+                            ) {
+                                scope.launch { app.prefs.setCooldownSeconds(sec) }
+                            }
+                        },
+                        onTogglePlatform = { key, enabled ->
+                            // Defense-in-depth: cannot disable tracked platforms while Nap Mode blocks Reels or 1-hour Reels lock is active
+                            val e = SystemClock.elapsedRealtime()
+                            val strictNow = settings.isStrictLockActive(elapsedRealtimeMillis = e, bootCount = bootCount)
+                            val reelsLockNow = settings.isReelsLockActive(elapsedRealtimeMillis = e, bootCount = bootCount)
+                            val lockedOff = (strictNow && settings.strictLockBlockReels && !enabled) ||
+                                (reelsLockNow && !enabled)
+                            if (!lockedOff) {
+                                scope.launch { app.prefs.togglePlatform(key, enabled) }
+                            }
+                        },
+                        onToggleDynamicColor = { enabled ->
+                            scope.launch { app.prefs.setUseDynamicColor(enabled) }
+                        },
+                        onToggleCalmerMotion = { enabled ->
+                            scope.launch { app.prefs.setCalmerMotion(enabled) }
+                        },
+                        onBack = navigateBack
+                    )
+                }
 
                 SubScreen.DAILY_LIMIT -> DailyLimitSheet(
                     currentLimit = settings.dailyLimit,

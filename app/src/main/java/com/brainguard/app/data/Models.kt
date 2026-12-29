@@ -156,6 +156,65 @@ data class BlockDecision(
     val motivationText: String? = null
 )
 
+/**
+ * Monotonic uptime anchor used to prevent wall-clock jumps from bypassing timed locks
+ * or the 7-day daily cap cooldown within a boot session.
+ */
+data class MonotonicAnchor(
+    val anchorElapsedMillis: Long = -1L,
+    val durationMillis: Long = 0L,
+    val bootCount: Int = -1
+) {
+    val isSet: Boolean
+        get() = anchorElapsedMillis >= 0L && durationMillis > 0L
+
+    /**
+     * Returns remaining milliseconds based on monotonic uptime if this anchor belongs to
+     * the current boot session. Returns null when no anchor exists or the device rebooted.
+     */
+    fun remainingMillisOrNull(
+        currentElapsedMillis: Long,
+        currentBootCount: Int
+    ): Long? {
+        if (!isSet) return null
+        if (bootCount < 0 || currentBootCount < 0 || bootCount != currentBootCount) return null
+        if (currentElapsedMillis < anchorElapsedMillis) return null
+        val elapsed = currentElapsedMillis - anchorElapsedMillis
+        return (durationMillis - elapsed).coerceAtLeast(0L)
+    }
+
+    /**
+     * Re-anchors a deadline-backed timer after a wall-clock change or device reboot.
+     * Within the same boot session, monotonic remaining time is authoritative so jumping
+     * the system clock forward or backward cannot shorten or extend the timer.
+     * Across a reboot (different bootCount), uses remaining wall time clamped to the last
+     * known duration so backward jumps cannot extend locks beyond their original length.
+     */
+    fun reanchorDeadline(
+        wallUntilMillis: Long,
+        nowMillis: Long,
+        currentElapsedMillis: Long,
+        currentBootCount: Int
+    ): Pair<Long, MonotonicAnchor> {
+        val monoRem = remainingMillisOrNull(currentElapsedMillis, currentBootCount)
+        val remaining = if (monoRem != null) {
+            monoRem
+        } else {
+            val wallRem = (wallUntilMillis - nowMillis).coerceAtLeast(0L)
+            if (isSet) minOf(wallRem, durationMillis) else wallRem
+        }
+        return if (remaining > 0L) {
+            (nowMillis + remaining) to MonotonicAnchor(
+                anchorElapsedMillis = currentElapsedMillis,
+                durationMillis = remaining,
+                bootCount = currentBootCount
+            )
+        } else {
+            0L to MonotonicAnchor()
+        }
+    }
+}
+
 data class GuardSettings(
     val dailyLimit: Int = 10,
     val dailyLimitLastChangedMillis: Long = 0L,
@@ -185,20 +244,65 @@ data class GuardSettings(
     val snoozedUntilMillis: Long = 0L,
     // Material 3 Expressive visual & motion preferences
     val useDynamicColor: Boolean = false,
-    val calmerMotion: Boolean = false
+    val calmerMotion: Boolean = false,
+    // Monotonic uptime anchors protecting timed locks & 7-day cap cooldown from wall-clock jumps
+    val strictLockAnchor: MonotonicAnchor = MonotonicAnchor(),
+    val reelsLockAnchor: MonotonicAnchor = MonotonicAnchor(),
+    val dailyLimitAnchor: MonotonicAnchor = MonotonicAnchor()
 ) {
-    fun isStrictLockActive(nowMillis: Long = System.currentTimeMillis()): Boolean =
-        strictLockUntilMillis > nowMillis
+    fun strictLockRemainingMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Long {
+        val monoRem = strictLockAnchor.remainingMillisOrNull(elapsedRealtimeMillis, bootCount)
+        return monoRem ?: (strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
+    }
 
-    fun isReelsLockActive(nowMillis: Long = System.currentTimeMillis()): Boolean =
-        reelsLockUntilMillis > nowMillis
+    fun isStrictLockActive(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Boolean = strictLockRemainingMillis(nowMillis, elapsedRealtimeMillis, bootCount) > 0L
+
+    fun reelsLockRemainingMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Long {
+        val monoRem = reelsLockAnchor.remainingMillisOrNull(elapsedRealtimeMillis, bootCount)
+        return monoRem ?: (reelsLockUntilMillis - nowMillis).coerceAtLeast(0L)
+    }
+
+    fun isReelsLockActive(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Boolean = reelsLockRemainingMillis(nowMillis, elapsedRealtimeMillis, bootCount) > 0L
 
     fun nextDailyLimitChangeMillis(): Long =
         if (dailyLimitLastChangedMillis <= 0L) 0L
         else dailyLimitLastChangedMillis + DAILY_LIMIT_COOLDOWN_MILLIS
 
-    fun isDailyLimitWeeklyLocked(nowMillis: Long = System.currentTimeMillis()): Boolean =
-        dailyLimitLastChangedMillis > 0L && nowMillis < nextDailyLimitChangeMillis()
+    fun dailyLimitCooldownRemainingMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Long {
+        val monoRem = dailyLimitAnchor.remainingMillisOrNull(elapsedRealtimeMillis, bootCount)
+        if (monoRem != null) return monoRem
+        return if (dailyLimitLastChangedMillis > 0L) {
+            (nextDailyLimitChangeMillis() - nowMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+    }
+
+    fun isDailyLimitWeeklyLocked(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
+    ): Boolean = dailyLimitCooldownRemainingMillis(nowMillis, elapsedRealtimeMillis, bootCount) > 0L
 
     fun isPillHiddenForever(): Boolean = pillHiddenUntilMillis == Long.MAX_VALUE
 

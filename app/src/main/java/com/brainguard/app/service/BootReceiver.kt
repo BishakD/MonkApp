@@ -19,6 +19,7 @@ class BootReceiver : BroadcastReceiver() {
             val appCtx = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
                 try {
+                    runCatching { (appCtx as? BrainGuardApp)?.prefs?.reanchorTimers() }
                     runCatching { BrainGuardWidget.refreshAll(appCtx) }
                     runCatching { (appCtx as? BrainGuardApp)?.friendsSyncManager?.startIfSignedIn() }
                 } finally {

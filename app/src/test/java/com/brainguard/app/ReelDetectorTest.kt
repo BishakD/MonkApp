@@ -863,4 +863,135 @@ class ReelDetectorTest {
         assertFalse(fn("you"))
         assertFalse(fn(""))
     }
+
+    @Test
+    fun reelCapToggleControlsDailyLimitReminders() {
+        val svc = com.brainguard.app.service.BrainGuardAccessibilityService
+        val enabledCap = com.brainguard.app.data.BlockRuleEntity(
+            id = 1,
+            label = "Daily reel limit",
+            type = com.brainguard.app.data.RuleType.REEL_CAP,
+            scope = com.brainguard.app.data.RuleScope.REELS_ONLY,
+            enabled = true,
+            reelLimit = 20
+        )
+        val disabledCap = enabledCap.copy(enabled = false)
+        val schedule = com.brainguard.app.data.BlockRuleEntity(
+            id = 2,
+            label = "Focus",
+            type = com.brainguard.app.data.RuleType.SCHEDULE,
+            scope = com.brainguard.app.data.RuleScope.REELS_ONLY,
+            enabled = true
+        )
+
+        assertTrue(svc.isDailyLimitReminderEnabled(emptyList()))
+        assertTrue(svc.isDailyLimitReminderEnabled(listOf(enabledCap)))
+        assertFalse(svc.isDailyLimitReminderEnabled(listOf(disabledCap)))
+        assertFalse(svc.isDailyLimitReminderEnabled(listOf(schedule, disabledCap)))
+        assertTrue(svc.isDailyLimitReminderEnabled(listOf(disabledCap, enabledCap.copy(id = 3))))
+    }
+
+    @Test
+    fun accessibilityFastSkipLandscapeRetryAndIdleDebounceWork() {
+        val svc = com.brainguard.app.service.BrainGuardAccessibilityService
+        val enabled = setOf("instagram", "youtube")
+
+        // Scroll/click events fast-skip non-tracked and disabled packages
+        assertTrue(svc.shouldSkipScrollOrClickEvent("com.android.launcher3", enabled))
+        assertTrue(svc.shouldSkipScrollOrClickEvent("com.android.settings", enabled))
+        assertTrue(svc.shouldSkipScrollOrClickEvent("com.zhiliaoapp.musically", enabled))
+        assertFalse(svc.shouldSkipScrollOrClickEvent("com.google.android.youtube", enabled))
+        assertFalse(svc.shouldSkipScrollOrClickEvent("com.instagram.android", enabled))
+
+        // YouTube landscape short-circuit
+        assertTrue(svc.shouldShortCircuitYouTubeLandscape(screenWidthPx = 2400, screenHeightPx = 1080))
+        assertFalse(svc.shouldShortCircuitYouTubeLandscape(screenWidthPx = 1080, screenHeightPx = 2400))
+        assertFalse(svc.shouldShortCircuitYouTubeLandscape(screenWidthPx = 0, screenHeightPx = 0))
+
+        // YouTube retry restricted to window state change or vertical pager scroll
+        assertTrue(
+            svc.shouldRetryYouTubeEntry(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                isVerticalPagerScroll = false
+            )
+        )
+        assertTrue(
+            svc.shouldRetryYouTubeEntry(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                isVerticalPagerScroll = true
+            )
+        )
+        assertFalse(
+            svc.shouldRetryYouTubeEntry(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED,
+                isVerticalPagerScroll = false
+            )
+        )
+        assertFalse(
+            svc.shouldRetryYouTubeEntry(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                isVerticalPagerScroll = false
+            )
+        )
+
+        // Content-changed debounce increases to 250ms while settled outside a Reel/Short
+        assertEquals(
+            250L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                isVerticalScroll = false,
+                inReelViewerNow = false,
+                platform = com.brainguard.app.data.TrackedPlatform.YOUTUBE
+            )
+        )
+        assertEquals(
+            250L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                isVerticalScroll = false,
+                inReelViewerNow = false,
+                platform = com.brainguard.app.data.TrackedPlatform.INSTAGRAM
+            )
+        )
+        assertEquals(
+            35L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                isVerticalScroll = false,
+                inReelViewerNow = true,
+                platform = com.brainguard.app.data.TrackedPlatform.YOUTUBE
+            )
+        )
+        assertEquals(
+            55L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED,
+                isVerticalScroll = false,
+                inReelViewerNow = false,
+                platform = com.brainguard.app.data.TrackedPlatform.YOUTUBE
+            )
+        )
+        assertEquals(
+            0L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                isVerticalScroll = false,
+                inReelViewerNow = false,
+                platform = com.brainguard.app.data.TrackedPlatform.YOUTUBE
+            )
+        )
+        assertEquals(
+            0L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                isVerticalScroll = true,
+                inReelViewerNow = false,
+                platform = com.brainguard.app.data.TrackedPlatform.INSTAGRAM
+            )
+        )
+
+        // Hoisted token regexes behave identically across repeated calls
+        val igTokens = ReelDetector.extractStableTokens(listOf("1/3", "0:12", "53K", "Golden retriever puppy"))
+        assertEquals(setOf("golden", "retriever", "puppy"), igTokens)
+    }
 }

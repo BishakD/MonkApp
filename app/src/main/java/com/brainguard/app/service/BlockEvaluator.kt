@@ -85,10 +85,12 @@ object BlockEvaluator {
         rules: List<BlockRuleEntity>,
         todayReels: Int,
         nowMillis: Long = System.currentTimeMillis(),
-        now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
+        now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault()),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
     ): Boolean {
-        if (settings.isStrictLockActive(nowMillis)) return true
-        if (settings.isReelsLockActive(nowMillis)) return true
+        if (settings.isStrictLockActive(nowMillis, elapsedRealtimeMillis, bootCount)) return true
+        if (settings.isReelsLockActive(nowMillis, elapsedRealtimeMillis, bootCount)) return true
         if (isSleepWindowActive(settings, now)) return true
         return rules.any { rule ->
             rule.enabled && rule.type == RuleType.SCHEDULE &&
@@ -134,10 +136,12 @@ object BlockEvaluator {
         blockedApps: List<BlockedAppEntity>,
         todayReels: Int,
         nowMillis: Long = System.currentTimeMillis(),
-        now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
+        now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault()),
+        elapsedRealtimeMillis: Long = -1L,
+        bootCount: Int = -1
     ): BlockDecision {
-        val strictActive = settings.isStrictLockActive(nowMillis)
-        val reelsLockActive = settings.isReelsLockActive(nowMillis)
+        val strictActive = settings.isStrictLockActive(nowMillis, elapsedRealtimeMillis, bootCount)
+        val reelsLockActive = settings.isReelsLockActive(nowMillis, elapsedRealtimeMillis, bootCount)
 
         // Respect temporary snooze ONLY when no strict or quick Reels lock is running
         if (!strictActive && !reelsLockActive && settings.snoozedUntilMillis > nowMillis) {
@@ -156,13 +160,14 @@ object BlockEvaluator {
             val blocksApp = strictApp != null
             val blocksReels = settings.strictLockBlockReels && inShortFormPlayer
             if (blocksApp || blocksReels) {
-                val remaining = (settings.strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
+                val remaining = settings.strictLockRemainingMillis(nowMillis, elapsedRealtimeMillis, bootCount)
+                val unlockAt = if (remaining > 0L) nowMillis + remaining else settings.strictLockUntilMillis
                 return BlockDecision(
                     blocked = true,
                     isFullApp = blocksApp,
                     reasonTitle = if (blocksApp) "${strictApp!!.appLabel} is locked" else "Reels are locked",
                     reasonSubtitle = "Nap Mode active",
-                    unlockAtEpochMillis = settings.strictLockUntilMillis,
+                    unlockAtEpochMillis = unlockAt,
                     allowCooldownSnooze = false,
                     isStrictActive = true,
                     targetPackage = packageName,
@@ -173,13 +178,14 @@ object BlockEvaluator {
 
         // 1b. Quick 1-hour Reels-only lock triggered straight from the expanded counter pill
         if (reelsLockActive && inShortFormPlayer) {
-            val remaining = (settings.reelsLockUntilMillis - nowMillis).coerceAtLeast(0L)
+            val remaining = settings.reelsLockRemainingMillis(nowMillis, elapsedRealtimeMillis, bootCount)
+            val unlockAt = if (remaining > 0L) nowMillis + remaining else settings.reelsLockUntilMillis
             return BlockDecision(
                 blocked = true,
                 isFullApp = false,
                 reasonTitle = "Reels are locked",
                 reasonSubtitle = "1-hour quick lock active",
-                unlockAtEpochMillis = settings.reelsLockUntilMillis,
+                unlockAtEpochMillis = unlockAt,
                 allowCooldownSnooze = false,
                 isStrictActive = true,
                 targetPackage = packageName,
@@ -243,16 +249,40 @@ object BlockEvaluator {
         return BlockDecision(false, false, "", "", targetPackage = packageName)
     }
 
+    private val PROTECTED_SETTINGS_VIEW_ID_TOKENS = listOf(
+        "uninstall_button",
+        "force_stop_button",
+        "action_button",
+        "switch_widget",
+        "uninstall_confirm"
+    )
+
+    private val PROTECTED_SETTINGS_CLASS_TOKENS = listOf(
+        "uninstalleractivity",
+        "uninstallappprogress",
+        "deviceadminadd",
+        "toggleaccessibilityservice",
+        "installedappdetails",
+        "appinfodashboard",
+        "appinfoactivity",
+        "accessibilitydetails",
+        "managedspace"
+    )
+
     /**
      * Guards ONLY OS Settings, permission controller, security center, and package installer
      * uninstall/tamper screens while a timed Monk Mode session is running.
+     * Uses locale-independent view resource IDs and Activity/Fragment class heuristics alongside
+     * English phrase matching so non-English locales remain protected.
      * Launchers / Home screens / App drawers are deliberately NEVER matched so users can
      * never get locked out of opening apps or their app drawer.
      */
     fun isProtectedSettingsScreen(
         packageName: String,
         screenTextJoined: String,
-        appName: String = "NekoNap"
+        appName: String = "NekoNap",
+        viewIds: Collection<String> = emptyList(),
+        screenClassName: String = ""
     ): Boolean {
         val pkg = packageName.lowercase()
         val isSettingsOrInstaller = isSettingsOrInstallerPackage(pkg)
@@ -267,12 +297,40 @@ object BlockEvaluator {
             text.contains("brainguard reel")
         if (!mentionsApp) return false
 
-        // Always allow updating Monk App via the package installer
-        if (pkg.contains("packageinstaller") &&
-            (text.contains("update this app") || text.contains("do you want to update") || text.contains("updating")) &&
-            !text.contains("uninstall")
+        val classLower = screenClassName.lowercase()
+        val hasUninstallViewId = viewIds.any { rawId ->
+            val id = rawId.lowercase()
+            id.contains("uninstall_button") || id.contains("uninstall_confirm")
+        }
+        val hasUninstallSignal = text.contains("uninstall") ||
+            classLower.contains("uninstall") ||
+            hasUninstallViewId
+
+        // Always allow updating NekoNap via the package installer
+        if (pkg.contains("packageinstaller") && !hasUninstallSignal) {
+            val isUpdateScreen = text.contains("update this app") ||
+                text.contains("do you want to update") ||
+                text.contains("updating") ||
+                classLower.contains("installinstalling") ||
+                classLower.contains("installstaging") ||
+                classLower.contains("packageinstalleractivity")
+            if (isUpdateScreen) {
+                return false
+            }
+        }
+
+        // Locale-independent Android resource IDs (works across Hindi, Spanish, Japanese, etc.)
+        if (viewIds.any { rawId ->
+                val id = rawId.lowercase().substringAfter(":id/", rawId.lowercase())
+                PROTECTED_SETTINGS_VIEW_ID_TOKENS.any { token -> id == token || id.contains(token) }
+            }
         ) {
-            return false
+            return true
+        }
+
+        // Locale-independent Settings / PackageInstaller / DeviceAdmin class heuristics
+        if (classLower.isNotEmpty() && PROTECTED_SETTINGS_CLASS_TOKENS.any { classLower.contains(it) }) {
+            return true
         }
 
         // Strict tamper phrases only — never match bare "stop", "delete", "disable", or "app info"

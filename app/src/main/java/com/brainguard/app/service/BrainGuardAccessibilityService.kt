@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
@@ -17,6 +18,9 @@ import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BlockStyle
 import com.brainguard.app.data.BlockedAppEntity
 import com.brainguard.app.data.GuardSettings
+import com.brainguard.app.data.MonotonicAnchor
+import com.brainguard.app.data.PreferencesStore
+import com.brainguard.app.data.RuleType
 import com.brainguard.app.data.TrackedPlatform
 import com.brainguard.app.widget.BrainGuardWidget
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +45,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * pill dragging runs at full 120Hz with zero lag and rapid 2-3 reel swipes are caught accurately.
  */
 class BrainGuardAccessibilityService : AccessibilityService() {
+
+    private data class InspectRequest(
+        val platform: TrackedPlatform,
+        val packageName: String,
+        val className: String?,
+        val scrollIndex: Int? = null
+    )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inspectExecutor = Executors.newSingleThreadExecutor { r ->
@@ -72,13 +83,23 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
     @Volatile private var blockedPackageNames: Array<String> = emptyArray()
     @Volatile private var powerManager: PowerManager? = null
-    @Volatile private var todayReels: Int = 0
+    @Volatile private var cachedBootCount: Int = -1
+    private val todayReels = AtomicInteger(0)
     @Volatile private var currentEpochDay: Long = LocalDate.now().toEpochDay()
     private val dayEpochFlow = MutableStateFlow(currentEpochDay)
     private val inFlightDbWrites = AtomicInteger(0)
     private var dateChangeReceiverRegistered = false
     private val dateChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action
+            if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_DATE_CHANGED) {
+                val now = System.currentTimeMillis()
+                val elapsed = SystemClock.elapsedRealtime()
+                val bootCount = currentBootCount()
+                serviceScope.launch {
+                    runCatching { (application as BrainGuardApp).prefs.reanchorTimers(now, elapsed, bootCount) }
+                }
+            }
             mainHandler.post { ensureCurrentDay() }
         }
     }
@@ -90,20 +111,18 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private var lastClosedWasFullApp: Boolean = false
     private var pendingLeaveBackRunnable: Runnable? = null
 
-    // Off-main-thread coalesced inspection state (never starves, never builds a backlog!)
+    // Off-main-thread coalesced inspection state (single immutable snapshot prevents torn tuples!)
     private val inspectInFlight = AtomicBoolean(false)
     private val inspectDirty = AtomicBoolean(false)
-    @Volatile private var pendingInspectPlatform: TrackedPlatform? = null
-    @Volatile private var pendingInspectPkg: String? = null
-    @Volatile private var pendingInspectClassName: String? = null
+    @Volatile private var pendingInspectRequest: InspectRequest? = null
     @Volatile private var lastScreenClassName: String? = null
-    @Volatile private var pendingScrollIndex: Int? = null
     @Volatile private var activeTrackedPlatform: TrackedPlatform? = null
     @Volatile private var activeTrackedPackage: String? = null
     @Volatile private var inReelViewerNow: Boolean = false
     @Volatile private var systemShadeOpen: Boolean = false
 
     private var inspectRunnable: Runnable? = null
+    private var scheduledInspectTargetUptime: Long = Long.MAX_VALUE
     private var youtubeRetryRunnable: Runnable? = null
     private var youtubeRetryCount: Int = 0
     @Volatile private var youtubeEventNeedsRetry: Boolean = false
@@ -111,12 +130,32 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private var dwellRunnable: Runnable? = null
     private var limitReminderShownForLimit: Int = -1
 
+    private fun currentBootCount(): Int {
+        val cached = cachedBootCount
+        if (cached >= 0) return cached
+        return PreferencesStore.readBootCount(this).also { if (it >= 0) cachedBootCount = it }
+    }
+
+    private fun clearPendingScrollIndex(expectedPlatform: TrackedPlatform? = null, expectedPkg: String? = null) {
+        val cur = pendingInspectRequest ?: return
+        if (expectedPlatform != null && cur.platform != expectedPlatform) return
+        if (expectedPkg != null && cur.packageName != expectedPkg) return
+        if (cur.scrollIndex != null) {
+            pendingInspectRequest = cur.copy(scrollIndex = null)
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
         powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        cachedBootCount = PreferencesStore.readBootCount(this)
         val app = application as BrainGuardApp
+
+        serviceScope.launch {
+            runCatching { app.prefs.reanchorTimers() }
+        }
 
         ensureCurrentDay()
         if (!dateChangeReceiverRegistered) {
@@ -149,9 +188,16 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             },
             onLockReelsOneHour = {
                 val now = System.currentTimeMillis()
-                val until = now + 60 * 60_000L
-                settings = settings.copy(reelsLockUntilMillis = until, snoozedUntilMillis = 0L)
-                serviceScope.launch { app.prefs.startReelsLock(until) }
+                val elapsed = SystemClock.elapsedRealtime()
+                val bootCount = currentBootCount()
+                val duration = 60 * 60_000L
+                val until = now + duration
+                settings = settings.copy(
+                    reelsLockUntilMillis = until,
+                    reelsLockAnchor = MonotonicAnchor(elapsed, duration, bootCount),
+                    snoozedUntilMillis = 0L
+                )
+                serviceScope.launch { app.prefs.startReelsLock(until, now, elapsed, bootCount) }
 
                 val pkg = activeTrackedPackage ?: activeTrackedPlatform?.packageNames?.firstOrNull()
                 if (pkg != null) {
@@ -161,15 +207,17 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                         settings = settings,
                         rules = rules,
                         blockedApps = blockedApps,
-                        todayReels = todayReels,
-                        nowMillis = now
+                        todayReels = todayReels.get(),
+                        nowMillis = now,
+                        elapsedRealtimeMillis = elapsed,
+                        bootCount = bootCount
                     )
                     if (decision.blocked) {
                         cancelPendingInspect()
                         cancelDwellTimer()
                         overlayController.hidePill()
                         inReelViewerNow = false
-                        pendingScrollIndex = null
+                        pendingInspectRequest = null
                         lastBlockedPackage = pkg
                         overlayController.showBlockShield(decision, settings.cooldownSeconds)
                     }
@@ -184,7 +232,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 cancelPendingInspect()
                 cancelDwellTimer()
                 inReelViewerNow = false
-                pendingScrollIndex = null
+                pendingInspectRequest = null
                 if (!isFullApp) {
                     lastScreenClassName = null
                     reelTracker.onViewerClosed()
@@ -202,8 +250,13 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             },
             onSnoozeGranted = {
                 serviceScope.launch {
-                    if (!settings.isStrictLockActive() && !settings.isReelsLockActive()) {
-                        app.prefs.setSnoozedUntil(System.currentTimeMillis() + 5 * 60_000L)
+                    val now = System.currentTimeMillis()
+                    val elapsed = SystemClock.elapsedRealtime()
+                    val bootCount = currentBootCount()
+                    if (!settings.isStrictLockActive(now, elapsed, bootCount) &&
+                        !settings.isReelsLockActive(now, elapsed, bootCount)
+                    ) {
+                        app.prefs.setSnoozedUntil(now + 5 * 60_000L)
                     }
                 }
             }
@@ -212,7 +265,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             app.prefs.settingsFlow.collectLatest { updated ->
                 settings = updated
-                if (updated.dailyLimit > todayReels && limitReminderShownForLimit != -1) {
+                if (updated.dailyLimit > todayReels.get() && limitReminderShownForLimit != -1) {
                     limitReminderShownForLimit = -1
                 }
                 if (updated.isPillHidden() && ::overlayController.isInitialized) {
@@ -235,19 +288,21 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     app.dao.observeDay(epoch).map { stat -> epoch to (stat?.totalReels ?: 0) }
                 }
                 .collectLatest { (observedEpoch, dbTotal) ->
-                    val systemToday = LocalDate.now().toEpochDay()
-                    if (systemToday != currentEpochDay) {
-                        mainHandler.post { ensureCurrentDay(systemToday) }
-                        return@collectLatest
-                    }
-                    if (shouldAcceptObservedDayCount(
-                            emittedEpoch = observedEpoch,
-                            activeEpoch = currentEpochDay,
-                            systemTodayEpoch = systemToday,
-                            inFlightWrites = inFlightDbWrites.get()
-                        )
-                    ) {
-                        todayReels = dbTotal
+                    mainHandler.post {
+                        val systemToday = LocalDate.now().toEpochDay()
+                        if (systemToday != currentEpochDay) {
+                            ensureCurrentDay(systemToday)
+                            return@post
+                        }
+                        if (shouldAcceptObservedDayCount(
+                                emittedEpoch = observedEpoch,
+                                activeEpoch = currentEpochDay,
+                                systemTodayEpoch = systemToday,
+                                inFlightWrites = inFlightDbWrites.get()
+                            )
+                        ) {
+                            todayReels.set(dbTotal)
+                        }
                     }
                 }
         }
@@ -263,9 +318,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
         currentEpochDay = todayEpoch
         dayEpochFlow.value = todayEpoch
-        todayReels = 0
+        todayReels.set(0)
         limitReminderShownForLimit = -1
-        pendingScrollIndex = null
+        pendingInspectRequest = null
         inReelViewerNow = false
         lastScreenClassName = null
         cancelPendingInspect()
@@ -296,7 +351,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         activeTrackedPlatform = null
         activeTrackedPackage = null
         inReelViewerNow = false
-        pendingScrollIndex = null
+        pendingInspectRequest = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -305,12 +360,25 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (pm != null && !pm.isInteractive) return
 
         val rawPkg = event.packageName ?: return
-        val nowMillis = System.currentTimeMillis()
+        val eventType = event.eventType
         val currentSettings = settings
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val lockActive = currentSettings.isStrictLockActive(nowMillis) ||
-                currentSettings.isReelsLockActive(nowMillis)
+        // Fast-skip system-wide scroll/click events before LocalDate.now(), String conversion, or BlockEvaluator
+        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            if (shouldSkipScrollOrClickEvent(rawPkg, currentSettings.enabledPlatforms)) {
+                return
+            }
+        }
+
+        val nowMillis = System.currentTimeMillis()
+        val elapsedMillis = SystemClock.elapsedRealtime()
+        val bootCount = currentBootCount()
+        val lockActive = currentSettings.isStrictLockActive(nowMillis, elapsedMillis, bootCount) ||
+            currentSettings.isReelsLockActive(nowMillis, elapsedMillis, bootCount)
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (shouldSkipContentChangedEvent(
                     packageName = rawPkg,
                     enabledPlatforms = currentSettings.enabledPlatforms,
@@ -357,17 +425,20 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 overlayController.hideLimitReminder()
                 overlayController.hidePill()
                 cancelDwellTimer()
-            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 submitShadeVerify()
             }
             return
         }
 
         // 1. Strict Mode / 1-hour Reels lock Settings & Uninstall Guard (offloaded off main thread!)
-        if ((settings.isStrictLockActive(nowMillis) || settings.isReelsLockActive(nowMillis)) &&
-            isLikelySettingsOrInstaller(pkg)
-        ) {
-            submitSettingsGuardCheck(pkg)
+        if (lockActive && isLikelySettingsOrInstaller(pkg)) {
+            val screenClass = if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                event.className?.toString().orEmpty()
+            } else {
+                ""
+            }
+            submitSettingsGuardCheck(pkg, screenClass)
             return
         }
 
@@ -375,11 +446,13 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val fullAppDecision = BlockEvaluator.evaluate(
             packageName = pkg,
             inShortFormPlayer = false,
-            settings = settings,
+            settings = currentSettings,
             rules = rules,
             blockedApps = blockedApps,
-            todayReels = todayReels,
-            nowMillis = nowMillis
+            todayReels = todayReels.get(),
+            nowMillis = nowMillis,
+            elapsedRealtimeMillis = elapsedMillis,
+            bootCount = bootCount
         )
         if (fullAppDecision.blocked) {
             cancelPendingInspect()
@@ -387,17 +460,17 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             overlayController.hideLimitReminder()
             overlayController.hidePill()
             inReelViewerNow = false
-            pendingScrollIndex = null
+            pendingInspectRequest = null
             applyBlockDecision(pkg, fullAppDecision, nowMillis)
             return
         }
 
         // 3. Check if this package is a tracked short-form platform
         val platform = TrackedPlatform.fromPackage(pkg)
-        val trackingPlatform = platform != null && platform.key in settings.enabledPlatforms
+        val trackingPlatform = platform != null && platform.key in currentSettings.enabledPlatforms
 
         if (!trackingPlatform) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 if (pkg != lastBlockedPackage) {
                     overlayController.hideBlockShield()
                     lastBlockedPackage = ""
@@ -411,14 +484,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 activeTrackedPlatform = null
                 activeTrackedPackage = null
                 inReelViewerNow = false
-                pendingScrollIndex = null
+                pendingInspectRequest = null
                 lastScreenClassName = null
             }
             return
         }
 
         // Clear stale shade flag once real tracked-app events stream back in
-        if (systemShadeOpen && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (systemShadeOpen && eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             systemShadeOpen = false
         }
 
@@ -428,15 +501,43 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             youtubeTracker.onViewerClosed()
             activeTrackedPlatform = platform
             inReelViewerNow = false
-            pendingScrollIndex = null
+            pendingInspectRequest = null
             lastScreenClassName = null
             youtubeClickSuppressUntilMillis = 0L
         }
         activeTrackedPackage = pkg
 
+        // Shorts are portrait-only: short-circuit before scheduling any YouTube background tree walk in landscape
+        if (platform == TrackedPlatform.YOUTUBE) {
+            val dm = resources.displayMetrics
+            if (shouldShortCircuitYouTubeLandscape(dm.widthPixels, dm.heightPixels)) {
+                cancelPendingInspect()
+                cancelDwellTimer()
+                if (inReelViewerNow) {
+                    overlayController.hideLimitReminder()
+                    overlayController.hidePill()
+                    youtubeTracker.onViewerClosed()
+                    inReelViewerNow = false
+                } else {
+                    overlayController.hidePill()
+                }
+                pendingInspectRequest = null
+                youtubeEventNeedsRetry = false
+                return
+            }
+        }
+
+        val prevReq = pendingInspectRequest
+        var nextScrollIndex = if (prevReq != null && prevReq.platform == platform && prevReq.packageName == pkg) {
+            prevReq.scrollIndex
+        } else {
+            null
+        }
+
         // Ignore horizontal-only scrolls (e.g., 1/3 photo carousel swipes inside a reel)
         var isVerticalScroll = false
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        var isVerticalPagerScroll = false
+        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val hasScrollDeltas = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
             val rawDx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaX else 0
             val rawDy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaY else 0
@@ -467,12 +568,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             } else {
                 isVerticalScroll = dy > 0 || hasIndexChange
             }
+            isVerticalPagerScroll = isVerticalScroll &&
+                !isYtNonPagerScroll &&
+                (isYtExplicitPagerClass || inReelViewerNow)
             if (platform == TrackedPlatform.YOUTUBE && isVerticalScroll && !isYtNonPagerScroll) {
                 youtubeClickSuppressUntilMillis = 0L
             }
             // Capture scroll index while confirmed inside a full-screen viewer.
-            // On YouTube/Morphe, only accept real vertical scrolls or explicit pager classes so
-            // layout passes / comments / carousels with scrollDeltaY == 0 never corrupt pendingScrollIndex.
+            // On YouTube, only accept real vertical scrolls or explicit pager classes so
+            // layout passes / comments / carousels with scrollDeltaY == 0 never corrupt scrollIndex.
             // On API 26-27 (where scroll deltas are unavailable), fall back to fromIndex/toIndex changes.
             val verticalDeltaOk = if (platform == TrackedPlatform.YOUTUBE) {
                 !isYtNonPagerScroll &&
@@ -486,16 +590,16 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 if (hasScrollDeltas) rawDy != 0 else hasIndexChange
             }
             if (inReelViewerNow && verticalDeltaOk && hasIndexChange) {
-                pendingScrollIndex = event.toIndex
+                nextScrollIndex = event.toIndex
             }
         }
 
-        // On YouTube/Morphe, tapping a channel name, avatar, or @handle inside a Short opens a
+        // On YouTube, tapping a channel name, avatar, or @handle inside a Short opens a
         // Channel page inside the same Activity — suppress transitional frame counts until settled
         // (cleared immediately on the next vertical swipe).
         if (platform == TrackedPlatform.YOUTUBE &&
             inReelViewerNow &&
-            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         ) {
             val clickedLabel = buildString {
                 if (!event.text.isNullOrEmpty()) {
@@ -510,7 +614,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             if (!isLikelyYouTubeInPlayerControl(clickedLabel)) {
                 youtubeClickSuppressUntilMillis = System.currentTimeMillis() + 1500L
                 cancelDwellTimer()
-                pendingScrollIndex = null
+                nextScrollIndex = null
+                clearPendingScrollIndex(platform, pkg)
             }
         }
 
@@ -518,10 +623,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         // (e.g. android.view.View clicks) never wipe out ReelViewerFragment / StoryViewerActivity.
         val evtClass = event.className?.toString()
         val isScreenClass = evtClass != null && isScreenLevelClass(evtClass)
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isScreenClass) {
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isScreenClass) {
             lastScreenClassName = evtClass
             if (platform == TrackedPlatform.YOUTUBE) {
-                pendingScrollIndex = null
+                nextScrollIndex = null
             }
             if (platform == TrackedPlatform.INSTAGRAM && ReelDetector.isInstagramStoryClass(evtClass.lowercase())) {
                 cancelPendingInspect()
@@ -529,29 +634,41 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 overlayController.hidePill()
                 reelTracker.onViewerClosed()
                 inReelViewerNow = false
-                pendingScrollIndex = null
+                pendingInspectRequest = null
                 return
             }
         }
         val effectiveClass = if (isScreenClass) evtClass else lastScreenClassName
 
-        // Queue ultra-responsive background tree inspection (0 ms delay on window/vertical scroll!)
-        pendingInspectPlatform = platform
-        pendingInspectPkg = pkg
-        pendingInspectClassName = effectiveClass
+        // Publish one immutable snapshot so inspectExecutor can never read a torn tuple across app switches
+        pendingInspectRequest = InspectRequest(
+            platform = platform,
+            packageName = pkg,
+            className = effectiveClass,
+            scrollIndex = nextScrollIndex
+        )
         if (platform == TrackedPlatform.YOUTUBE) {
-            cancelYouTubeRetry()
-            youtubeRetryCount = 0
-            youtubeEventNeedsRetry = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                isVerticalScroll ||
-                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || isVerticalPagerScroll) {
+                cancelYouTubeRetry()
+                youtubeRetryCount = 0
+                youtubeEventNeedsRetry = shouldRetryYouTubeEntry(
+                    eventType = eventType,
+                    isVerticalPagerScroll = isVerticalPagerScroll
+                )
+            } else if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && !isVerticalPagerScroll)
+            ) {
+                cancelYouTubeRetry()
+                youtubeRetryCount = 0
+                youtubeEventNeedsRetry = false
+            }
         }
-        val delayMs = when {
-            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
-            isVerticalScroll -> 0L
-            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED -> 55L
-            else -> 35L
-        }
+        val delayMs = computeInspectDelayMs(
+            eventType = eventType,
+            isVerticalScroll = isVerticalScroll,
+            inReelViewerNow = inReelViewerNow,
+            platform = platform
+        )
         scheduleBackgroundInspect(delayMs)
     }
 
@@ -581,15 +698,23 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun submitSettingsGuardCheck(pkg: String) {
+    private fun submitSettingsGuardCheck(pkg: String, eventClassName: String = "") {
         inspectExecutor.execute {
             val root = try { rootInActiveWindow } catch (_: Exception) { null }
             val topPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
             // Verify the active top window really is the Settings/Installer screen (never act on a background event)
             if (topPkg != null && !BlockEvaluator.isSettingsOrInstallerPackage(topPkg)) return@execute
             val targetPkg = topPkg ?: pkg
-            val text = collectLimitedText(root)
-            if (BlockEvaluator.isProtectedSettingsScreen(targetPkg, text)) {
+            val trustedClass = if (topPkg == null || topPkg == pkg) eventClassName else ""
+            val viewIds = ArrayList<String>(32)
+            val text = collectLimitedText(root, viewIds)
+            if (BlockEvaluator.isProtectedSettingsScreen(
+                    packageName = targetPkg,
+                    screenTextJoined = text,
+                    viewIds = viewIds,
+                    screenClassName = trustedClass
+                )
+            ) {
                 mainHandler.post {
                     val now = System.currentTimeMillis()
                     if (now - lastEnforceActionMillis > 900L) {
@@ -620,13 +745,18 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (delayMs == 0L) {
             inspectRunnable?.let { mainHandler.removeCallbacks(it) }
             inspectRunnable = null
+            scheduledInspectTargetUptime = Long.MAX_VALUE
             dispatchBackgroundInspect()
             return
         }
-        // True throttle: never starve an already-queued inspect
-        if (inspectRunnable != null) return
+        val targetUptime = SystemClock.uptimeMillis() + delayMs
+        // True throttle: keep an already-queued inspect unless a higher-priority event wants it sooner
+        if (inspectRunnable != null && targetUptime >= scheduledInspectTargetUptime) return
+        inspectRunnable?.let { mainHandler.removeCallbacks(it) }
+        scheduledInspectTargetUptime = targetUptime
         val r = Runnable {
             inspectRunnable = null
+            scheduledInspectTargetUptime = Long.MAX_VALUE
             dispatchBackgroundInspect()
         }
         inspectRunnable = r
@@ -652,15 +782,41 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun runTreeInspectOffMain() {
-        val platform = pendingInspectPlatform ?: return
-        val pkg = pendingInspectPkg ?: return
-        val clsName = pendingInspectClassName
+        val request = pendingInspectRequest ?: return
+        val platform = request.platform
+        val pkg = request.packageName
+        val clsName = request.className
+        val scrollIdxSnap = request.scrollIndex
         if (BrainGuardApp.isMainActivityResumed) {
             mainHandler.post {
                 overlayController.hidePill()
                 overlayController.hideLimitReminder()
                 inReelViewerNow = false
-                pendingScrollIndex = null
+                clearPendingScrollIndex(platform, pkg)
+            }
+            return
+        }
+
+        val dm = resources.displayMetrics
+        var screenHeightPx = dm.heightPixels
+        var screenWidthPx = dm.widthPixels
+        if (platform == TrackedPlatform.YOUTUBE && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            val bounds = wm?.currentWindowMetrics?.bounds
+            if (bounds != null && bounds.height() > 0 && bounds.width() > 0) {
+                screenHeightPx = bounds.height()
+                screenWidthPx = bounds.width()
+            }
+        }
+        if (platform == TrackedPlatform.YOUTUBE && shouldShortCircuitYouTubeLandscape(screenWidthPx, screenHeightPx)) {
+            mainHandler.post {
+                if (activeTrackedPackage == pkg) {
+                    overlayController.hidePill()
+                    overlayController.hideLimitReminder()
+                    youtubeTracker.onViewerClosed()
+                    inReelViewerNow = false
+                    clearPendingScrollIndex(platform, pkg)
+                }
             }
             return
         }
@@ -682,27 +838,18 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
         if (activeWinPkg != null && activeWinPkg !in platform.packageNames) {
             mainHandler.post {
-                overlayController.hidePill()
-                overlayController.hideLimitReminder()
-                reelTracker.onViewerClosed()
-                youtubeTracker.onViewerClosed()
-                inReelViewerNow = false
-                pendingScrollIndex = null
+                if (activeTrackedPackage == pkg) {
+                    overlayController.hidePill()
+                    overlayController.hideLimitReminder()
+                    reelTracker.onViewerClosed()
+                    youtubeTracker.onViewerClosed()
+                    inReelViewerNow = false
+                    clearPendingScrollIndex(platform, pkg)
+                }
             }
             return
         }
 
-        val dm = resources.displayMetrics
-        var screenHeightPx = dm.heightPixels
-        var screenWidthPx = dm.widthPixels
-        if (platform == TrackedPlatform.YOUTUBE && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
-            val bounds = wm?.currentWindowMetrics?.bounds
-            if (bounds != null && bounds.height() > 0 && bounds.width() > 0) {
-                screenHeightPx = bounds.height()
-                screenWidthPx = bounds.width()
-            }
-        }
         val snapshot = ReelDetector.inspect(
             platform = platform,
             root = root,
@@ -711,11 +858,12 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             screenWidthPx = screenWidthPx,
             packageName = pkg
         )
-        val scrollIdxSnap = pendingScrollIndex
         val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val bootCount = currentBootCount()
 
         mainHandler.post {
-            onInspectResult(platform, pkg, snapshot, scrollIdxSnap, now)
+            onInspectResult(platform, pkg, snapshot, scrollIdxSnap, now, elapsed, bootCount)
         }
     }
 
@@ -724,13 +872,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         pkg: String,
         snapshot: ReelSnapshot,
         scrollIdxSnap: Int?,
-        now: Long
+        now: Long,
+        elapsedMillis: Long,
+        bootCount: Int
     ) {
         if (BrainGuardApp.isMainActivityResumed) {
             overlayController.hidePill()
             overlayController.hideLimitReminder()
             inReelViewerNow = false
-            pendingScrollIndex = null
+            clearPendingScrollIndex(platform, pkg)
             return
         }
         if (systemShadeOpen) {
@@ -749,8 +899,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             settings = settings,
             rules = rules,
             blockedApps = blockedApps,
-            todayReels = todayReels,
-            nowMillis = now
+            todayReels = todayReels.get(),
+            nowMillis = now,
+            elapsedRealtimeMillis = elapsedMillis,
+            bootCount = bootCount
         )
         if (decision.blocked) {
             if (!decision.isFullApp && isLeaveGraceActive(pkg, now)) {
@@ -758,7 +910,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 cancelDwellTimer()
                 overlayController.hidePill()
                 inReelViewerNow = false
-                pendingScrollIndex = null
+                clearPendingScrollIndex(platform, pkg)
                 return
             }
             cancelPendingInspect()
@@ -766,7 +918,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             overlayController.hideLimitReminder()
             overlayController.hidePill()
             inReelViewerNow = false
-            pendingScrollIndex = null
+            pendingInspectRequest = null
             applyBlockDecision(pkg, decision, now)
             return
         }
@@ -784,7 +936,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             overlayController.hidePill()
             trackerFor(platform).onViewerClosed()
             inReelViewerNow = false
-            pendingScrollIndex = null
+            clearPendingScrollIndex(platform, pkg)
             if (platform == TrackedPlatform.YOUTUBE && youtubeEventNeedsRetry) {
                 scheduleYouTubeRetry()
             }
@@ -793,14 +945,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
         inReelViewerNow = true
         if (snapshot.isExcludedItem) {
-            pendingScrollIndex = null
+            clearPendingScrollIndex(platform, pkg)
         }
 
         if (platform == TrackedPlatform.YOUTUBE && now < youtubeClickSuppressUntilMillis) {
             cancelDwellTimer()
             if (!settings.isPillHidden(now)) {
                 overlayController.showOrUpdatePill(
-                    count = todayReels,
+                    count = todayReels.get(),
                     dailyLimit = settings.dailyLimit,
                     size = settings.counterSize,
                     savedX = settings.overlayX,
@@ -821,7 +973,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             recordNewReels(platform, increment)
         } else if (!settings.isPillHidden(now)) {
             overlayController.showOrUpdatePill(
-                count = todayReels,
+                count = todayReels.get(),
                 dailyLimit = settings.dailyLimit,
                 size = settings.counterSize,
                 savedX = settings.overlayX,
@@ -852,12 +1004,19 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleYouTubeRetry() {
-        if (youtubeRetryCount >= 2 || youtubeRetryRunnable != null) return
+        if (youtubeRetryCount >= 2) {
+            youtubeEventNeedsRetry = false
+            return
+        }
+        if (youtubeRetryRunnable != null) return
         val delayMs = if (youtubeRetryCount == 0) 180L else 380L
         youtubeRetryCount++
         val r = Runnable {
             youtubeRetryRunnable = null
-            if (activeTrackedPlatform == TrackedPlatform.YOUTUBE && !systemShadeOpen) {
+            if (activeTrackedPlatform == TrackedPlatform.YOUTUBE &&
+                !systemShadeOpen &&
+                (youtubeEventNeedsRetry || inReelViewerNow)
+            ) {
                 dispatchBackgroundInspect()
             }
         }
@@ -873,6 +1032,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private fun cancelPendingInspect() {
         inspectRunnable?.let { mainHandler.removeCallbacks(it) }
         inspectRunnable = null
+        scheduledInspectTargetUptime = Long.MAX_VALUE
         cancelYouTubeRetry()
         inspectDirty.set(false)
     }
@@ -911,15 +1071,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (delta <= 0) return
         val epoch = LocalDate.now().toEpochDay()
         ensureCurrentDay(epoch)
-        val prevTotal = todayReels
-        val newTotal = prevTotal + delta
-        todayReels = newTotal
+        val newTotal = todayReels.addAndGet(delta)
+        val prevTotal = newTotal - delta
 
         val now = System.currentTimeMillis()
         val limit = settings.dailyLimit.coerceAtLeast(1)
         val justCrossedLimit = prevTotal < limit && newTotal >= limit
+        val reminderEnabled = isDailyLimitReminderEnabled(rules)
 
-        if (justCrossedLimit && limitReminderShownForLimit != limit && !systemShadeOpen) {
+        if (reminderEnabled && justCrossedLimit && limitReminderShownForLimit != limit && !systemShadeOpen) {
             limitReminderShownForLimit = limit
             overlayController.showDailyLimitReminder(
                 count = newTotal,
@@ -953,31 +1113,57 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 )
                 runCatching { BrainGuardWidget.refreshAll(applicationContext) }
             } finally {
-                if (inFlightDbWrites.decrementAndGet() == 0 &&
-                    committedTotal != null &&
-                    epoch == currentEpochDay &&
-                    epoch == LocalDate.now().toEpochDay()
-                ) {
-                    todayReels = committedTotal
+                val finalTotal = committedTotal
+                mainHandler.post {
+                    if (inFlightDbWrites.decrementAndGet() == 0 &&
+                        finalTotal != null &&
+                        epoch == currentEpochDay &&
+                        epoch == LocalDate.now().toEpochDay()
+                    ) {
+                        todayReels.set(finalTotal)
+                    }
                 }
             }
         }
     }
 
-    private fun collectLimitedText(root: AccessibilityNodeInfo?): String {
+    private fun collectLimitedText(
+        root: AccessibilityNodeInfo?,
+        viewIdsOut: MutableCollection<String>? = null
+    ): String {
         if (root == null) return ""
         val sb = StringBuilder()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < 55 && sb.length < 1800) {
-            val node = queue.removeFirst()
-            visited++
-            node.text?.let { sb.append(' ').append(it) }
-            node.contentDescription?.let { sb.append(' ').append(it) }
-            val childCount = node.childCount.coerceAtMost(12)
-            for (i in 0 until childCount) {
-                node.getChild(i)?.let { queue.add(it) }
+        try {
+            while (queue.isNotEmpty() && visited < SETTINGS_SCAN_MAX_NODES) {
+                val node = queue.removeFirst()
+                try {
+                    visited++
+                    if (sb.length < SETTINGS_SCAN_MAX_TEXT_CHARS) {
+                        node.text?.let { sb.append(' ').append(it) }
+                        node.contentDescription?.let { sb.append(' ').append(it) }
+                    }
+                    if (viewIdsOut != null && viewIdsOut.size < SETTINGS_SCAN_MAX_NODES) {
+                        node.viewIdResourceName?.takeIf { it.isNotBlank() }?.let { viewIdsOut.add(it) }
+                    }
+                    val childCount = node.childCount.coerceAtMost(24)
+                    for (i in 0 until childCount) {
+                        node.getChild(i)?.let { queue.add(it) }
+                    }
+                } finally {
+                    if (node !== root) ReelDetector.recycleIfNeeded(node)
+                }
+            }
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                while (queue.isNotEmpty()) {
+                    val n = queue.removeFirst()
+                    if (n !== root) ReelDetector.recycleIfNeeded(n)
+                }
+            } else {
+                queue.clear()
             }
         }
         return sb.toString()
@@ -1009,6 +1195,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val SETTINGS_SCAN_MAX_NODES = 140
+        private const val SETTINGS_SCAN_MAX_TEXT_CHARS = 3200
+        internal const val IDLE_CONTENT_CHANGE_DEBOUNCE_MS = 250L
+
         @Volatile
         private var instanceRef: WeakReference<BrainGuardAccessibilityService>? = null
 
@@ -1024,6 +1214,41 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         ): Boolean = emittedEpoch == activeEpoch &&
             emittedEpoch == systemTodayEpoch &&
             inFlightWrites == 0
+
+        internal fun isDailyLimitReminderEnabled(rules: List<BlockRuleEntity>): Boolean {
+            val reelCapRules = rules.filter { it.type == RuleType.REEL_CAP }
+            if (reelCapRules.isEmpty()) return true
+            return reelCapRules.any { it.enabled }
+        }
+
+        internal fun shouldSkipScrollOrClickEvent(
+            packageName: CharSequence,
+            enabledPlatforms: Set<String>
+        ): Boolean = !isEnabledTrackedPlatformPackage(packageName, enabledPlatforms)
+
+        internal fun shouldShortCircuitYouTubeLandscape(
+            screenWidthPx: Int,
+            screenHeightPx: Int
+        ): Boolean = screenWidthPx > 0 && screenHeightPx > 0 && screenWidthPx > screenHeightPx
+
+        internal fun shouldRetryYouTubeEntry(
+            eventType: Int,
+            isVerticalPagerScroll: Boolean
+        ): Boolean = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || isVerticalPagerScroll
+
+        internal fun computeInspectDelayMs(
+            eventType: Int,
+            isVerticalScroll: Boolean,
+            inReelViewerNow: Boolean,
+            platform: TrackedPlatform
+        ): Long = when {
+            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
+            isVerticalScroll -> 0L
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED -> 55L
+            !inReelViewerNow && (platform == TrackedPlatform.YOUTUBE || platform == TrackedPlatform.INSTAGRAM) ->
+                IDLE_CONTENT_CHANGE_DEBOUNCE_MS
+            else -> 35L
+        }
 
         internal fun shouldSkipContentChangedEvent(
             packageName: CharSequence,

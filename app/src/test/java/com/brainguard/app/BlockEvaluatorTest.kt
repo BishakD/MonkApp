@@ -146,4 +146,166 @@ class BlockEvaluatorTest {
         assertFalse(chess.blocked)
         assertTrue(BlockEvaluator.isAnyBlockActive(settings, emptyList(), 0, nowMillis = now))
     }
+
+    @Test
+    fun monotonicAnchorResistsForwardWallClockJumpForNapModeAndReelsLock() {
+        val startWall = 1_700_000_000_000L
+        val startElapsed = 10_000L
+        val boot = 7
+        val oneHour = 60 * 60_000L
+        val apps = listOf(BlockedAppEntity("com.chess", AppBucket.STRICT_MODE, "Chess"))
+
+        val strictAnchor = com.brainguard.app.data.MonotonicAnchor(
+            anchorElapsedMillis = startElapsed,
+            durationMillis = oneHour,
+            bootCount = boot
+        )
+        val settings = GuardSettings(
+            strictLockUntilMillis = startWall + oneHour,
+            strictLockBlockReels = true,
+            strictLockAnchor = strictAnchor,
+            reelsLockUntilMillis = startWall + oneHour,
+            reelsLockAnchor = strictAnchor
+        )
+
+        // Jump wall clock forward +5 days while only 10 minutes of monotonic uptime passed
+        val jumpedWall = startWall + 5L * 24L * 60L * 60_000L
+        val tenMinsLaterElapsed = startElapsed + 10 * 60_000L
+
+        val chess = BlockEvaluator.evaluate(
+            packageName = "com.chess",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = jumpedWall,
+            elapsedRealtimeMillis = tenMinsLaterElapsed,
+            bootCount = boot
+        )
+        assertTrue(chess.blocked)
+        assertTrue(chess.isStrictActive)
+        assertEquals(jumpedWall + 50 * 60_000L, chess.unlockAtEpochMillis)
+        assertTrue(chess.motivationText!!.contains("50 minutes left to study"))
+        assertTrue(
+            BlockEvaluator.isAnyBlockActive(
+                settings = settings,
+                rules = emptyList(),
+                todayReels = 0,
+                nowMillis = jumpedWall,
+                elapsedRealtimeMillis = tenMinsLaterElapsed,
+                bootCount = boot
+            )
+        )
+
+        // Quick 1-hour Reels lock also stays active under the same forward clock jump
+        val reelsOnlySettings = GuardSettings(
+            reelsLockUntilMillis = startWall + oneHour,
+            reelsLockAnchor = strictAnchor
+        )
+        val reelsDecision = BlockEvaluator.evaluate(
+            packageName = "com.instagram.android",
+            inShortFormPlayer = true,
+            settings = reelsOnlySettings,
+            rules = emptyList(),
+            blockedApps = emptyList(),
+            todayReels = 0,
+            nowMillis = jumpedWall,
+            elapsedRealtimeMillis = tenMinsLaterElapsed,
+            bootCount = boot
+        )
+        assertTrue(reelsDecision.blocked)
+        assertFalse(reelsDecision.isFullApp)
+        assertEquals(jumpedWall + 50 * 60_000L, reelsDecision.unlockAtEpochMillis)
+
+        // After full 1 hour of monotonic uptime, both unlock even if wall clock was jumped backward
+        val backwardWall = startWall - 24L * 60L * 60_000L
+        val oneHourLaterElapsed = startElapsed + oneHour
+        val expiredDecision = BlockEvaluator.evaluate(
+            packageName = "com.chess",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = backwardWall,
+            elapsedRealtimeMillis = oneHourLaterElapsed,
+            bootCount = boot
+        )
+        assertFalse(expiredDecision.blocked)
+    }
+
+    @Test
+    fun protectedSettingsScreenCatchesNonEnglishLocalesViaResourceIdsAndClasses() {
+        // Hindi App Info / Uninstall / Force stop — zero English action phrases
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "NekoNap जानकारी अनइंस्टॉल करें जबरन रोकें",
+                viewIds = listOf("com.android.settings:id/uninstall_button")
+            )
+        )
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "NekoNap Detener forzosamente",
+                viewIds = listOf("com.android.settings:id/force_stop_button")
+            )
+        )
+        // Japanese Device Admin deactivate button
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "NekoNap 無効にする",
+                viewIds = listOf("com.android.settings:id/action_button")
+            )
+        )
+        // Non-English Accessibility toggle switch
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "NekoNap アクセシビリティ",
+                viewIds = listOf("android:id/switch_widget")
+            )
+        )
+        // Locale-independent class heuristics
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.google.android.packageinstaller",
+                screenTextJoined = "¿Quieres desinstalar NekoNap?",
+                screenClassName = "com.android.packageinstaller.UninstallerActivity"
+            )
+        )
+        assertTrue(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "NekoNap",
+                screenClassName = "com.android.settings.applications.InstalledAppDetails"
+            )
+        )
+        // Non-English PackageInstaller UPDATE screen stays allowed
+        assertFalse(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.google.android.packageinstaller",
+                screenTextJoined = "¿Quieres actualizar NekoNap?",
+                screenClassName = "com.android.packageinstaller.InstallInstalling"
+            )
+        )
+        // Unrelated Settings screen with switch_widget (does not mention NekoNap) stays allowed
+        assertFalse(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.android.settings",
+                screenTextJoined = "Wi-Fi WLAN",
+                viewIds = listOf("android:id/switch_widget")
+            )
+        )
+        // Non-Settings app with uninstall_button never triggers back lockout
+        assertFalse(
+            BlockEvaluator.isProtectedSettingsScreen(
+                packageName = "com.instagram.android",
+                screenTextJoined = "NekoNap",
+                viewIds = listOf("com.instagram.android:id/uninstall_button")
+            )
+        )
+    }
 }
