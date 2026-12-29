@@ -12,7 +12,8 @@ verify_jwt = false
 [functions.auth-reset-password]
 verify_jwt = false
 
-# These verify the caller's Bearer JWT explicitly inside each handler via supabaseAdmin.auth.getUser()
+# These verify the caller's Bearer JWT explicitly inside each handler:
+# getClaims() via requireUser(), and admin.auth.getUser() strictly for auth-delete
 [functions.auth-delete]
 verify_jwt = false
 

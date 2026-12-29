@@ -1,39 +1,62 @@
 import {
+  enforceRateLimit,
   generateFriendCode,
   generateRecoveryKey,
   getAdminClient,
   getAnonClient,
-  handleOptions,
+  handleMethod,
   jsonResponse,
   normalizeUsername,
+  parseJsonObject,
+  readStringField,
   validatePassword,
   validateUsername,
 } from "../_shared/common.ts";
 
+const REGISTER_RATE_LIMIT_MAX = 10;
+const REGISTER_RATE_LIMIT_WINDOW_SECONDS = 900; // 15 minutes
+
 Deno.serve(async (req) => {
-  const opt = handleOptions(req);
-  if (opt) return opt;
+  const methodErr = handleMethod(req);
+  if (methodErr) return methodErr;
 
   try {
-    const body = await req.json();
-    const rawUsername = String(body.username ?? "");
+    const admin = getAdminClient();
+    const rateErr = await enforceRateLimit(
+      req,
+      admin,
+      "auth-register",
+      REGISTER_RATE_LIMIT_MAX,
+      REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+    );
+    if (rateErr) return rateErr;
+
+    const body = await parseJsonObject(req);
+    if (!body) {
+      return jsonResponse({ error: "Invalid request payload." }, 400, req);
+    }
+
+    const rawUsername = readStringField(body, "username");
     const usernameLower = normalizeUsername(rawUsername);
-    const displayName = String(body.display_name ?? rawUsername).trim().slice(0, 28) || usernameLower;
-    const password = String(body.password ?? "");
+    const rawDisplayName = readStringField(body, "display_name");
+    const displayName = (rawDisplayName || rawUsername).trim().slice(0, 28) || usernameLower;
+    const password = readStringField(body, "password");
 
     const userErr = validateUsername(usernameLower);
-    if (userErr) return jsonResponse({ error: userErr }, 400);
+    if (userErr) return jsonResponse({ error: userErr }, 400, req);
 
     const passErr = validatePassword(password, usernameLower);
-    if (passErr) return jsonResponse({ error: passErr }, 400);
+    if (passErr) return jsonResponse({ error: passErr }, 400, req);
 
-    const admin = getAdminClient();
     const { data: exists, error: existsErr } = await admin.rpc("monk_username_exists", {
       p_username_lower: usernameLower,
     });
-    if (existsErr) return jsonResponse({ error: "Database error checking username." }, 500);
+    if (existsErr) {
+      console.error("monk_username_exists error:", existsErr.message);
+      return jsonResponse({ error: "Database error checking username." }, 500, req);
+    }
     if (exists === true) {
-      return jsonResponse({ error: "That username is already taken. Try another one." }, 409);
+      return jsonResponse({ error: "That username is already taken. Try another one." }, 409, req);
     }
 
     const syntheticEmail = `${crypto.randomUUID()}@accounts.monkapp.invalid`;
@@ -47,7 +70,8 @@ Deno.serve(async (req) => {
       user_metadata: { username: usernameLower },
     });
     if (createErr || !created.user) {
-      return jsonResponse({ error: createErr?.message ?? "Could not create account." }, 400);
+      console.error("auth-register createUser error:", createErr?.message ?? "missing_user");
+      return jsonResponse({ error: "Could not create account." }, 400, req);
     }
 
     const userId = created.user.id;
@@ -60,13 +84,16 @@ Deno.serve(async (req) => {
       p_recovery_key: recoveryKey,
     });
     if (credErr) {
-      await admin.auth.admin.deleteUser(userId);
-      return jsonResponse({ error: "That username is already taken." }, 409);
+      console.error("monk_create_account_creds error:", credErr.message);
+      const { error: cleanupErr } = await admin.auth.admin.deleteUser(userId);
+      if (cleanupErr) {
+        console.error("auth-register cleanup deleteUser error:", cleanupErr.message);
+      }
+      return jsonResponse({ error: "That username is already taken." }, 409, req);
     }
 
     // 3. Generate unique friend code and create profile
     let profile: Record<string, unknown> | null = null;
-    let lastInsertErr: string | null = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const friendCode = generateFriendCode();
       const { data: profData, error: profErr } = await admin
@@ -83,12 +110,18 @@ Deno.serve(async (req) => {
         profile = profData;
         break;
       }
-      lastInsertErr = profErr?.message ?? "profile_insert_failed";
+      console.error("auth-register profile insert error:", profErr?.message ?? "profile_insert_failed");
+      if (profErr && profErr.code !== "23505") {
+        break;
+      }
     }
 
     if (!profile) {
-      await admin.auth.admin.deleteUser(userId);
-      return jsonResponse({ error: lastInsertErr ?? "Could not initialize profile." }, 500);
+      const { error: cleanupErr } = await admin.auth.admin.deleteUser(userId);
+      if (cleanupErr) {
+        console.error("auth-register cleanup deleteUser error:", cleanupErr.message);
+      }
+      return jsonResponse({ error: "Could not initialize profile." }, 500, req);
     }
 
     // 4. Issue real Supabase Auth JWT session
@@ -98,18 +131,24 @@ Deno.serve(async (req) => {
       password,
     });
     if (signInErr || !signInData.session) {
-      return jsonResponse({ error: "Account created, please sign in manually." }, 201);
+      console.error("auth-register signIn error:", signInErr?.message ?? "missing_session");
+      return jsonResponse({ error: "Account created, please sign in manually." }, 201, req);
     }
 
-    return jsonResponse({
-      access_token: signInData.session.access_token,
-      refresh_token: signInData.session.refresh_token,
-      expires_at: signInData.session.expires_at ?? 0,
-      user_id: userId,
-      profile,
-      recovery_key: recoveryKey, // Returned ONCE only!
-    });
-  } catch {
-    return jsonResponse({ error: "Invalid request payload." }, 400);
+    return jsonResponse(
+      {
+        access_token: signInData.session.access_token,
+        refresh_token: signInData.session.refresh_token,
+        expires_at: signInData.session.expires_at ?? 0,
+        user_id: userId,
+        profile,
+        recovery_key: recoveryKey, // Returned ONCE only!
+      },
+      200,
+      req,
+    );
+  } catch (err) {
+    console.error("auth-register unexpected error:", err instanceof Error ? err.message : "unknown");
+    return jsonResponse({ error: "Registration service unavailable." }, 500, req);
   }
 });

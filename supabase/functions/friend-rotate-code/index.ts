@@ -1,8 +1,14 @@
-import { generateFriendCode, getAdminClient, handleOptions, jsonResponse, requireUser } from "../_shared/common.ts";
+import {
+  generateFriendCode,
+  getAdminClient,
+  handleMethod,
+  jsonResponse,
+  requireUser,
+} from "../_shared/common.ts";
 
 Deno.serve(async (req) => {
-  const opt = handleOptions(req);
-  if (opt) return opt;
+  const methodErr = handleMethod(req);
+  if (methodErr) return methodErr;
 
   try {
     const admin = getAdminClient();
@@ -18,11 +24,16 @@ Deno.serve(async (req) => {
         .select("friend_code")
         .single();
       if (!updErr && data) {
-        return jsonResponse({ friend_code: data.friend_code });
+        return jsonResponse({ friend_code: data.friend_code }, 200, req);
+      }
+      if (updErr && updErr.code !== "23505") {
+        console.error("friend-rotate-code error:", updErr.message);
+        return jsonResponse({ error: "Could not rotate friend code. Try again." }, 500, req);
       }
     }
-    return jsonResponse({ error: "Could not rotate friend code. Try again." }, 500);
-  } catch {
-    return jsonResponse({ error: "Request failed." }, 500);
+    return jsonResponse({ error: "Could not rotate friend code. Try again." }, 500, req);
+  } catch (err) {
+    console.error("friend-rotate-code unexpected error:", err instanceof Error ? err.message : "unknown");
+    return jsonResponse({ error: "Request failed." }, 500, req);
   }
 });
