@@ -136,9 +136,10 @@ private val PIZZA_FRAMES by lazy {
     val open = PixelSprite.fromGrid(NekoCatData.PIZZA_OPEN)
     val bite = PixelSprite.fromGrid(NekoCatData.PIZZA_BITE)
     val chew = PixelSprite.fromGrid(NekoCatData.PIZZA_CHEW)
+    val open2 = PixelSprite.fromGrid(NekoCatData.PIZZA_OPEN2)
     val tail = PixelSprite.fromGrid(NekoCatData.PIZZA_TAIL)
     val blink = PixelSprite.fromGrid(NekoCatData.PIZZA_BLINK)
-    PoseFrames(listOf(open, open, bite, chew, bite, chew, open, tail, tail, blink, open))
+    PoseFrames(listOf(open, open, bite, chew, bite, chew, open2, tail, tail, blink, open))
 }
 
 private val WOW_FRAMES by lazy {
@@ -146,9 +147,10 @@ private val WOW_FRAMES by lazy {
     val bob = PixelSprite.fromGrid(NekoCatData.WOW_BOB)
     val blink = PixelSprite.fromGrid(NekoCatData.WOW_BLINK)
     val tail = PixelSprite.fromGrid(NekoCatData.WOW_TAIL)
+    val perk = PixelSprite.fromGrid(NekoCatData.WOW_PERK)
     val idle = PixelSprite.fromGrid(NekoCatData.WOW_IDLE)
-    // Starts with WOW! visible immediately on tap, bobs cleanly, dips 1 beat, then pops back in
-    PoseFrames(listOf(open, open, bob, bob, open, blink, open, tail, tail, idle))
+    // Starts with exact reference WOW! visible immediately, bobs/perks/blinks/wags, then pops back in
+    PoseFrames(listOf(open, open, bob, perk, open, blink, open, tail, tail, idle))
 }
 
 private val MEOW_FRAMES by lazy {
