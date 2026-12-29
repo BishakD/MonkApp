@@ -6,7 +6,7 @@ Everything required to power **Friends** (username + password accounts with zero
 1. Go to [supabase.com](https://supabase.com/) → **Start your project** (no credit card required).
 2. Create a project named `nekonap` (pick the closest region, e.g., Mumbai `ap-south-1`).
 3. Once ready, open **Authentication → Sign In / Providers → Email**:
-   - Keep **Email** enabled (used internally with random `<uuid>@accounts.nekonap.invalid` addresses hidden from users).
+   - Keep **Email** enabled (used internally with random `<uuid>@accounts.monkapp.invalid` synthetic addresses hidden from users).
    - **Turn OFF "Confirm email"** so instant username-only signups work without sending emails.
 
 ## 2. Run the SQL Migrations (in order)
@@ -15,9 +15,9 @@ Everything required to power **Friends** (username + password accounts with zero
    - [`migrations/20261224000000_friends_init.sql`](./migrations/20261224000000_friends_init.sql)
    - [`migrations/20261229055500_security_hardening.sql`](./migrations/20261229055500_security_hardening.sql)
    - [`migrations/20261229063000_realtime_and_rpc_scaling.sql`](./migrations/20261229063000_realtime_and_rpc_scaling.sql)
-   - Migration 3 replaces unfiltered `postgres_changes` with private per-user Broadcast topics (`user:<uid>:friends`), adds `sync_today_stats` and `get_friends_dashboard` RPCs, locks down direct `profiles` updates to preference columns (`display_name`, `auto_accept_friends`, `share_platform_breakdown`), wraps `auth.uid()` in `(select auth.uid())`, drops redundant `UNIQUE`-duplicate indexes, and adds 35-day retention (`prune_old_daily_stats()`).
+   - Migration 3 replaces unfiltered `postgres_changes` with **private user-scoped Realtime Broadcast topics (`user:<uid>:friends`)**, adds **`sync_today_stats`** and **`get_friends_dashboard`** RPCs (eliminating multi-query polling), locks down direct `profiles` updates to preference columns (`display_name`, `auto_accept_friends`, `share_platform_breakdown`), wraps `auth.uid()` in `(select auth.uid())`, drops redundant `UNIQUE`-duplicate indexes, and adds 35-day retention (`prune_old_daily_stats()`).
    - Once all clients migrate to `get_friends_dashboard`, optionally run a follow-up migration to `REVOKE SELECT (friend_code, auto_accept_friends) ON public.profiles FROM authenticated;`.
-   - In **Project Settings → Realtime**, you can disable **Allow public access to channels** once clients subscribe with `private: true`.
+   - In **Project Settings → Realtime**, disable **Allow public access to channels** once clients subscribe with `private: true`.
 
 ## 3. Deploy the Edge Functions
 Using the Supabase CLI on your computer:
@@ -52,10 +52,10 @@ deno test --allow-env --allow-net --allow-read supabase/tests/edge_functions_tes
    SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
    SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
    ```
-3. On GitHub (`BishakD/MonkApp` → **Settings → Secrets and variables → Actions**), add repository secrets:
+3. On GitHub (`BishakD/NekoNap` → **Settings → Secrets and variables → Actions**), add repository secrets:
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
-4. Push a release tag (e.g., `v4.0`) to build `NekoNap_v4.0.apk` — the Friends tab lights up automatically!
+4. Push a release tag (e.g., `v4.9`) to build `NekoNap_v4.9.apk` via `.github/workflows/release.yml` — the Friends tab lights up automatically!
 
 ## Important Free-Tier Notes
 - **7-day inactivity pause:** Supabase pauses Free projects after 1 week with very low DB activity (you receive a warning email first, and can click **Resume** anytime within 1 year with zero data loss).

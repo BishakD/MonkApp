@@ -232,19 +232,14 @@ data class GuardSettings(
     val sleepWindowStartMinute: Int = 30,
     val sleepWindowEndMinute: Int = 390,
     val sleepWindowBlockReels: Boolean = true,
-    // Onboarding & streak metadata
+    // Onboarding & streak metadata (monthly freeze count is derived strictly from Room history)
     val onboardingCompleted: Boolean = false,
     val setupEpochDay: Long = LocalDate.now().toEpochDay(),
-    val freezesLeft: Int = 2,
-    val lastFreezeRefillWeekEpochDay: Long = 0L,
     val bestStreak: Int = 0,
     val overlayX: Int = 0,
     val overlayY: Int = 180,
     val pillHiddenUntilMillis: Long = 0L,
     val snoozedUntilMillis: Long = 0L,
-    // Material 3 Expressive visual & motion preferences
-    val useDynamicColor: Boolean = false,
-    val calmerMotion: Boolean = false,
     // Monotonic uptime anchors protecting timed locks & 7-day cap cooldown from wall-clock jumps
     val strictLockAnchor: MonotonicAnchor = MonotonicAnchor(),
     val reelsLockAnchor: MonotonicAnchor = MonotonicAnchor(),

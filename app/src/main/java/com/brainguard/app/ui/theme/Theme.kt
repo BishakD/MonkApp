@@ -3,9 +3,7 @@ package com.brainguard.app.ui.theme
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -201,32 +199,37 @@ object NothingFonts {
         )
     )
 
-    /** Bundled Roboto (Nothing OS system font option) for all body, labels, and small UI text. */
+    /** Bundled Space Grotesk variable font (SIL OFL 1.1) for headings, body copy, and controls. */
     val Sans: FontFamily = FontFamily(
         Font(
-            resId = R.font.roboto_variable,
+            resId = R.font.space_grotesk_variable,
             weight = FontWeight.Normal,
             variationSettings = FontVariation.Settings(FontVariation.weight(400))
         ),
         Font(
-            resId = R.font.roboto_variable,
+            resId = R.font.space_grotesk_variable,
             weight = FontWeight.Medium,
             variationSettings = FontVariation.Settings(FontVariation.weight(500))
         ),
         Font(
-            resId = R.font.roboto_variable,
+            resId = R.font.space_grotesk_variable,
             weight = FontWeight.SemiBold,
             variationSettings = FontVariation.Settings(FontVariation.weight(600))
         ),
         Font(
-            resId = R.font.roboto_variable,
+            resId = R.font.space_grotesk_variable,
             weight = FontWeight.Bold,
             variationSettings = FontVariation.Settings(FontVariation.weight(700))
         )
     )
 
-    /** Mapped to Roboto per user request so all kickers, metadata, and fine print share crisp Roboto typography. */
-    val Mono: FontFamily = Sans
+    /** Bundled Space Mono (SIL OFL 1.1) for uppercase kickers, timestamps, bracketed counters, and metadata. */
+    val Mono: FontFamily = FontFamily(
+        Font(resId = R.font.space_mono_regular, weight = FontWeight.Normal),
+        Font(resId = R.font.space_mono_regular, weight = FontWeight.Medium),
+        Font(resId = R.font.space_mono_bold, weight = FontWeight.SemiBold),
+        Font(resId = R.font.space_mono_bold, weight = FontWeight.Bold)
+    )
 }
 
 private val NothingColorScheme = darkColorScheme(
@@ -266,10 +269,7 @@ private val NothingShapes = Shapes(
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(20.dp),
-    largeIncreased = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
-    extraLargeIncreased = RoundedCornerShape(32.dp),
-    extraExtraLarge = RoundedCornerShape(48.dp)
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 private val NothingTypography = Typography(
@@ -323,17 +323,13 @@ private val NothingTypography = Typography(
     )
 )
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BrainGuardTheme(
-    @Suppress("UNUSED_PARAMETER") useDynamicColor: Boolean = false,
-    @Suppress("UNUSED_PARAMETER") calmerMotion: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    // Always enforce pure AMOLED Nothing OS palette + standard zero-overshoot motion scheme
-    MaterialExpressiveTheme(
+    // Always enforce pure AMOLED Nothing OS palette on stable Material 3
+    MaterialTheme(
         colorScheme = NothingColorScheme,
-        motionScheme = MotionScheme.standard(),
         shapes = NothingShapes,
         typography = NothingTypography,
         content = content

@@ -1390,26 +1390,6 @@ fun FocusScreen(
 }
 
 @Composable
-private fun FocusMorphingClockSlot(
-    activeStateState: State<PomodoroActiveState?>,
-    maxWidthPx: Float,
-    dialCenterYPx: Float,
-    topBarCenterYPx: Float,
-    collapseProgressProvider: () -> Float,
-    nowMillisProvider: () -> Long = { System.currentTimeMillis() }
-) {
-    val currentActive = activeStateState.value ?: return
-    FocusMorphingClockText(
-        activeState = currentActive,
-        nowMillisProvider = nowMillisProvider,
-        maxWidthPx = maxWidthPx,
-        dialCenterYPx = dialCenterYPx,
-        topBarCenterYPx = topBarCenterYPx,
-        collapseProgressProvider = collapseProgressProvider
-    )
-}
-
-@Composable
 private fun FocusSearchBarHost(
     expanded: Boolean,
     query: String,
@@ -1997,32 +1977,50 @@ private fun SharedTickHeroMergedPomodoroDial(
 
         Spacer(Modifier.height(16.dp))
 
-        Canvas(
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(HERO_DIAL_DIAMETER_DP)
                 .graphicsLayer { alpha = if (hideRing) 0f else 1f }
+                .drawBehind {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val scrimRadius = size.minDimension * 0.62f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to Color.Black.copy(alpha = 0.52f),
+                            0.58f to Color.Black.copy(alpha = 0.26f),
+                            1.0f to Color.Transparent,
+                            center = center,
+                            radius = scrimRadius
+                        ),
+                        radius = scrimRadius,
+                        center = center
+                    )
+                }
         ) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val radius = size.minDimension / 2f - 5.dp.toPx()
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension / 2f - 5.dp.toPx()
 
-            drawCircle(
-                color = Color.White.copy(alpha = 0.18f),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 2.dp.toPx())
-            )
-
-            val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
-            if (remainingSweep > 0.5f) {
-                drawArc(
-                    color = ringColor,
-                    startAngle = -90f,
-                    sweepAngle = remainingSweep,
-                    useCenter = false,
-                    topLeft = Offset(center.x - radius, center.y - radius),
-                    size = Size(radius * 2f, radius * 2f),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.18f),
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
                 )
+
+                val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
+                if (remainingSweep > 0.5f) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = remainingSweep,
+                        useCenter = false,
+                        topLeft = Offset(center.x - radius, center.y - radius),
+                        size = Size(radius * 2f, radius * 2f),
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
             }
         }
 
@@ -3583,205 +3581,6 @@ private fun SwipeableMinimalTimerTile(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun NothingRecorderDialCard(
-    state: PomodoroActiveState,
-    nowMillis: Long,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onSkip: () -> Unit,
-    onReset: () -> Unit,
-    onStopRingAdvance: () -> Unit,
-    onStop: () -> Unit
-) {
-    val isBreak = state.currentSegment?.phase == PomodoroPhase.BREAK
-    val isRinging = state.status == PomodoroStatus.RINGING
-    val isRunning = state.status == PomodoroStatus.RUNNING
-
-    val rawProgress = if (isRinging) 1f else state.segmentProgressAt(nowMillis)
-    val animatedProgress by animateFloatAsState(
-        targetValue = rawProgress.coerceIn(0f, 1f),
-        animationSpec = tween(220, easing = NothingMotion.StandardEase),
-        label = "dialSweep"
-    )
-
-    val ringColor = when {
-        isRinging -> NothingColors.Red
-        isBreak -> NothingColors.Yellow
-        else -> NothingColors.White
-    }
-    val remainingText = if (isRinging) "00:00" else PomodoroSchedule.formatClock(state.segmentRemainingAt(nowMillis))
-
-    NothingCard(
-        containerColor = NothingColors.Surface1,
-        borderColor = if (isRinging) NothingColors.Red else NothingColors.Hairline,
-        contentPadding = 22.dp
-    ) {
-        Text(
-            text = state.label,
-            fontFamily = NothingFonts.Sans,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = NothingColors.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(18.dp))
-
-        // Minimal single-ring dial with centered Doto countdown only
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(212.dp)
-                .align(Alignment.CenterHorizontally)
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val radius = size.minDimension / 2f - 6.dp.toPx()
-
-                drawCircle(
-                    color = NothingColors.White.copy(alpha = 0.12f),
-                    radius = radius,
-                    center = center,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-
-                val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
-                if (remainingSweep > 0.5f) {
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = remainingSweep,
-                        useCenter = false,
-                        topLeft = Offset(center.x - radius, center.y - radius),
-                        size = Size(radius * 2f, radius * 2f),
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            Text(
-                text = remainingText,
-                fontFamily = NothingFonts.DotMatrix,
-                fontSize = if (remainingText.length > 5) 36.sp else 48.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (isRinging) NothingColors.Red else NothingColors.White,
-                maxLines = 1
-            )
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        if (isRinging) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NothingPillButton(
-                    text = "End",
-                    onClick = onStop,
-                    style = NothingButtonStyle.GHOST_HAIRLINE,
-                    height = 48.dp,
-                    modifier = Modifier.weight(0.38f)
-                )
-                NothingPillButton(
-                    text = if (state.finishSessionAfterRing) "Stop chime" else "Stop & next",
-                    onClick = onStopRingAdvance,
-                    style = NothingButtonStyle.DESTRUCTIVE_RED,
-                    height = 48.dp,
-                    modifier = Modifier.weight(0.62f)
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DialIconButton(
-                    icon = Icons.Rounded.Replay,
-                    contentDescription = "Reset",
-                    containerColor = NothingColors.Surface2,
-                    borderColor = NothingColors.Hairline,
-                    iconTint = NothingColors.White,
-                    iconSize = 21.dp,
-                    onClick = onReset
-                )
-                DialIconButton(
-                    icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isRunning) "Pause" else "Resume",
-                    containerColor = if (isBreak) NothingColors.Yellow else NothingColors.White,
-                    borderColor = Color.Transparent,
-                    iconTint = NothingColors.Black,
-                    iconSize = 25.dp,
-                    onClick = if (isRunning) onPause else onResume
-                )
-                DialIconButton(
-                    icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Skip",
-                    containerColor = NothingColors.Surface2,
-                    borderColor = NothingColors.Hairline,
-                    iconTint = NothingColors.White,
-                    iconSize = 23.dp,
-                    onClick = onSkip
-                )
-                DialIconButton(
-                    icon = Icons.Rounded.Stop,
-                    contentDescription = "Stop",
-                    containerColor = NothingColors.Surface2,
-                    borderColor = NothingColors.Red.copy(alpha = 0.35f),
-                    iconTint = NothingColors.Red,
-                    iconSize = 21.dp,
-                    onClick = onStop
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DialIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    containerColor: Color,
-    borderColor: Color,
-    iconTint: Color,
-    iconSize: Dp,
-    onClick: () -> Unit
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(50.dp)
-            .expressivePressScale(interactionSource, 0.92f)
-            .clip(CircleShape)
-            .background(containerColor)
-            .then(
-                if (borderColor != Color.Transparent) {
-                    Modifier.border(1.dp, borderColor, CircleShape)
-                } else {
-                    Modifier
-                }
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize)
-        )
     }
 }
 

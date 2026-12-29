@@ -84,10 +84,10 @@ fun ProgressScreen(
     allDays: List<DailyStatEntity>,
     todayPlatformCounts: List<PlatformCountEntity>,
     streakSnapshot: StreakSnapshot,
-    onOpenStreak: () -> Unit
+    onOpenStreak: () -> Unit,
+    today: LocalDate = LocalDate.now()
 ) {
     val context = LocalContext.current
-    val today = remember { LocalDate.now() }
     var weekOffset by remember { mutableIntStateOf(0) }
     var showAllDays by remember { mutableStateOf(false) }
 
@@ -759,69 +759,101 @@ private fun DailyAverageLineChart(
     maxScale: Int,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val cols = values.size.coerceAtLeast(1)
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier) {
         val safeMax = maxScale.coerceAtLeast(1).toFloat()
-        val padTop = 6.dp.toPx()
-        val padBottom = 6.dp.toPx()
-        val plotH = (size.height - padTop - padBottom).coerceAtLeast(1f)
-        val colW = size.width / cols
-        val barW = (colW * 0.28f).coerceIn(3.dp.toPx(), 7.dp.toPx())
-
-        // Baseline
-        val baseY = padTop + plotH
-        drawLine(
-            color = NothingColors.White.copy(alpha = 0.14f),
-            start = Offset(0f, baseY),
-            end = Offset(size.width, baseY),
-            strokeWidth = 1.dp.toPx()
-        )
-
-        // Subtle solid red daily cap reference line
-        val limitY = baseY - (limit.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
-        drawLine(
-            color = NothingColors.Red.copy(alpha = 0.65f),
-            start = Offset(0f, limitY),
-            end = Offset(size.width, limitY),
-            strokeWidth = 1.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-
-        // 7 subtle vertical day bars
-        for (i in 0 until cols) {
-            val isFuture = isFutureFlags.getOrElse(i) { false }
-            val v = if (isFuture) 0 else values[i]
-            val h = (v.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
-            val left = i * colW + (colW - barW) / 2f
-            if (h > 1.dp.toPx()) {
-                drawRoundRect(
-                    color = NothingColors.White.copy(alpha = 0.24f),
-                    topLeft = Offset(left, baseY - h),
-                    size = Size(barW, h),
-                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-                )
-            } else {
-                drawCircle(
-                    color = NothingColors.White.copy(alpha = if (isFuture) 0.06f else 0.18f),
-                    radius = barW * 0.42f,
-                    center = Offset(left + barW / 2f, baseY - barW * 0.7f)
-                )
-            }
+        val padTop = 6.dp
+        val padBottom = 6.dp
+        val plotH = (maxHeight - padTop - padBottom).coerceAtLeast(1.dp)
+        val baseYDp = padTop + plotH
+        val limitFrac = (limit.toFloat() / safeMax).coerceIn(0f, 1f)
+        val limitYDp = baseYDp - plotH * limitFrac
+        val labelHeightDp = 12.dp
+        val labelOffsetY = if (limitYDp >= labelHeightDp + 1.dp) {
+            limitYDp - labelHeightDp - 1.dp
+        } else {
+            limitYDp + 2.dp
         }
 
-        // Bold white solid horizontal average line across the week + endpoint dot
-        val avgY = baseY - (average.toFloat() / safeMax).coerceIn(0f, 1f) * plotH
-        drawLine(
-            color = NothingColors.White,
-            start = Offset(0f, avgY),
-            end = Offset(size.width - 5.dp.toPx(), avgY),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawCircle(
-            color = NothingColors.White,
-            radius = 3.5.dp.toPx(),
-            center = Offset(size.width - 3.5.dp.toPx(), avgY)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cols = values.size.coerceAtLeast(1)
+            val padTopPx = padTop.toPx()
+            val padBottomPx = padBottom.toPx()
+            val plotHPx = (size.height - padTopPx - padBottomPx).coerceAtLeast(1f)
+            val colW = size.width / cols
+            val barW = (colW * 0.28f).coerceIn(3.dp.toPx(), 7.dp.toPx())
+
+            // Baseline
+            val baseY = padTopPx + plotHPx
+            drawLine(
+                color = NothingColors.White.copy(alpha = 0.14f),
+                start = Offset(0f, baseY),
+                end = Offset(size.width, baseY),
+                strokeWidth = 1.dp.toPx()
+            )
+
+            // Subtle solid red daily cap reference line
+            val limitY = baseY - limitFrac * plotHPx
+            drawLine(
+                color = NothingColors.Red.copy(alpha = 0.65f),
+                start = Offset(0f, limitY),
+                end = Offset(size.width, limitY),
+                strokeWidth = 1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            // 7 subtle vertical day bars
+            for (i in 0 until cols) {
+                val isFuture = isFutureFlags.getOrElse(i) { false }
+                val v = if (isFuture) 0 else values[i]
+                val h = (v.toFloat() / safeMax).coerceIn(0f, 1f) * plotHPx
+                val left = i * colW + (colW - barW) / 2f
+                if (h > 1.dp.toPx()) {
+                    drawRoundRect(
+                        color = NothingColors.White.copy(alpha = 0.24f),
+                        topLeft = Offset(left, baseY - h),
+                        size = Size(barW, h),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                    )
+                } else {
+                    drawCircle(
+                        color = NothingColors.White.copy(alpha = if (isFuture) 0.06f else 0.18f),
+                        radius = barW * 0.42f,
+                        center = Offset(left + barW / 2f, baseY - barW * 0.7f)
+                    )
+                }
+            }
+
+            // Bold white solid horizontal average line across the week + endpoint dot
+            val avgY = baseY - (average.toFloat() / safeMax).coerceIn(0f, 1f) * plotHPx
+            drawLine(
+                color = NothingColors.White,
+                start = Offset(0f, avgY),
+                end = Offset(size.width - 5.dp.toPx(), avgY),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = NothingColors.White,
+                radius = 3.5.dp.toPx(),
+                center = Offset(size.width - 3.5.dp.toPx(), avgY)
+            )
+        }
+
+        // Crisp monospace cap threshold label right-aligned beside the red reference line
+        Text(
+            text = "CAP $limit",
+            fontFamily = NothingFonts.Mono,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+            color = NothingColors.Red.copy(alpha = 0.90f),
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = labelOffsetY.coerceAtLeast(0.dp))
+                .background(NothingColors.Surface1.copy(alpha = 0.80f), RoundedCornerShape(3.dp))
+                .padding(horizontal = 3.dp)
         )
     }
 }

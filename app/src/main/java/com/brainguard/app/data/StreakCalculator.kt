@@ -6,8 +6,11 @@ import java.time.YearMonth
 /**
  * Pure Kotlin streak engine for NekoNap:
  * - Streak starts at 0 and climbs day 1, day 2, day 3... for each day strictly UNDER dailyLimit (totalReels < dailyLimit).
+ * - Untracked days (`entry == null` on or after `setupEpochDay`) intentionally count as `HIT`:
+ *   if no reels were logged, `totalReels` is 0 (< `dailyLimit`), so abstaining or staying off short-form feeds counts as a win.
  * - Hitting or exceeding dailyLimit consumes 1 of 2 monthly streak savers (freezes).
  * - 2 streak savers per calendar month, automatically refilled on the 1st of each month.
+ * - Monthly saver balance is derived purely from Room history (never stored in DataStore, avoiding double-charges).
  * - If no streak savers remain, the whole streak resets to 0 immediately (no win-back).
  * - All-time bestStreak is always preserved.
  */

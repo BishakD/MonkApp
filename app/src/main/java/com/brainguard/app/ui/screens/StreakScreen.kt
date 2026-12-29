@@ -58,12 +58,12 @@ import java.util.Locale
 fun StreakScreen(
     snapshot: StreakSnapshot,
     dailyLimit: Int,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    today: LocalDate = LocalDate.now()
 ) {
     val context = LocalContext.current
     val backInteraction = remember { MutableInteractionSource() }
 
-    val today = LocalDate.now()
     val yearMonth = YearMonth.from(today)
     val monthTitle = yearMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault()).uppercase()
     val firstDay = yearMonth.atDay(1)

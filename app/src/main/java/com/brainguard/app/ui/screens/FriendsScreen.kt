@@ -5,10 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,22 +53,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,12 +75,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -93,11 +84,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brainguard.app.BrainGuardApp
-import com.brainguard.app.R
 import com.brainguard.app.data.ApiResult
 import com.brainguard.app.data.AuthSession
 import com.brainguard.app.data.DailyStatEntity
@@ -106,37 +95,41 @@ import com.brainguard.app.data.FriendsDashboard
 import com.brainguard.app.data.FriendsRules
 import com.brainguard.app.data.LeaderboardEntry
 import com.brainguard.app.data.PendingRequestData
-import com.brainguard.app.ui.components.InteractiveNekoCat
-import com.brainguard.app.ui.components.ConnectedToggleGroup
-import com.brainguard.app.ui.components.Cream3DButton
 import com.brainguard.app.ui.components.DarkCard
-import com.brainguard.app.ui.components.ExpressiveSegmentedSurface
-import com.brainguard.app.ui.components.SegmentPosition
+import com.brainguard.app.ui.components.InteractiveNekoCat
+import com.brainguard.app.ui.components.NothingButtonStyle
+import com.brainguard.app.ui.components.NothingPillButton
+import com.brainguard.app.ui.components.NothingSegmentedPill
+import com.brainguard.app.ui.components.NothingSwitch
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
-import com.brainguard.app.ui.theme.BrainColors
+import com.brainguard.app.ui.theme.NothingColors
+import com.brainguard.app.ui.theme.NothingFonts
+import com.brainguard.app.ui.theme.NothingMotion
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val FriendsSheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
 private enum class AuthMode(val label: String) {
     REGISTER("Create account"),
     LOGIN("Sign in")
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FriendsScreen(
     app: BrainGuardApp,
     todayReels: Int,
     dailyLimit: Int,
     currentStreak: Int,
-    allDays: List<DailyStatEntity>
+    allDays: List<DailyStatEntity>,
+    today: LocalDate = LocalDate.now()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val scheme = MaterialTheme.colorScheme
     val scroll = rememberScrollState()
 
     val session by app.authStore.sessionFlow.collectAsState()
@@ -163,23 +156,8 @@ fun FriendsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
+            .background(NothingColors.Black)
     ) {
-        // Warm obsidian-amber ambient glow matching TodayScreen
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            BrainColors.AmbientGlowSoft,
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -189,15 +167,15 @@ fun FriendsScreen(
         ) {
             Spacer(Modifier.height(10.dp))
 
-            // Minimal Header: "Friends" + single circular Add Friend button (no manual sync button!)
+            // Minimal Header: "Friends" + single circular Add Friend button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = "Friends",
-                    fontFamily = com.brainguard.app.ui.theme.NothingFonts.Heading,
-                    color = scheme.onSurface,
+                    fontFamily = NothingFonts.Heading,
+                    color = NothingColors.White,
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Normal,
                     letterSpacing = 0.sp,
@@ -210,10 +188,10 @@ fun FriendsScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .expressivePressScale(addInteraction, 0.92f)
+                            .expressivePressScale(addInteraction, NothingMotion.PRESS_SCALE)
                             .clip(CircleShape)
-                            .background(BrainColors.SurfaceElevated.copy(alpha = 0.95f))
-                            .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                            .background(NothingColors.Surface1)
+                            .border(1.dp, NothingColors.Hairline, CircleShape)
                             .clickable(
                                 interactionSource = addInteraction,
                                 indication = null,
@@ -226,22 +204,25 @@ fun FriendsScreen(
                         Icon(
                             imageVector = Icons.Rounded.PersonAdd,
                             contentDescription = "Add or invite friend",
-                            tint = scheme.onSurface,
+                            tint = NothingColors.White,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(BrainColors.HealthyGreen.copy(alpha = 0.14f))
+                            .clip(CircleShape)
+                            .background(NothingColors.Surface1)
+                            .border(1.dp, NothingColors.Hairline, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "No email needed",
-                            color = BrainColors.HealthyGreen,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "NO EMAIL NEEDED",
+                            fontFamily = NothingFonts.Mono,
+                            color = NothingColors.GreyDim,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.0.sp
                         )
                     }
                 }
@@ -249,7 +230,7 @@ fun FriendsScreen(
 
             if (!isConfigured) {
                 Spacer(Modifier.height(12.dp))
-                DarkCard(containerColor = com.brainguard.app.ui.theme.NothingColors.Surface2) {
+                DarkCard(containerColor = NothingColors.Surface1) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(14.dp)
@@ -257,13 +238,14 @@ fun FriendsScreen(
                         Icon(
                             Icons.Rounded.Shield,
                             contentDescription = null,
-                            tint = BrainColors.WarningOrange,
+                            tint = NothingColors.Yellow,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = "Backend not linked yet. Local tracking works normally — add your Supabase URL & anon key to activate Friends.",
-                            color = BrainColors.CreamTop,
+                            fontFamily = NothingFonts.Sans,
+                            color = NothingColors.White,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
                         )
@@ -273,21 +255,24 @@ fun FriendsScreen(
 
             bannerMessage?.let { msg ->
                 Spacer(Modifier.height(10.dp))
-                val bg = if (bannerIsError) BrainColors.AlertRed.copy(alpha = 0.16f) else BrainColors.HealthyGreen.copy(alpha = 0.15f)
-                val fg = if (bannerIsError) BrainColors.AlertRed else BrainColors.HealthyGreen
+                val bg = if (bannerIsError) NothingColors.RedSubtle else NothingColors.Surface1
+                val borderCol = if (bannerIsError) NothingColors.Red.copy(alpha = 0.55f) else NothingColors.HairlineStrong
+                val fg = if (bannerIsError) NothingColors.Red else NothingColors.White
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(bg)
+                        .border(1.dp, borderCol, RoundedCornerShape(16.dp))
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
                     Text(
                         text = msg,
+                        fontFamily = NothingFonts.Sans,
                         color = fg,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
@@ -307,7 +292,10 @@ fun FriendsScreen(
 
             AnimatedContent(
                 targetState = session,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                transitionSpec = {
+                    fadeIn(tween(NothingMotion.CROSSFADE_MS, easing = NothingMotion.StandardEase)) togetherWith
+                        fadeOut(tween(NothingMotion.CROSSFADE_MS, easing = NothingMotion.StandardEase))
+                },
                 label = "friendsAuthState"
             ) { activeSession ->
                 if (activeSession == null) {
@@ -337,6 +325,7 @@ fun FriendsScreen(
                         dailyLimit = dailyLimit,
                         currentStreak = currentStreak,
                         allDays = allDays,
+                        today = today,
                         onPrevDay = {
                             if (selectedDaysAgo < 6) {
                                 performCrispHaptic(context)
@@ -385,7 +374,7 @@ fun FriendsScreen(
         }
     }
 
-    // Add / Invite Friend Bottom Sheet (holds Friend Code + Add Input + Outgoing Requests)
+    // Add / Invite Friend Bottom Sheet
     if (showInviteSheet && session != null) {
         InviteFriendSheet(
             session = session!!,
@@ -540,15 +529,23 @@ fun FriendsScreen(
         var nameInput by remember { mutableStateOf(session!!.profile.displayName) }
         AlertDialog(
             onDismissRequest = { showDisplayNameDialog = false },
-            containerColor = BrainColors.SurfaceElevated,
-            title = { Text("Display name", color = scheme.onSurface, fontWeight = FontWeight.Bold) },
+            containerColor = NothingColors.Surface1,
+            title = {
+                Text(
+                    "Display name",
+                    fontFamily = NothingFonts.Heading,
+                    color = NothingColors.White,
+                    fontWeight = FontWeight.Normal
+                )
+            },
             text = {
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { nameInput = it.take(28) },
-                    label = { Text("Shown to friends") },
+                    label = { Text("Shown to friends", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
                     singleLine = true,
-                    colors = monkFieldColors()
+                    colors = nothingFieldColors(),
+                    shape = RoundedCornerShape(16.dp)
                 )
             },
             confirmButton = {
@@ -570,7 +567,13 @@ fun FriendsScreen(
                         showDisplayNameDialog = false
                     }
                 ) {
-                    Text("Save", color = scheme.primary, fontWeight = FontWeight.Bold)
+                    Text(
+                        "SAVE",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.White,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.0.sp
+                    )
                 }
             },
             dismissButton = {
@@ -578,7 +581,12 @@ fun FriendsScreen(
                     performCrispHaptic(context)
                     showDisplayNameDialog = false
                 }) {
-                    Text("Cancel", color = scheme.onSurfaceVariant)
+                    Text(
+                        "CANCEL",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
+                        letterSpacing = 1.0.sp
+                    )
                 }
             }
         )
@@ -586,16 +594,12 @@ fun FriendsScreen(
 
     // Friend 7-day comparison sheet
     selectedFriend?.let { friend ->
-        val myId = (cachedDashboard?.myProfile ?: session?.profile)?.id.orEmpty()
-        val friendIds = cachedDashboard?.acceptedFriends.orEmpty().map { it.profile.id }
-        val avatarIdx = FriendsRules.assignDistinctAvatarIndices(myId, friendIds)[friend.profile.id]
-            ?: FriendsRules.avatarIndexFor(friend.profile.id)
         FriendDetailSheet(
             friend = friend,
-            avatarIndex = avatarIdx,
             myTodayReels = todayReels,
             myDailyLimit = dailyLimit,
             allDays = allDays,
+            today = today,
             onDismiss = { selectedFriend = null },
             onRemove = {
                 val id = friend.profile.id
@@ -638,6 +642,7 @@ private fun LeaderboardFriendsContent(
     dailyLimit: Int,
     currentStreak: Int,
     allDays: List<DailyStatEntity>,
+    today: LocalDate,
     onPrevDay: () -> Unit,
     onNextDay: () -> Unit,
     onOpenInvite: () -> Unit,
@@ -647,8 +652,6 @@ private fun LeaderboardFriendsContent(
     onDeclineRequest: (PendingRequestData) -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
-    val today = LocalDate.now()
     val targetLocalDate = today.minusDays(selectedDaysAgo.toLong())
     val targetDateStr = targetLocalDate.toString()
     val todayDateStr = today.toString()
@@ -674,24 +677,16 @@ private fun LeaderboardFriendsContent(
         )
     }
 
-    val avatarMap = remember(myProfile.id, acceptedFriends, incoming) {
-        FriendsRules.assignDistinctAvatarIndices(
-            myId = myProfile.id,
-            friendIds = acceptedFriends.map { it.profile.id } + incoming.map { it.profile.id }
-        )
-    }
-
     // Show 3 invite slots when empty, down to 1 persistent invite row so user can always add more friends
     val inviteSlotCount = (3 - acceptedFriends.size).coerceAtLeast(1)
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        // Incoming requests pop straight in live — 1 tap to accept!
+        // Incoming requests pop straight in live — 1 tap to accept
         if (incoming.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 incoming.forEach { req ->
                     IncomingRequestStrip(
                         req = req,
-                        avatarIndex = avatarMap[req.profile.id] ?: FriendsRules.avatarIndexFor(req.profile.id),
                         onAccept = { onAcceptRequest(req) },
                         onDecline = { onDeclineRequest(req) }
                     )
@@ -715,8 +710,8 @@ private fun LeaderboardFriendsContent(
                     .alpha(if (canGoBack) 1f else 0.35f)
                     .expressivePressScale(prevInteraction, 0.90f)
                     .clip(CircleShape)
-                    .background(BrainColors.SurfaceElevated.copy(alpha = 0.85f))
-                    .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.Hairline, CircleShape)
                     .clickable(
                         interactionSource = prevInteraction,
                         indication = null,
@@ -727,21 +722,26 @@ private fun LeaderboardFriendsContent(
                 Icon(
                     Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                     contentDescription = "Previous day",
-                    tint = scheme.onSurface,
+                    tint = NothingColors.White,
                     modifier = Modifier.size(22.dp)
                 )
             }
 
             AnimatedContent(
                 targetState = dayLabel,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                transitionSpec = {
+                    fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)) togetherWith
+                        fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase))
+                },
                 label = "friendsDayLabel"
             ) { label ->
                 Text(
-                    text = label,
-                    color = scheme.onSurface,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold
+                    text = label.uppercase(),
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
                 )
             }
 
@@ -754,8 +754,8 @@ private fun LeaderboardFriendsContent(
                     .alpha(if (canGoForward) 1f else 0.35f)
                     .expressivePressScale(nextInteraction, 0.90f)
                     .clip(CircleShape)
-                    .background(BrainColors.SurfaceElevated.copy(alpha = 0.85f))
-                    .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                    .background(NothingColors.Surface1)
+                    .border(1.dp, NothingColors.Hairline, CircleShape)
                     .clickable(
                         interactionSource = nextInteraction,
                         indication = null,
@@ -766,7 +766,7 @@ private fun LeaderboardFriendsContent(
                 Icon(
                     Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = "Next day",
-                    tint = scheme.onSurface,
+                    tint = NothingColors.White,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -774,24 +774,19 @@ private fun LeaderboardFriendsContent(
 
         Spacer(Modifier.height(14.dp))
 
-        // Unified Ranked Leaderboard Card with subtle outer hairline finish
+        // Unified Ranked Leaderboard Card — flat Nothing OS AMOLED surface + 1dp hairline
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(Color.Black)
-                .border(
-                    1.dp,
-                    com.brainguard.app.ui.theme.NothingColors.HairlineStrong,
-                    RoundedCornerShape(26.dp)
-                )
+                .clip(RoundedCornerShape(24.dp))
+                .background(NothingColors.Surface1)
+                .border(1.dp, NothingColors.Hairline, RoundedCornerShape(24.dp))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 entries.forEachIndexed { idx, entry ->
                     LeaderboardRow(
                         rank = idx + 1,
                         entry = entry,
-                        avatarIndex = avatarMap[entry.id] ?: FriendsRules.avatarIndexFor(entry.id),
                         onClick = {
                             performCrispHaptic(context)
                             if (entry.isYou) {
@@ -803,8 +798,8 @@ private fun LeaderboardFriendsContent(
                     )
                     if (idx < entries.lastIndex || inviteSlotCount > 0) {
                         HorizontalDivider(
-                            color = com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = 0.10f),
-                            thickness = 0.75.dp
+                            color = NothingColors.Hairline,
+                            thickness = 1.dp
                         )
                     }
                 }
@@ -818,8 +813,8 @@ private fun LeaderboardFriendsContent(
                     )
                     if (slotIdx < inviteSlotCount - 1) {
                         HorizontalDivider(
-                            color = com.brainguard.app.ui.theme.NothingColors.White.copy(alpha = 0.09f),
-                            thickness = 0.75.dp
+                            color = NothingColors.Hairline,
+                            thickness = 1.dp
                         )
                     }
                 }
@@ -829,10 +824,11 @@ private fun LeaderboardFriendsContent(
         Spacer(Modifier.height(16.dp))
 
         Text(
-            text = "Fewest reels wins the day",
-            color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium
+            text = "FEWEST REELS WINS THE DAY",
+            fontFamily = NothingFonts.Mono,
+            color = NothingColors.TextDim,
+            fontSize = 10.sp,
+            letterSpacing = 1.3.sp
         )
     }
 }
@@ -841,20 +837,10 @@ private fun LeaderboardFriendsContent(
 private fun LeaderboardRow(
     rank: Int,
     entry: LeaderboardEntry,
-    avatarIndex: Int,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val rowBg = if (entry.isYou) {
-        Brush.horizontalGradient(
-            listOf(
-                BrainColors.CreamTop.copy(alpha = 0.11f),
-                BrainColors.AmbientGlowSoft.copy(alpha = 0.25f)
-            )
-        )
-    } else {
-        Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-    }
+    val rowBg = if (entry.isYou) NothingColors.Surface2 else Color.Transparent
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -873,13 +859,13 @@ private fun LeaderboardRow(
         Text(
             text = if (entry.isInactive) "–" else "$rank",
             color = when {
-                entry.isInactive -> BrainColors.TextMuted.copy(alpha = 0.45f)
-                entry.isYou -> Color.White
-                else -> BrainColors.TextMuted
+                entry.isInactive -> NothingColors.TextMuted
+                entry.isYou -> NothingColors.White
+                else -> NothingColors.TextDim
             },
-            fontFamily = com.brainguard.app.ui.theme.NothingFonts.Sans,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
+            fontFamily = NothingFonts.Mono,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
             style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(30.dp)
         )
@@ -888,9 +874,10 @@ private fun LeaderboardRow(
 
         Text(
             text = entry.displayName,
-            color = if (entry.isInactive) BrainColors.TextMuted.copy(alpha = 0.7f) else BrainColors.TextPrimary,
+            fontFamily = NothingFonts.Sans,
+            color = if (entry.isInactive) NothingColors.TextMuted else NothingColors.White,
             fontSize = 16.sp,
-            fontWeight = if (entry.isYou) FontWeight.Bold else FontWeight.SemiBold,
+            fontWeight = if (entry.isYou) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
@@ -898,18 +885,19 @@ private fun LeaderboardRow(
 
         if (entry.isInactive) {
             Text(
-                text = "Uninstalled",
-                color = BrainColors.TextMuted.copy(alpha = 0.6f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
+                text = "UNINSTALLED",
+                fontFamily = NothingFonts.Mono,
+                color = NothingColors.TextMuted,
+                fontSize = 10.sp,
+                letterSpacing = 0.8.sp
             )
         } else {
             Text(
                 text = "${entry.count}",
-                fontFamily = com.brainguard.app.ui.theme.NothingFonts.Sans,
-                color = if (rank == 1 && entry.count == 0) BrainColors.HealthyGreen else BrainColors.TextPrimary,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = NothingFonts.DotMatrix,
+                color = NothingColors.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Medium,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
@@ -937,15 +925,15 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(42.dp)
+                .size(40.dp)
                 .clip(CircleShape)
-                .background(BrainColors.SurfaceElevated)
-                .border(1.dp, BrainColors.SurfaceStroke, CircleShape)
+                .background(NothingColors.Surface2)
+                .border(1.dp, NothingColors.Hairline, CircleShape)
         ) {
             Icon(
                 Icons.Rounded.PersonAdd,
                 contentDescription = null,
-                tint = BrainColors.TextMuted,
+                tint = NothingColors.GreyDim,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -954,8 +942,9 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
 
         Text(
             text = "Invite a friend",
-            color = BrainColors.TextMuted,
-            fontSize = 15.5.sp,
+            fontFamily = NothingFonts.Sans,
+            color = NothingColors.GreyDim,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f)
         )
@@ -963,7 +952,7 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
         Icon(
             Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = BrainColors.TextMuted.copy(alpha = 0.7f),
+            tint = NothingColors.TextDim,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -972,32 +961,32 @@ private fun InvitePlaceholderRow(onClick: () -> Unit) {
 @Composable
 private fun IncomingRequestStrip(
     req: PendingRequestData,
-    avatarIndex: Int,
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
     val context = LocalContext.current
-    DarkCard(cornerRadius = 20.dp, containerColor = Color(0xFF0E0E0E)) {
+    DarkCard(cornerRadius = 20.dp, containerColor = NothingColors.Surface1) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, BrainColors.CreamTop.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = req.profile.displayName.ifBlank { req.profile.username },
-                    color = BrainColors.TextPrimary,
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.White,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "@${req.profile.username} invited you",
-                    color = BrainColors.CreamTop.copy(alpha = 0.85f),
-                    fontSize = 11.5.sp
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.TextDim,
+                    fontSize = 10.5.sp
                 )
             }
             IconButton(
@@ -1011,9 +1000,9 @@ private fun IncomingRequestStrip(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(BrainColors.HealthyGreen.copy(alpha = 0.2f))
+                        .background(NothingColors.White)
                 ) {
-                    Icon(Icons.Rounded.Check, contentDescription = "Accept", tint = BrainColors.HealthyGreen, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Check, contentDescription = "Accept", tint = NothingColors.Black, modifier = Modifier.size(18.dp))
                 }
             }
             IconButton(
@@ -1022,7 +1011,7 @@ private fun IncomingRequestStrip(
                     onDecline()
                 }
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Decline", tint = BrainColors.AlertRed, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Decline", tint = NothingColors.Red, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1041,35 +1030,39 @@ private fun InviteFriendSheet(
     onCancelOutgoing: (PendingRequestData) -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     var codeInput by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = BrainColors.SurfaceDark
+        shape = FriendsSheetShape,
+        containerColor = NothingColors.Surface1,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
             Text(
                 "Add or Invite a Friend",
-                color = BrainColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontFamily = NothingFonts.Heading,
+                color = NothingColors.White,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Normal
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 "Share your code or enter a friend's 8-character code — requests sync automatically in real time.",
-                color = BrainColors.TextSecondary,
-                fontSize = 12.5.sp
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.GreyDim,
+                fontSize = 13.sp,
+                lineHeight = 18.sp
             )
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
             // Your Friend Code Card
             Row(
@@ -1077,24 +1070,25 @@ private fun InviteFriendSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(BrainColors.ObsidianBg)
-                    .border(1.dp, BrainColors.SurfaceStroke, RoundedCornerShape(18.dp))
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.Hairline, RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "YOUR FRIEND CODE",
-                        color = scheme.onSurfaceVariant,
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 1.2.sp
                     )
                     Text(
                         text = FriendsRules.formatFriendCode(session.profile.friendCode).ifBlank { "--------" },
-                        color = BrainColors.CreamTop,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
                         letterSpacing = 1.5.sp
                     )
                 }
@@ -1102,19 +1096,19 @@ private fun InviteFriendSheet(
                     performCrispHaptic(context)
                     onCopyCode(session.profile.friendCode)
                 }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = scheme.primary)
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = NothingColors.White)
                 }
                 IconButton(onClick = {
                     performCrispHaptic(context)
                     onShareCode(session.profile.friendCode)
                 }) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share code", tint = scheme.primary)
+                    Icon(Icons.Rounded.Share, contentDescription = "Share code", tint = NothingColors.White)
                 }
                 IconButton(onClick = {
                     performCrispHaptic(context, strong = true)
                     onRotateCode()
                 }) {
-                    Icon(Icons.Rounded.Autorenew, contentDescription = "Regenerate code", tint = scheme.onSurfaceVariant)
+                    Icon(Icons.Rounded.Autorenew, contentDescription = "Regenerate code", tint = NothingColors.GreyDim)
                 }
             }
 
@@ -1123,23 +1117,24 @@ private fun InviteFriendSheet(
             OutlinedTextField(
                 value = codeInput,
                 onValueChange = { codeInput = FriendsRules.normalizeFriendCode(it) },
-                label = { Text("Enter friend's code") },
-                placeholder = { Text("MNK48Q2X", fontFamily = FontFamily.Monospace) },
+                label = { Text("Enter friend's code", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
+                placeholder = { Text("MNK48Q2X", fontFamily = NothingFonts.Mono) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Characters,
                     keyboardType = KeyboardType.Ascii
                 ),
-                colors = monkFieldColors(),
+                colors = nothingFieldColors(),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
-            Cream3DButton(
+            NothingPillButton(
                 text = if (submitting) "Sending…" else "Add friend",
-                leadingIcon = Icons.Rounded.PersonAdd,
+                style = NothingButtonStyle.PRIMARY_INVERTED,
+                height = 50.dp,
                 enabled = !submitting && codeInput.length == 8,
                 strongHaptic = true,
                 onClick = {
@@ -1148,16 +1143,19 @@ private fun InviteFriendSheet(
                         if (success) codeInput = ""
                         submitting = false
                     }
-                }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
 
             if (outgoingRequests.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Sent Requests",
-                    color = BrainColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    "SENT REQUESTS",
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.TextDim,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp
                 )
                 Spacer(Modifier.height(6.dp))
                 outgoingRequests.forEach { req ->
@@ -1169,7 +1167,8 @@ private fun InviteFriendSheet(
                     ) {
                         Text(
                             text = "${req.profile.displayName.ifBlank { req.profile.username }} (@${req.profile.username})",
-                            color = BrainColors.TextPrimary,
+                            fontFamily = NothingFonts.Sans,
+                            color = NothingColors.White,
                             fontSize = 13.sp,
                             modifier = Modifier.weight(1f)
                         )
@@ -1180,13 +1179,13 @@ private fun InviteFriendSheet(
                             },
                             modifier = Modifier.size(28.dp)
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel request", tint = BrainColors.AlertRed, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel request", tint = NothingColors.Red, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -1206,33 +1205,37 @@ private fun AccountPrivacySheet(
     onDeleteAccount: () -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     val profile = session.profile
+    val groupShape = RoundedCornerShape(20.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = BrainColors.SurfaceDark
+        shape = FriendsSheetShape,
+        containerColor = NothingColors.Surface1,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         profile.displayName.ifBlank { profile.username },
-                        color = BrainColors.TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontFamily = NothingFonts.Heading,
+                        color = NothingColors.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Normal
                     )
                     Text(
-                        "@${profile.username} · $currentStreak day streak",
-                        color = scheme.primary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        "@${profile.username} · ${currentStreak}D STREAK",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.0.sp
                     )
                 }
                 TextButton(onClick = {
@@ -1241,105 +1244,142 @@ private fun AccountPrivacySheet(
                 }) {
                     Text(
                         FriendsRules.formatFriendCode(profile.friendCode),
-                        fontFamily = FontFamily.Monospace,
-                        color = BrainColors.CreamTop,
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.FIRST,
-                    onClick = onEditDisplayName,
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Edit, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text("Display name", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text(profile.displayName.ifBlank { profile.username }, color = scheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1)
-                    }
-                }
-
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.MIDDLE,
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    FriendsToggleRow(
-                        title = "Auto-accept friend codes",
-                        subtitle = "Anyone with your code joins instantly",
-                        checked = profile.autoAcceptFriends,
-                        onCheckedChange = onToggleAutoAccept
-                    )
-                }
-
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.MIDDLE,
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    FriendsToggleRow(
-                        title = "Share IG / YT breakdown",
-                        subtitle = "Off by default — only totals share",
-                        checked = profile.sharePlatformBreakdown,
-                        onCheckedChange = onToggleShareBreakdown
-                    )
-                }
-
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.MIDDLE,
-                    onClick = onSignOut,
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text("Sign out", color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("Keeps local stats", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                }
-
-                ExpressiveSegmentedSurface(
-                    position = SegmentPosition.LAST,
-                    onClick = onDeleteAccount,
-                    containerColor = scheme.surfaceContainerLow
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(Icons.Rounded.DeleteOutline, null, tint = BrainColors.AlertRed, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            if (deleteConfirmArmed) "Tap again to delete cloud account" else "Delete account & cloud data",
-                            color = BrainColors.AlertRed,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (deleteConfirmArmed) {
-                            Text("Confirm", color = BrainColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(groupShape)
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.Hairline, groupShape)
+            ) {
+                val editInt = remember { MutableInteractionSource() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .expressivePressScale(editInt, 0.985f)
+                        .clickable(interactionSource = editInt, indication = null) {
+                            performCrispHaptic(context)
+                            onEditDisplayName()
                         }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, null, tint = NothingColors.White, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Display name",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        profile.displayName.ifBlank { profile.username },
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
+                        fontSize = 11.5.sp,
+                        maxLines = 1
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = NothingColors.Hairline)
+
+                FriendsToggleRow(
+                    title = "Auto-accept friend codes",
+                    subtitle = "Anyone with your code joins instantly",
+                    checked = profile.autoAcceptFriends,
+                    onCheckedChange = onToggleAutoAccept
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = NothingColors.Hairline)
+
+                FriendsToggleRow(
+                    title = "Share IG / YT breakdown",
+                    subtitle = "Off by default — only totals share",
+                    checked = profile.sharePlatformBreakdown,
+                    onCheckedChange = onToggleShareBreakdown
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = NothingColors.Hairline)
+
+                val signOutInt = remember { MutableInteractionSource() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .expressivePressScale(signOutInt, 0.985f)
+                        .clickable(interactionSource = signOutInt, indication = null) {
+                            performCrispHaptic(context)
+                            onSignOut()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = NothingColors.White, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Sign out",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "KEEPS LOCAL",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.TextDim,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = NothingColors.Hairline)
+
+                val deleteInt = remember { MutableInteractionSource() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .expressivePressScale(deleteInt, 0.985f)
+                        .clickable(interactionSource = deleteInt, indication = null) {
+                            performCrispHaptic(context, strong = true)
+                            onDeleteAccount()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = NothingColors.Red, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        if (deleteConfirmArmed) "Tap again to delete cloud account" else "Delete account & cloud data",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.Red,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (deleteConfirmArmed) {
+                        Text(
+                            "CONFIRM",
+                            fontFamily = NothingFonts.Mono,
+                            color = NothingColors.Red,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -1355,7 +1395,6 @@ private fun SignedOutAuthContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val scheme = MaterialTheme.colorScheme
 
     var mode by remember { mutableStateOf(AuthMode.REGISTER) }
     var username by remember { mutableStateOf("") }
@@ -1374,35 +1413,36 @@ private fun SignedOutAuthContent(
         Spacer(Modifier.height(4.dp))
         Text(
             text = "Scroll less, together",
-            color = scheme.onSurface,
-            fontSize = 21.sp,
-            fontWeight = FontWeight.ExtraBold
+            fontFamily = NothingFonts.Heading,
+            color = NothingColors.White,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Normal
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = "No email, phone, or Google login. Just a unique username and a strong password.",
-            color = scheme.onSurfaceVariant,
+            fontFamily = NothingFonts.Sans,
+            color = NothingColors.GreyDim,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 10.dp)
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
-        ConnectedToggleGroup(
-            options = AuthMode.entries,
-            selected = mode,
-            labelOf = { it.label },
-            onSelect = {
-                mode = it
+        NothingSegmentedPill(
+            options = AuthMode.entries.map { it.label },
+            selectedIndex = AuthMode.entries.indexOf(mode).coerceAtLeast(0),
+            onSelect = { idx ->
+                mode = AuthMode.entries[idx]
                 localHint = null
             }
         )
 
         Spacer(Modifier.height(14.dp))
 
-        DarkCard {
+        DarkCard(containerColor = NothingColors.Surface1) {
             Column(modifier = Modifier.padding(16.dp)) {
                 OutlinedTextField(
                     value = username,
@@ -1410,14 +1450,14 @@ private fun SignedOutAuthContent(
                         username = raw.lowercase().filter { it.isLetterOrDigit() || it == '_' }.take(20)
                         localHint = null
                     },
-                    label = { Text("Username (unique)") },
-                    prefix = { Text("@", color = scheme.primary, fontWeight = FontWeight.Bold) },
+                    label = { Text("Username (unique)", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
+                    prefix = { Text("@", color = NothingColors.White, fontFamily = NothingFonts.Mono, fontWeight = FontWeight.Bold) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
                         keyboardType = KeyboardType.Ascii
                     ),
-                    colors = monkFieldColors(),
+                    colors = nothingFieldColors(),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1427,9 +1467,9 @@ private fun SignedOutAuthContent(
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { displayName = it.take(28) },
-                        label = { Text("Display name (optional)") },
+                        label = { Text("Display name (optional)", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
                         singleLine = true,
-                        colors = monkFieldColors(),
+                        colors = nothingFieldColors(),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1442,7 +1482,13 @@ private fun SignedOutAuthContent(
                         password = it
                         localHint = null
                     },
-                    label = { Text(if (mode == AuthMode.REGISTER) "Password (10+ chars)" else "Password") },
+                    label = {
+                        Text(
+                            if (mode == AuthMode.REGISTER) "Password (10+ chars)" else "Password",
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 11.sp
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -1454,11 +1500,11 @@ private fun SignedOutAuthContent(
                             Icon(
                                 if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = "Toggle password visibility",
-                                tint = scheme.onSurfaceVariant
+                                tint = NothingColors.GreyDim
                             )
                         }
                     },
-                    colors = monkFieldColors(),
+                    colors = nothingFieldColors(),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1474,10 +1520,10 @@ private fun SignedOutAuthContent(
                         repeat(3) { idx ->
                             val filled = idx < strength
                             val barColor = when {
-                                !filled -> BrainColors.SurfaceHighest
-                                strength == 1 -> BrainColors.AlertRed
-                                strength == 2 -> BrainColors.WarningOrange
-                                else -> BrainColors.HealthyGreen
+                                !filled -> NothingColors.Surface3
+                                strength == 1 -> NothingColors.Red
+                                strength == 2 -> NothingColors.Yellow
+                                else -> NothingColors.White
                             }
                             Box(
                                 modifier = Modifier
@@ -1490,13 +1536,14 @@ private fun SignedOutAuthContent(
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = when (strength) {
-                                0, 1 -> "Weak"
-                                2 -> "Good"
-                                else -> "Strong"
+                                0, 1 -> "WEAK"
+                                2 -> "GOOD"
+                                else -> "STRONG"
                             },
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontFamily = NothingFonts.Mono,
+                            color = NothingColors.GreyDim,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -1505,38 +1552,40 @@ private fun SignedOutAuthContent(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = err,
-                        color = BrainColors.AlertRed,
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.Red,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                Cream3DButton(
+                NothingPillButton(
                     text = when {
                         submitting -> "Please wait…"
                         mode == AuthMode.REGISTER -> "Create account"
                         else -> "Sign in"
                     },
+                    style = NothingButtonStyle.PRIMARY_INVERTED,
                     enabled = !submitting && isConfigured,
                     strongHaptic = true,
-                    height = 54.dp,
+                    height = 50.dp,
                     onClick = {
                         val userErr = FriendsRules.validateUsername(username)
                         if (userErr != null) {
                             localHint = userErr
-                            return@Cream3DButton
+                            return@NothingPillButton
                         }
                         if (mode == AuthMode.REGISTER) {
                             val passErr = FriendsRules.validatePassword(password, username)
                             if (passErr != null) {
                                 localHint = passErr
-                                return@Cream3DButton
+                                return@NothingPillButton
                             }
                         } else if (password.isBlank()) {
                             localHint = "Enter your password"
-                            return@Cream3DButton
+                            return@NothingPillButton
                         }
                         submitting = true
                         scope.launch {
@@ -1553,7 +1602,8 @@ private fun SignedOutAuthContent(
                             }
                             submitting = false
                         }
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 if (mode == AuthMode.LOGIN) {
@@ -1565,13 +1615,14 @@ private fun SignedOutAuthContent(
                         },
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
-                        Icon(Icons.Rounded.Key, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Key, contentDescription = null, tint = NothingColors.GreyDim, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "Forgot password? Use recovery key",
-                            color = scheme.primary,
+                            fontFamily = NothingFonts.Sans,
+                            color = NothingColors.GreyDim,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -1587,19 +1638,28 @@ private fun FriendsToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = scheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = scheme.onSurfaceVariant, fontSize = 11.5.sp)
+            Text(
+                title,
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.White,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                subtitle,
+                fontFamily = NothingFonts.Mono,
+                color = NothingColors.TextDim,
+                fontSize = 10.sp
+            )
         }
-        com.brainguard.app.ui.components.NothingSwitch(
+        NothingSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
@@ -1617,15 +1677,21 @@ private fun RecoveryKeyDialog(
 
     AlertDialog(
         onDismissRequest = { if (acknowledged) onDismiss() },
-        containerColor = BrainColors.SurfaceElevated,
+        containerColor = NothingColors.Surface1,
         title = {
-            Text("Save Your Recovery Key", color = BrainColors.TextPrimary, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "Save Your Recovery Key",
+                fontFamily = NothingFonts.Heading,
+                color = NothingColors.White,
+                fontWeight = FontWeight.Normal
+            )
         },
         text = {
             Column {
                 Text(
                     "Since NekoNap does not use email or phone login, this key is shown ONLY ONCE and is the sole way to reset a forgotten password.",
-                    color = BrainColors.TextSecondary,
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.GreyDim,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
@@ -1635,20 +1701,20 @@ private fun RecoveryKeyDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(BrainColors.ObsidianBg)
-                        .border(1.dp, BrainColors.CreamOutline, RoundedCornerShape(16.dp))
+                        .background(NothingColors.Black)
+                        .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(16.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = recoveryKey,
-                        color = BrainColors.CreamTop,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        color = NothingColors.White,
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onCopy) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy recovery key", tint = BrainColors.CreamTop)
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy recovery key", tint = NothingColors.White)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1672,9 +1738,18 @@ private fun RecoveryKeyDialog(
                             performCrispHaptic(context)
                             acknowledged = it
                         },
-                        colors = CheckboxDefaults.colors(checkedColor = BrainColors.CreamTop, checkmarkColor = BrainColors.EspressoInk)
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = NothingColors.White,
+                            checkmarkColor = NothingColors.Black,
+                            uncheckedColor = NothingColors.TextDim
+                        )
                     )
-                    Text("I saved this recovery key somewhere safe", color = BrainColors.TextPrimary, fontSize = 12.5.sp)
+                    Text(
+                        "I saved this recovery key somewhere safe",
+                        fontFamily = NothingFonts.Sans,
+                        color = NothingColors.White,
+                        fontSize = 12.5.sp
+                    )
                 }
             }
         },
@@ -1687,9 +1762,11 @@ private fun RecoveryKeyDialog(
                 }
             ) {
                 Text(
-                    "Done",
-                    color = if (acknowledged) BrainColors.CreamTop else BrainColors.TextMuted,
-                    fontWeight = FontWeight.Bold
+                    "DONE",
+                    fontFamily = NothingFonts.Mono,
+                    color = if (acknowledged) NothingColors.White else NothingColors.TextMuted,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp
                 )
             }
         }
@@ -1714,28 +1791,37 @@ private fun ResetPasswordSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = BrainColors.SurfaceDark
+        shape = FriendsSheetShape,
+        containerColor = NothingColors.Surface1,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
-            Text("Reset Password", color = BrainColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-            Spacer(Modifier.height(4.dp))
+            Text(
+                "Reset Password",
+                fontFamily = NothingFonts.Heading,
+                color = NothingColors.White,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Normal
+            )
+            Spacer(Modifier.height(6.dp))
             Text(
                 "Enter your username and one-time recovery key to set a new password.",
-                color = BrainColors.TextSecondary,
-                fontSize = 12.5.sp
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.GreyDim,
+                fontSize = 13.sp
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' }.take(20) },
-                label = { Text("Username") },
+                label = { Text("Username", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
                 singleLine = true,
-                colors = monkFieldColors(),
+                colors = nothingFieldColors(),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1743,9 +1829,9 @@ private fun ResetPasswordSheet(
             OutlinedTextField(
                 value = recoveryKey,
                 onValueChange = { recoveryKey = it.uppercase().take(19) },
-                label = { Text("Recovery key (MONK-XXXX-XXXX-XXXX)") },
+                label = { Text("Recovery key (MONK-XXXX-XXXX-XXXX)", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
                 singleLine = true,
-                colors = monkFieldColors(),
+                colors = nothingFieldColors(),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1753,32 +1839,34 @@ private fun ResetPasswordSheet(
             OutlinedTextField(
                 value = newPassword,
                 onValueChange = { newPassword = it },
-                label = { Text("New password (10+ chars)") },
+                label = { Text("New password (10+ chars)", fontFamily = NothingFonts.Mono, fontSize = 11.sp) },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                colors = monkFieldColors(),
+                colors = nothingFieldColors(),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
             localErr?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = BrainColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(it, fontFamily = NothingFonts.Sans, color = NothingColors.Red, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
-            Spacer(Modifier.height(16.dp))
-            Cream3DButton(
+            Spacer(Modifier.height(18.dp))
+            NothingPillButton(
                 text = if (submitting) "Resetting…" else "Update password",
+                style = NothingButtonStyle.PRIMARY_INVERTED,
+                height = 50.dp,
                 enabled = !submitting,
                 strongHaptic = true,
                 onClick = {
                     val uErr = FriendsRules.validateUsername(username)
                     if (uErr != null) {
                         localErr = uErr
-                        return@Cream3DButton
+                        return@NothingPillButton
                     }
                     val pErr = FriendsRules.validatePassword(newPassword, username)
                     if (pErr != null) {
                         localErr = pErr
-                        return@Cream3DButton
+                        return@NothingPillButton
                     }
                     submitting = true
                     scope.launch {
@@ -1791,9 +1879,10 @@ private fun ResetPasswordSheet(
                         }
                         submitting = false
                     }
-                }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -1802,20 +1891,19 @@ private fun ResetPasswordSheet(
 @Composable
 private fun FriendDetailSheet(
     friend: FriendCardData,
-    avatarIndex: Int,
     myTodayReels: Int,
     myDailyLimit: Int,
     allDays: List<DailyStatEntity>,
+    today: LocalDate,
     onDismiss: () -> Unit,
     onRemove: () -> Unit,
     onBlock: () -> Unit
 ) {
     val context = LocalContext.current
-    val today = LocalDate.now()
     val myByDate = remember(allDays) { allDays.associateBy { LocalDate.ofEpochDay(it.epochDay).toString() } }
     val friendByDate = remember(friend.weekHistory) { friend.weekHistory.associateBy { it.statDate } }
     val dates = remember(today) { (6 downTo 0).map { today.minusDays(it.toLong()) } }
-    val maxVal = remember(dates, friendByDate, myByDate, myTodayReels) {
+    val maxVal = remember(dates, friendByDate, myByDate, myTodayReels, today) {
         val peaks = dates.flatMap { d ->
             val key = d.toString()
             listOf(
@@ -1833,39 +1921,47 @@ private fun FriendDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = BrainColors.SurfaceDark
+        shape = FriendsSheetShape,
+        containerColor = NothingColors.Surface1,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        friend.profile.displayName.ifBlank { friend.profile.username },
-                        color = if (friendInactive) BrainColors.TextMuted else BrainColors.TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        if (friendInactive) {
-                            buildString {
-                                append("Uninstalled")
-                                if (lastSeenLabel != null) append(" · Last active $lastSeenLabel")
-                            }
-                        } else {
-                            "@${friend.profile.username} · Streak ${friend.profile.currentStreak}d · Limit ${friend.profile.dailyLimit}"
-                        },
-                        color = if (friendInactive) BrainColors.TextMuted.copy(alpha = 0.75f) else BrainColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-            }
+            Text(
+                friend.profile.displayName.ifBlank { friend.profile.username },
+                fontFamily = NothingFonts.Heading,
+                color = if (friendInactive) NothingColors.TextMuted else NothingColors.White,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Normal
+            )
+            Text(
+                if (friendInactive) {
+                    buildString {
+                        append("UNINSTALLED")
+                        if (lastSeenLabel != null) append(" · LAST ACTIVE ${lastSeenLabel.uppercase()}")
+                    }
+                } else {
+                    "@${friend.profile.username} · ${friend.profile.currentStreak}D STREAK · CAP ${friend.profile.dailyLimit}"
+                },
+                fontFamily = NothingFonts.Mono,
+                color = if (friendInactive) NothingColors.TextMuted else NothingColors.TextDim,
+                fontSize = 10.sp,
+                letterSpacing = 0.8.sp
+            )
 
-            Spacer(Modifier.height(16.dp))
-            Text("Last 7 Days (You vs ${friend.profile.username})", color = BrainColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "LAST 7 DAYS",
+                fontFamily = NothingFonts.Mono,
+                color = NothingColors.TextDim,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp
+            )
             Spacer(Modifier.height(10.dp))
 
             Row(
@@ -1875,7 +1971,8 @@ private fun FriendDetailSheet(
                     .fillMaxWidth()
                     .height(120.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(BrainColors.ObsidianBg)
+                    .background(NothingColors.Black)
+                    .border(1.dp, NothingColors.Hairline, RoundedCornerShape(18.dp))
                     .padding(horizontal = 12.dp, vertical = 12.dp)
             ) {
                 dates.forEach { d ->
@@ -1894,57 +1991,72 @@ private fun FriendDetailSheet(
                                 modifier = Modifier
                                     .width(10.dp)
                                     .height((74 * myFrac).dp)
-                                    .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                                    .background(BrainColors.CreamTop)
+                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                    .background(NothingColors.White)
                             )
                             Box(
                                 modifier = Modifier
                                     .width(10.dp)
                                     .height((74 * theirFrac).dp)
-                                    .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                                    .background(BrainColors.StreakOrange.copy(alpha = 0.85f))
+                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                    .background(NothingColors.Red)
                             )
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
                             d.dayOfWeek.name.take(1),
-                            color = if (d == today) BrainColors.CreamTop else BrainColors.TextMuted,
-                            fontSize = 10.sp,
+                            fontFamily = NothingFonts.Mono,
+                            color = if (d == today) NothingColors.White else NothingColors.TextDim,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    "■ You ($myTodayReels / $myDailyLimit today)",
-                    color = BrainColors.CreamTop,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    if (friendInactive) {
-                        "■ @${friend.profile.username} (Uninstalled)"
-                    } else {
-                        "■ @${friend.profile.username} (${friend.todayCount})"
-                    },
-                    color = if (friendInactive) BrainColors.TextMuted else BrainColors.StreakOrange,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(modifier = Modifier.size(7.dp).background(NothingColors.White, RoundedCornerShape(1.5.dp)))
+                    Text(
+                        "YOU ($myTodayReels / $myDailyLimit)",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.White,
+                        fontSize = 9.5.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(modifier = Modifier.size(7.dp).background(if (friendInactive) NothingColors.TextMuted else NothingColors.Red, RoundedCornerShape(1.5.dp)))
+                    Text(
+                        if (friendInactive) {
+                            "@${friend.profile.username} (OFF)"
+                        } else {
+                            "@${friend.profile.username} (${friend.todayCount})"
+                        },
+                        fontFamily = NothingFonts.Mono,
+                        color = if (friendInactive) NothingColors.TextMuted else NothingColors.GreyDim,
+                        fontSize = 9.5.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
             }
 
             if (todayEntry?.igReels != null || todayEntry?.ytReels != null) {
                 Spacer(Modifier.height(14.dp))
-                Text("Today's Breakdown (shared)", color = BrainColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "TODAY'S BREAKDOWN",
+                    fontFamily = NothingFonts.Mono,
+                    color = NothingColors.TextDim,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Instagram: ${todayEntry.igReels ?: 0} · YouTube Shorts: ${todayEntry.ytReels ?: 0} · Facebook: ${todayEntry.fbReels ?: 0} · Snapchat: ${todayEntry.snapReels ?: 0} · TikTok: ${todayEntry.tiktokReels ?: 0}",
-                    color = BrainColors.TextSecondary,
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.GreyDim,
                     fontSize = 12.sp,
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
@@ -1960,8 +2072,9 @@ private fun FriendDetailSheet(
                         .weight(1f)
                         .height(46.dp)
                         .expressivePressScale(removeInteraction, 0.96f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(BrainColors.SurfaceElevated)
+                        .clip(CircleShape)
+                        .background(NothingColors.Black)
+                        .border(1.dp, NothingColors.HairlineStrong, CircleShape)
                         .clickable(
                             interactionSource = removeInteraction,
                             indication = null,
@@ -1971,7 +2084,14 @@ private fun FriendDetailSheet(
                             }
                         )
                 ) {
-                    Text("Remove friend", color = BrainColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "REMOVE",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp
+                    )
                 }
 
                 val blockInteraction = remember { MutableInteractionSource() }
@@ -1982,8 +2102,9 @@ private fun FriendDetailSheet(
                         .weight(1f)
                         .height(46.dp)
                         .expressivePressScale(blockInteraction, 0.96f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(BrainColors.AlertRed.copy(alpha = 0.16f))
+                        .clip(CircleShape)
+                        .background(NothingColors.RedSubtle)
+                        .border(1.dp, NothingColors.Red.copy(alpha = 0.45f), CircleShape)
                         .clickable(
                             interactionSource = blockInteraction,
                             indication = null,
@@ -1993,25 +2114,34 @@ private fun FriendDetailSheet(
                             }
                         )
                 ) {
-                    Icon(Icons.Rounded.Block, null, tint = BrainColors.AlertRed, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Block, null, tint = NothingColors.Red, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Block", color = BrainColors.AlertRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "BLOCK",
+                        fontFamily = NothingFonts.Mono,
+                        color = NothingColors.Red,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp
+                    )
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
 
 @Composable
-private fun monkFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BrainColors.CreamTop,
-    unfocusedBorderColor = BrainColors.SurfaceStroke,
-    focusedLabelColor = BrainColors.CreamTop,
-    unfocusedLabelColor = BrainColors.TextMuted,
-    focusedTextColor = BrainColors.TextPrimary,
-    unfocusedTextColor = BrainColors.TextPrimary,
-    cursorColor = BrainColors.CreamTop
+private fun nothingFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = NothingColors.White,
+    unfocusedBorderColor = NothingColors.Hairline,
+    focusedContainerColor = NothingColors.Black,
+    unfocusedContainerColor = NothingColors.Black,
+    focusedLabelColor = NothingColors.White,
+    unfocusedLabelColor = NothingColors.TextDim,
+    focusedTextColor = NothingColors.White,
+    unfocusedTextColor = NothingColors.White,
+    cursorColor = NothingColors.White
 )
 
 private fun copyToClipboard(context: Context, label: String, value: String) {

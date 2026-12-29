@@ -49,20 +49,15 @@ class PreferencesStore(private val context: Context) {
         // Onboarding & streak
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val SETUP_EPOCH_DAY = longPreferencesKey("setup_epoch_day")
-        val FREEZES_LEFT = intPreferencesKey("freezes_left")
-        val LAST_REFILL_WEEK = longPreferencesKey("last_refill_week")
         val BEST_STREAK = intPreferencesKey("best_streak")
         val OVERLAY_X = intPreferencesKey("overlay_x")
         val OVERLAY_Y = intPreferencesKey("overlay_y")
         val PILL_HIDDEN_UNTIL = longPreferencesKey("pill_hidden_until")
         val SNOOZED_UNTIL = longPreferencesKey("snoozed_until")
-        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
-        val CALMER_MOTION = booleanPreferencesKey("calmer_motion")
     }
 
     val settingsFlow: Flow<GuardSettings> = context.dataStore.data.map { prefs ->
         val today = LocalDate.now()
-        val monthStartEpoch = StreakCalculator.monthStartOf(today).toEpochDay()
         val nowMillis = System.currentTimeMillis()
         val nowElapsed = readElapsedRealtime()
         val bootCount = readBootCount(context)
@@ -126,15 +121,11 @@ class PreferencesStore(private val context: Context) {
             sleepWindowBlockReels = prefs[Keys.SLEEP_WINDOW_BLOCK_REELS] ?: true,
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
             setupEpochDay = prefs[Keys.SETUP_EPOCH_DAY] ?: today.toEpochDay(),
-            freezesLeft = prefs[Keys.FREEZES_LEFT] ?: 2,
-            lastFreezeRefillWeekEpochDay = prefs[Keys.LAST_REFILL_WEEK] ?: monthStartEpoch,
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             overlayX = prefs[Keys.OVERLAY_X] ?: 0,
             overlayY = prefs[Keys.OVERLAY_Y] ?: 220,
             pillHiddenUntilMillis = prefs[Keys.PILL_HIDDEN_UNTIL] ?: 0L,
             snoozedUntilMillis = prefs[Keys.SNOOZED_UNTIL] ?: 0L,
-            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
-            calmerMotion = prefs[Keys.CALMER_MOTION] ?: false,
             strictLockAnchor = strictAnchor,
             reelsLockAnchor = reelsAnchor,
             dailyLimitAnchor = dailyAnchor
@@ -397,14 +388,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun markOnboardingCompleted() {
         val today = LocalDate.now()
-        val monthStartEpoch = StreakCalculator.monthStartOf(today).toEpochDay()
         context.dataStore.edit {
             it[Keys.ONBOARDING_DONE] = true
             if (it[Keys.SETUP_EPOCH_DAY] == null) {
                 it[Keys.SETUP_EPOCH_DAY] = today.toEpochDay()
-            }
-            if (it[Keys.LAST_REFILL_WEEK] == null) {
-                it[Keys.LAST_REFILL_WEEK] = monthStartEpoch
             }
         }
     }
@@ -416,26 +403,11 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun updateFreezeState(freezesLeft: Int, refillWeekEpochDay: Long) {
-        context.dataStore.edit {
-            it[Keys.FREEZES_LEFT] = freezesLeft.coerceIn(0, 2)
-            it[Keys.LAST_REFILL_WEEK] = refillWeekEpochDay
-        }
-    }
-
     suspend fun updateBestStreak(best: Int) {
         context.dataStore.edit { prefs ->
             val prev = prefs[Keys.BEST_STREAK] ?: 0
             if (best > prev) prefs[Keys.BEST_STREAK] = best
         }
-    }
-
-    suspend fun setUseDynamicColor(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
-    }
-
-    suspend fun setCalmerMotion(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.CALMER_MOTION] = enabled }
     }
 
     companion object {

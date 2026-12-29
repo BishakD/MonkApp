@@ -248,15 +248,15 @@ fun TodayScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Interactive NekoNap Pixel Cat Hero (tap-only calm poses; sleeps during Nap Mode)
+            // Interactive NekoNap Pixel Cat Hero (tap-only calm poses; sleeps during Nap Mode or Focus timer)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 InteractiveNekoCat(
-                    sleeping = monkModeOn,
+                    sleeping = monkModeOn || focusTimerActive,
                     lockedIn = false,
-                    alertMode = overLimit && !monkModeOn,
+                    alertMode = overLimit && !monkModeOn && !focusTimerActive,
                     areaHeight = 228.dp,
                     spriteScaleDp = 6.2.dp,
                     animate = isVisible

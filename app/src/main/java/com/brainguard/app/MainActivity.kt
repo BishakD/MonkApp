@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -184,7 +183,6 @@ private enum class SubScreen {
     APP_PICKER
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrainGuardRoot(
     app: BrainGuardApp,
@@ -340,10 +338,7 @@ private fun BrainGuardRoot(
         storedBestStreak = settings.bestStreak
     )
 
-    BrainGuardTheme(
-        useDynamicColor = settings.useDynamicColor,
-        calmerMotion = settings.calmerMotion
-    ) {
+    BrainGuardTheme {
         if (!settings.onboardingCompleted) {
             OnboardingScreen(
                 accessibilityOk = accessibilityOk,
@@ -367,8 +362,14 @@ private fun BrainGuardRoot(
             navigateBack()
         }
 
-        val spatialInt = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
-        val effectsFloat = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val spatialInt = tween<IntOffset>(
+            durationMillis = NothingMotion.EXPAND_MS,
+            easing = NothingMotion.DecelEase
+        )
+        val effectsFloat = tween<Float>(
+            durationMillis = NothingMotion.FAST_MS,
+            easing = NothingMotion.StandardEase
+        )
         val tabStateHolder = rememberSaveableStateHolder()
 
         AnimatedContent(
@@ -447,12 +448,8 @@ private fun BrainGuardRoot(
                                 scope.launch { app.prefs.togglePlatform(key, enabled) }
                             }
                         },
-                        onToggleDynamicColor = { enabled ->
-                            scope.launch { app.prefs.setUseDynamicColor(enabled) }
-                        },
-                        onToggleCalmerMotion = { enabled ->
-                            scope.launch { app.prefs.setCalmerMotion(enabled) }
-                        },
+                        onToggleDynamicColor = {},
+                        onToggleCalmerMotion = {},
                         onBack = navigateBack
                     )
                 }
@@ -656,7 +653,6 @@ private fun BrainGuardRoot(
                         BrainBottomNavBar(
                             selectedTab = selectedTab,
                             onSelect = selectTab,
-                            pagerPositionProvider = null,
                             friendsBadgeCount = incomingFriendCount,
                             focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
                             modifier = Modifier.align(Alignment.BottomCenter)
@@ -877,7 +873,8 @@ private fun StreakScreenHost(
     StreakScreen(
         snapshot = history.streakSnapshot,
         dailyLimit = dailyLimit,
-        onBack = onBack
+        onBack = onBack,
+        today = today
     )
 }
 
@@ -946,7 +943,8 @@ private fun ProgressScreenHost(
         allDays = history.allDays,
         todayPlatformCounts = todayPlatformCounts,
         streakSnapshot = history.streakSnapshot,
-        onOpenStreak = onOpenStreak
+        onOpenStreak = onOpenStreak,
+        today = today
     )
 }
 
@@ -964,6 +962,7 @@ private fun FriendsScreenHost(
         todayReels = history.todayReels,
         dailyLimit = dailyLimit,
         currentStreak = history.streakSnapshot.currentStreak,
-        allDays = history.allDays
+        allDays = history.allDays,
+        today = today
     )
 }

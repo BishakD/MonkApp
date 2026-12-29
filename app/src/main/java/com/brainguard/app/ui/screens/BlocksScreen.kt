@@ -189,10 +189,10 @@ fun BlocksScreen(
             }
         }
 
-        // 1. Nap Mode hero card — pure AMOLED hairline when idle, inverted solid white when active
+        // 1. Nap Mode hero card — Surface1 (#141414) hairline when idle, inverted solid white when active
         val napShape = RoundedCornerShape(24.dp)
-        val napBg = if (strictActive) NothingColors.White else NothingColors.Black
-        val napBorder = if (strictActive) NothingColors.White else NothingColors.HairlineStrong
+        val napBg = if (strictActive) NothingColors.White else NothingColors.Surface1
+        val napBorder = if (strictActive) NothingColors.White else NothingColors.Hairline
         val napPrimary = if (strictActive) NothingColors.Black else NothingColors.White
         val napSecondary = if (strictActive) NothingColors.Black.copy(alpha = 0.62f) else NothingColors.TextDim
 
@@ -412,7 +412,7 @@ fun BlocksScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(NothingColors.Black)
+                    .background(NothingColors.Surface1)
                     .border(1.dp, NothingColors.Hairline, RoundedCornerShape(20.dp))
                     .padding(horizontal = 16.dp, vertical = 18.dp)
             ) {
@@ -440,7 +440,7 @@ fun BlocksScreen(
 
         Spacer(Modifier.height(26.dp))
 
-        // 3. Sleep Window card — pure AMOLED black with crisp 1.dp hairline
+        // 3. Sleep Window card — Surface1 (#141414) with crisp 1.dp hairline
         NothingKicker(
             text = "Sleep",
             modifier = Modifier.padding(start = 2.dp, bottom = 10.dp)
@@ -451,7 +451,7 @@ fun BlocksScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(sleepCardShape)
-                .background(NothingColors.Black)
+                .background(NothingColors.Surface1)
                 .border(
                     1.dp,
                     if (sleepActiveNow) NothingColors.White.copy(alpha = 0.42f) else NothingColors.Hairline,
@@ -1054,7 +1054,7 @@ private fun RuleCardRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(NothingColors.Black)
+            .background(NothingColors.Surface1)
             .border(1.dp, NothingColors.Hairline, shape)
             .clickable(
                 enabled = !lockedByStrict,

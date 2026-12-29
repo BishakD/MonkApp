@@ -418,45 +418,6 @@ private fun PresetTileContent(
     }
 }
 
-@Composable
-private fun PresetTileRow(
-    preset: AmbientStarterMix,
-    isPlaying: Boolean,
-    onPlay: () -> Unit,
-    onDelete: (() -> Unit)?
-) {
-    val rowInt = remember(preset.id) { MutableInteractionSource() }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isPlaying) NothingColors.Surface3 else NothingColors.Black)
-            .clickable(interactionSource = rowInt, indication = null, onClick = onPlay)
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            PresetTileContent(preset = preset, isPlaying = isPlaying)
-        }
-        if (onDelete != null) {
-            val delInt = remember(preset.id) { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(34.dp)
-                    .clickable(interactionSource = delInt, indication = null, onClick = onDelete)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = "Delete preset",
-                    tint = NothingColors.TextDim,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
 /**
  * Functional Sleep Timer modal matching Nothing OS AMOLED design language.
  * Fades out and pauses all ambient soundtracks cleanly when the countdown ends.

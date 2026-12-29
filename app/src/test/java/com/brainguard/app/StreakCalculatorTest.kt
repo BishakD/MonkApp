@@ -133,4 +133,29 @@ class StreakCalculatorTest {
         assertEquals(1, first.freezesLeft) // Dec had 2 fresh savers, used 1 on Dec 25 -> 1 left
         assertEquals(StreakDayStatus.FROZEN, first.dayStatuses[LocalDate.of(2026, 12, 25)])
     }
+
+    @Test
+    fun untrackedDaysAfterSetupCountAsHitWithZeroReels() {
+        val today = LocalDate.of(2026, 12, 28)
+        val start = today.minusDays(3)
+        // Only setup day and today were logged; the 2 intervening days had 0 reels watched (no DB row).
+        val days = listOf(
+            DailyStatEntity(start.toEpochDay(), totalReels = 4, dailyLimitSnapshot = 10),
+            DailyStatEntity(today.toEpochDay(), totalReels = 2, dailyLimitSnapshot = 10)
+        )
+        val snap = StreakCalculator.calculate(
+            allDays = days,
+            currentDailyLimit = 10,
+            setupEpochDay = start.toEpochDay(),
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+            storedBestStreak = 0,
+            today = today
+        )
+        assertEquals(4, snap.currentStreak)
+        assertEquals(4, snap.bestStreak)
+        assertEquals(2, snap.freezesLeft)
+        assertEquals(StreakDayStatus.HIT, snap.dayStatuses[start.plusDays(1)])
+        assertEquals(StreakDayStatus.HIT, snap.dayStatuses[start.plusDays(2)])
+    }
 }
