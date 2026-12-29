@@ -1982,21 +1982,6 @@ private fun SharedTickHeroMergedPomodoroDial(
             modifier = Modifier
                 .size(HERO_DIAL_DIAMETER_DP)
                 .graphicsLayer { alpha = if (hideRing) 0f else 1f }
-                .drawBehind {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val scrimRadius = size.minDimension * 0.62f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to Color.Black.copy(alpha = 0.52f),
-                            0.58f to Color.Black.copy(alpha = 0.26f),
-                            1.0f to Color.Transparent,
-                            center = center,
-                            radius = scrimRadius
-                        ),
-                        radius = scrimRadius,
-                        center = center
-                    )
-                }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -3361,9 +3346,9 @@ private fun SwipeableMinimalTimerTile(
         // Foreground draggable tile
         val tileInteraction = remember { MutableInteractionSource() }
         val metaText = remember(preset.focusMinutes, preset.breakMinutes, preset.totalMinutes) {
-            val focusPart = "${preset.focusMinutes}m focus"
+            val focusPart = "${preset.focusMinutes}m"
             val totalPart = PomodoroSchedule.formatCompactDuration(preset.totalMinutes)
-            if (preset.breakMinutes > 0) "$focusPart  |  ${preset.breakMinutes}m break  |  $totalPart"
+            if (preset.breakMinutes > 0) "$focusPart  |  ${preset.breakMinutes}m  |  $totalPart"
             else "$focusPart  |  $totalPart"
         }
 

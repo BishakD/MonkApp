@@ -68,6 +68,7 @@ fun TodayScreen(
     todayReels: Int,
     dailyLimit: Int,
     currentStreak: Int,
+    todayFrozen: Boolean = false,
     strictLockUntilMillis: Long,
     reelsLockUntilMillis: Long = 0L,
     pillHidden: Boolean,
@@ -166,8 +167,9 @@ fun TodayScreen(
                             .padding(horizontal = 13.dp)
                     ) {
                         FlameGlyph(
+                            frozen = todayFrozen,
                             size = 15.dp,
-                            tint = if (currentStreak > 0) NothingColors.Yellow else NothingColors.TextDim
+                            tint = if (currentStreak > 0) null else NothingColors.TextDim
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(

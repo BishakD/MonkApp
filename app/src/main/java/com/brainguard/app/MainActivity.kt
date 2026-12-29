@@ -905,6 +905,7 @@ private fun TodayScreenHost(
         todayReels = history.todayReels,
         dailyLimit = dailyLimit,
         currentStreak = history.streakSnapshot.currentStreak,
+        todayFrozen = history.streakSnapshot.dayStatuses[today] == com.brainguard.app.data.StreakDayStatus.FROZEN,
         strictLockUntilMillis = strictLockUntilMillis,
         reelsLockUntilMillis = reelsLockUntilMillis,
         pillHidden = pillHidden,
