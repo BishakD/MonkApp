@@ -1,11 +1,17 @@
 package com.brainguard.app
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -170,6 +176,8 @@ class MainActivity : ComponentActivity() {
 
 private const val WIDGET_REFRESH_DEBOUNCE_MS = 350L
 private const val WIDGET_REFRESH_MIN_INTERVAL_MS = 1_500L
+private const val NOTIF_PROMPT_PREFS = "nekonap_runtime_prompts"
+private const val KEY_NOTIF_PROMPTED = "post_notifications_prompted_focus_friends"
 
 private enum class SubScreen {
     NONE,
@@ -256,6 +264,28 @@ private fun BrainGuardRoot(
         app.friendsSyncManager.setOnFriendsScreen(
             selectedTab == MainTab.FRIENDS && subScreen == SubScreen.NONE
         )
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // One-time prompt; permission state is checked directly by notification senders.
+    }
+
+    LaunchedEffect(selectedTab, settings.onboardingCompleted) {
+        if (!settings.onboardingCompleted) return@LaunchedEffect
+        if (selectedTab != MainTab.FOCUS && selectedTab != MainTab.FRIENDS) return@LaunchedEffect
+        if (!PermissionUtils.needsNotificationPermission()) return@LaunchedEffect
+        val alreadyGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (alreadyGranted) return@LaunchedEffect
+        val promptPrefs = context.getSharedPreferences(NOTIF_PROMPT_PREFS, Context.MODE_PRIVATE)
+        if (!promptPrefs.getBoolean(KEY_NOTIF_PROMPTED, false)) {
+            promptPrefs.edit().putBoolean(KEY_NOTIF_PROMPTED, true).apply()
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     var pickerBucket by remember { mutableStateOf(AppBucket.STRICT_MODE) }
     var editingRule by remember { mutableStateOf<BlockRuleEntity?>(null) }

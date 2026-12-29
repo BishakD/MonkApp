@@ -43,6 +43,7 @@ android {
     val ciStorePass = System.getenv("SIGNING_STORE_PASSWORD")
     val ciKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
     val ciKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+    val isCi = System.getenv("CI") == "true"
     val hasPersistentKeystore = !ciKeystorePath.isNullOrBlank() &&
         file(ciKeystorePath).exists() &&
         !ciStorePass.isNullOrBlank() &&
@@ -62,7 +63,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Clean production build type using com.brainguard.app (no .debug suffix)
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -80,6 +83,8 @@ android {
         }
         create("dist") {
             initWith(getByName("release"))
+            // Preserved .debug suffix ONLY so existing GitHub release users (NekoNap_v*.apk)
+            // receive seamless in-place upgrades without losing local Room/DataStore data.
             applicationIdSuffix = ".debug"
             isDebuggable = false
             isMinifyEnabled = true
@@ -87,8 +92,10 @@ android {
             matchingFallbacks += listOf("release")
             signingConfig = if (hasPersistentKeystore) {
                 signingConfigs.getByName("persistent")
-            } else {
+            } else if (!isCi) {
                 signingConfigs.getByName("debug")
+            } else {
+                null
             }
         }
     }
@@ -110,6 +117,44 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Fail CI dist builds/lint explicitly if persistent signing credentials are missing or invalid
+// instead of silently falling back to the debug keystore.
+gradle.taskGraph.whenReady {
+    val isCi = System.getenv("CI") == "true"
+    val runsDistTask = allTasks.any { task ->
+        task.path.startsWith(":app:") &&
+            task.name.contains("Dist") &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package") ||
+                task.name.startsWith("sign") ||
+                task.name.startsWith("validateSigning") ||
+                task.name.startsWith("lint"))
+    }
+    if (isCi && runsDistTask) {
+        val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+        val missing = mutableListOf<String>()
+        if (keystorePath.isNullOrBlank()) {
+            missing += "SIGNING_KEYSTORE_PATH (unset)"
+        } else if (!file(keystorePath).exists()) {
+            missing += "SIGNING_KEYSTORE_PATH (file not found: $keystorePath)"
+        }
+        if (System.getenv("SIGNING_STORE_PASSWORD").isNullOrBlank()) missing += "SIGNING_STORE_PASSWORD"
+        if (System.getenv("SIGNING_KEY_ALIAS").isNullOrBlank()) missing += "SIGNING_KEY_ALIAS"
+        if (System.getenv("SIGNING_KEY_PASSWORD").isNullOrBlank()) missing += "SIGNING_KEY_PASSWORD"
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Refusing to build/lint 'dist' in CI without a valid persistent signing keystore. " +
+                    "Missing or invalid: ${missing.joinToString(", ")}"
+            )
         }
     }
 }
@@ -150,5 +195,6 @@ dependencies {
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

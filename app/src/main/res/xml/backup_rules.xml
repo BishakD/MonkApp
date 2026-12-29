@@ -2,5 +2,5 @@
 <full-backup-content>
     <include domain="database" path="." />
     <include domain="file" path="datastore/" />
-    <!-- sharedpref (including monk_auth_secure.xml) is excluded by default when include rules are specified -->
+    <!-- sharedpref (including monk_auth_secure.xml) and file/ambient_cache/ are excluded by default when include rules are specified -->
 </full-backup-content>

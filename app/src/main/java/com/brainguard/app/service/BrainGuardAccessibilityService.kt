@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -436,8 +437,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         // Ignore horizontal-only scrolls (e.g., 1/3 photo carousel swipes inside a reel)
         var isVerticalScroll = false
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            val dx = kotlin.math.abs(event.scrollDeltaX)
-            val dy = kotlin.math.abs(event.scrollDeltaY)
+            val hasScrollDeltas = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            val rawDx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaX else 0
+            val rawDy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaY else 0
+            val dx = kotlin.math.abs(rawDx)
+            val dy = kotlin.math.abs(rawDy)
             if (dx > 0 && dy == 0) {
                 return
             }
@@ -453,10 +457,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     evtScrollClass.contains("listview")
                 )
             val isYtExplicitPagerClass = evtScrollClass.contains("reelrecycler") || evtScrollClass.contains("viewpager")
-            if (platform == TrackedPlatform.YOUTUBE && dy == 0 && !isYtExplicitPagerClass && (isYtNonPagerScroll || dx == 0)) {
+            val hasIndexChange = event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex
+            if (platform == TrackedPlatform.YOUTUBE &&
+                dy == 0 &&
+                !isYtExplicitPagerClass &&
+                (isYtNonPagerScroll || (hasScrollDeltas && dx == 0) || (!hasScrollDeltas && !hasIndexChange))
+            ) {
                 isVerticalScroll = false
             } else {
-                isVerticalScroll = dy > 0 || (event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex)
+                isVerticalScroll = dy > 0 || hasIndexChange
             }
             if (platform == TrackedPlatform.YOUTUBE && isVerticalScroll && !isYtNonPagerScroll) {
                 youtubeClickSuppressUntilMillis = 0L
@@ -464,16 +473,19 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             // Capture scroll index while confirmed inside a full-screen viewer.
             // On YouTube/Morphe, only accept real vertical scrolls or explicit pager classes so
             // layout passes / comments / carousels with scrollDeltaY == 0 never corrupt pendingScrollIndex.
+            // On API 26-27 (where scroll deltas are unavailable), fall back to fromIndex/toIndex changes.
             val verticalDeltaOk = if (platform == TrackedPlatform.YOUTUBE) {
                 !isYtNonPagerScroll &&
                     (event.itemCount <= 0 || event.toIndex < event.itemCount) &&
-                    (event.scrollDeltaY != 0 || (event.scrollDeltaX == 0 && isYtExplicitPagerClass))
+                    if (hasScrollDeltas) {
+                        rawDy != 0 || (rawDx == 0 && isYtExplicitPagerClass)
+                    } else {
+                        hasIndexChange
+                    }
             } else {
-                event.scrollDeltaY != 0
+                if (hasScrollDeltas) rawDy != 0 else hasIndexChange
             }
-            if (inReelViewerNow && event.fromIndex >= 0 && event.toIndex >= 0 &&
-                verticalDeltaOk && event.fromIndex != event.toIndex
-            ) {
+            if (inReelViewerNow && verticalDeltaOk && hasIndexChange) {
                 pendingScrollIndex = event.toIndex
             }
         }

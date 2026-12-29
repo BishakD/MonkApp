@@ -1,15 +1,22 @@
 # Preserve generic signatures, annotations, and enclosing info for Gson TypeToken & Room
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
 
-# Keep Room entities, DAOs, PreferencesStore, Friends models & enums (brainMood/BattleOutcome)
--keep class com.brainguard.app.data.** { *; }
+# Keep ONLY Gson-serialized DTOs so R8 can shrink/obfuscate SupabaseFriendsClient,
+# AuthSecureStore, FriendsSyncManager, and other data internals.
+-keep class com.brainguard.app.data.FriendProfile { *; }
+-keep class com.brainguard.app.data.FriendshipRow { *; }
+-keep class com.brainguard.app.data.FriendDailyStat { *; }
+-keep class com.brainguard.app.data.AuthSession { *; }
+-keep class com.brainguard.app.data.FriendsDashboard { *; }
+-keep class com.brainguard.app.data.FriendCardData { *; }
+-keep class com.brainguard.app.data.PendingRequestData { *; }
+-keep enum com.brainguard.app.data.BattleOutcome { *; }
 
-# Keep Gson-serialized Pomodoro & Ambient models (no @SerializedName; field names match JSON)
+# Keep Gson-serialized Pomodoro & Ambient DTOs (no @SerializedName; field names match JSON)
 -keep class com.brainguard.app.pomodoro.AmbientStarterMix { *; }
 -keep class com.brainguard.app.pomodoro.FocusTodoItem { *; }
 -keep class com.brainguard.app.pomodoro.PomodoroPreset { *; }
 -keep class com.brainguard.app.pomodoro.PomodoroActiveState { *; }
--keep class com.brainguard.app.pomodoro.PomodoroSegment { *; }
 -keep class com.brainguard.app.pomodoro.PomodoroStatus { *; }
 -keep class com.brainguard.app.pomodoro.PomodoroPhase { *; }
 

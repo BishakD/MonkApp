@@ -37,7 +37,7 @@ class Converters {
         BlockedAppEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class BrainGuardDatabase : RoomDatabase() {
@@ -80,7 +80,6 @@ abstract class BrainGuardDatabase : RoomDatabase() {
                     "brainguard.db"
                 )
                     .addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }

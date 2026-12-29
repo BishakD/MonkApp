@@ -1,5 +1,15 @@
 package com.brainguard.app.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,11 +35,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +54,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.NothingButtonStyle
 import com.brainguard.app.ui.components.NothingDotSubstrate
@@ -62,7 +82,46 @@ fun OnboardingScreen(
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
-    val grantedCount = listOf(accessibilityOk, overlayOk, batteryOk).count { it }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val needsNotifPermission = remember { PermissionUtils.needsNotificationPermission() }
+    var notifOk by remember {
+        mutableStateOf(
+            !needsNotifPermission ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var notifRequested by remember { mutableStateOf(false) }
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifOk = granted
+    }
+    DisposableEffect(lifecycleOwner, needsNotifPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                needsNotifPermission &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ) {
+                notifOk = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val totalSteps = if (needsNotifPermission) 4 else 3
+    val grantedCount = buildList {
+        add(accessibilityOk)
+        add(overlayOk)
+        add(batteryOk)
+        if (needsNotifPermission) add(notifOk)
+    }.count { it }
     val scrollState = rememberScrollState()
 
     Box(
@@ -94,15 +153,15 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(10.dp))
 
                 NothingKicker(
-                    text = "SYSTEM SETUP · $grantedCount / 3",
-                    dotColor = if (grantedCount == 3) NothingColors.Yellow else NothingColors.Red,
-                    pulsingDot = grantedCount < 3
+                    text = "SYSTEM SETUP · $grantedCount / $totalSteps",
+                    dotColor = if (grantedCount == totalSteps) NothingColors.Yellow else NothingColors.Red,
+                    pulsingDot = grantedCount < totalSteps
                 )
 
                 Spacer(Modifier.height(8.dp))
 
                 InteractiveNekoCat(
-                    lockedIn = grantedCount == 3,
+                    lockedIn = grantedCount == totalSteps,
                     areaHeight = 160.dp,
                     spriteScaleDp = 4.6.dp
                 )
@@ -130,9 +189,9 @@ fun OnboardingScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                // 3-step dot progress indicator
+                // Step dot progress indicator
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(3) { idx ->
+                    repeat(totalSteps) { idx ->
                         val lit = idx < grantedCount
                         Box(
                             modifier = Modifier
@@ -168,6 +227,40 @@ fun OnboardingScreen(
                     granted = batteryOk,
                     onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) }
                 )
+                if (needsNotifPermission) {
+                    Spacer(Modifier.height(10.dp))
+                    OnboardingPermRow(
+                        icon = Icons.Rounded.Notifications,
+                        title = "Notifications",
+                        subtitle = "Focus timer chimes, alarms & friend invites",
+                        granted = notifOk,
+                        onClick = {
+                            if (notifOk || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                return@OnboardingPermRow
+                            }
+                            val activity = context.findActivity()
+                            val permanentlyDenied = notifRequested &&
+                                activity != null &&
+                                !ActivityCompat.shouldShowRequestPermissionRationale(
+                                    activity,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            if (permanentlyDenied) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            } else {
+                                notifRequested = true
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
 
                 Spacer(Modifier.height(14.dp))
             }
@@ -175,7 +268,7 @@ fun OnboardingScreen(
             Spacer(Modifier.height(12.dp))
 
             NothingPillButton(
-                text = if (grantedCount == 3) "Start tracking" else "Continue anyway",
+                text = if (grantedCount == totalSteps) "Start tracking" else "Continue anyway",
                 onClick = {
                     performCrispHaptic(context, true)
                     onDone()
@@ -187,6 +280,12 @@ fun OnboardingScreen(
             Spacer(Modifier.height(6.dp))
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable
