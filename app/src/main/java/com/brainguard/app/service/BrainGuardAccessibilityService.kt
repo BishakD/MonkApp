@@ -686,7 +686,14 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
     private fun submitShadeVerify() {
         inspectExecutor.execute {
-            val topPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+            val root = try { rootInActiveWindow } catch (_: Exception) { null }
+            val topPkg = try {
+                root?.packageName?.toString()
+            } catch (_: Exception) {
+                null
+            } finally {
+                ReelDetector.recycleIfNeeded(root)
+            }
             if (topPkg == "com.android.systemui") {
                 mainHandler.post {
                     systemShadeOpen = true
@@ -701,27 +708,31 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private fun submitSettingsGuardCheck(pkg: String, eventClassName: String = "") {
         inspectExecutor.execute {
             val root = try { rootInActiveWindow } catch (_: Exception) { null }
-            val topPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
-            // Verify the active top window really is the Settings/Installer screen (never act on a background event)
-            if (topPkg != null && !BlockEvaluator.isSettingsOrInstallerPackage(topPkg)) return@execute
-            val targetPkg = topPkg ?: pkg
-            val trustedClass = if (topPkg == null || topPkg == pkg) eventClassName else ""
-            val viewIds = ArrayList<String>(32)
-            val text = collectLimitedText(root, viewIds)
-            if (BlockEvaluator.isProtectedSettingsScreen(
-                    packageName = targetPkg,
-                    screenTextJoined = text,
-                    viewIds = viewIds,
-                    screenClassName = trustedClass
-                )
-            ) {
-                mainHandler.post {
-                    val now = System.currentTimeMillis()
-                    if (now - lastEnforceActionMillis > 900L) {
-                        lastEnforceActionMillis = now
-                        performGlobalAction(GLOBAL_ACTION_BACK)
+            try {
+                val topPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
+                // Verify the active top window really is the Settings/Installer screen (never act on a background event)
+                if (topPkg != null && !BlockEvaluator.isSettingsOrInstallerPackage(topPkg)) return@execute
+                val targetPkg = topPkg ?: pkg
+                val trustedClass = if (topPkg == null || topPkg == pkg) eventClassName else ""
+                val viewIds = ArrayList<String>(32)
+                val text = collectLimitedText(root, viewIds)
+                if (BlockEvaluator.isProtectedSettingsScreen(
+                        packageName = targetPkg,
+                        screenTextJoined = text,
+                        viewIds = viewIds,
+                        screenClassName = trustedClass
+                    )
+                ) {
+                    mainHandler.post {
+                        val now = System.currentTimeMillis()
+                        if (now - lastEnforceActionMillis > 900L) {
+                            lastEnforceActionMillis = now
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        }
                     }
                 }
+            } finally {
+                ReelDetector.recycleIfNeeded(root)
             }
         }
     }
@@ -822,42 +833,47 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
-        val activeWinPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
+        val snapshot: ReelSnapshot
+        try {
+            val activeWinPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
 
-        if (activeWinPkg == "com.android.systemui") {
-            mainHandler.post {
-                systemShadeOpen = true
-                overlayController.hideLimitReminder()
-                overlayController.hidePill()
-                inReelViewerNow = false
-            }
-            return
-        }
-        if (activeWinPkg == packageName) {
-            return
-        }
-        if (activeWinPkg != null && activeWinPkg !in platform.packageNames) {
-            mainHandler.post {
-                if (activeTrackedPackage == pkg) {
-                    overlayController.hidePill()
+            if (activeWinPkg == "com.android.systemui") {
+                mainHandler.post {
+                    systemShadeOpen = true
                     overlayController.hideLimitReminder()
-                    reelTracker.onViewerClosed()
-                    youtubeTracker.onViewerClosed()
+                    overlayController.hidePill()
                     inReelViewerNow = false
-                    clearPendingScrollIndex(platform, pkg)
                 }
+                return
             }
-            return
-        }
+            if (activeWinPkg == packageName) {
+                return
+            }
+            if (activeWinPkg != null && activeWinPkg !in platform.packageNames) {
+                mainHandler.post {
+                    if (activeTrackedPackage == pkg) {
+                        overlayController.hidePill()
+                        overlayController.hideLimitReminder()
+                        reelTracker.onViewerClosed()
+                        youtubeTracker.onViewerClosed()
+                        inReelViewerNow = false
+                        clearPendingScrollIndex(platform, pkg)
+                    }
+                }
+                return
+            }
 
-        val snapshot = ReelDetector.inspect(
-            platform = platform,
-            root = root,
-            className = clsName,
-            screenHeightPx = screenHeightPx,
-            screenWidthPx = screenWidthPx,
-            packageName = pkg
-        )
+            snapshot = ReelDetector.inspect(
+                platform = platform,
+                root = root,
+                className = clsName,
+                screenHeightPx = screenHeightPx,
+                screenWidthPx = screenWidthPx,
+                packageName = pkg
+            )
+        } finally {
+            ReelDetector.recycleIfNeeded(root)
+        }
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         val bootCount = currentBootCount()

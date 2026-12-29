@@ -36,10 +36,8 @@ class BrainGuardApp : Application() {
         private set
     lateinit var friendsSyncManager: FriendsSyncManager
         private set
-    lateinit var pomodoroManager: PomodoroManager
-        private set
-    lateinit var ambientSoundManager: AmbientSoundManager
-        private set
+    val pomodoroManager: PomodoroManager by lazy { PomodoroManager.getInstance(this) }
+    val ambientSoundManager: AmbientSoundManager by lazy { AmbientSoundManager.getInstance(this) }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -56,8 +54,6 @@ class BrainGuardApp : Application() {
         authStore = AuthSecureStore(this)
         friendsClient = SupabaseFriendsClient(authStore, baseHttpClient = baseHttpClient)
         friendsSyncManager = FriendsSyncManager(this, this)
-        pomodoroManager = PomodoroManager.getInstance(this)
-        ambientSoundManager = AmbientSoundManager.getInstance(this)
         createNotificationChannel()
         seedDefaultRulesIfEmpty()
         appScope.launch {

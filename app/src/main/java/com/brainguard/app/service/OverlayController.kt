@@ -3,7 +3,10 @@ package com.brainguard.app.service
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -11,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -28,6 +32,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.brainguard.app.R
 import com.brainguard.app.data.BlockDecision
@@ -158,6 +163,22 @@ class OverlayController(
     private var countdownRunnable: Runnable? = null
     private var cooldownLeft = 0
     private var cooldownRunnable: Runnable? = null
+    private var screenStateReceiverRegistered = false
+    private var isScreenInteractive = true
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    handler.post { pauseBlockShieldTimers() }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    handler.post { resumeBlockShieldTimers() }
+                }
+            }
+        }
+    }
     private val audioManager by lazy { context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager }
     private var activeAudioFocusRequest: android.media.AudioFocusRequest? = null
     private val legacyAudioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
@@ -1862,7 +1883,6 @@ class OverlayController(
                 }
                 snoozeBtn = snooze
                 shell.addView(snooze)
-                startCooldownTick()
             } else if (decision.isStrictActive) {
                 val strictNote = TextView(context).apply {
                     text = "NAP MODE LOCKED — NO ENDING EARLY"
@@ -1928,7 +1948,15 @@ class OverlayController(
             runCatching {
                 windowManager.addView(root, params)
                 blockView = root
-                startCountdownTick()
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                isScreenInteractive = pm?.isInteractive ?: true
+                registerScreenStateReceiver()
+                if (isScreenInteractive) {
+                    startCountdownTick()
+                    if (snoozeBtn != null && decision.allowCooldownSnooze && !decision.isStrictActive) {
+                        startCooldownTick()
+                    }
+                }
             }
         }
     }
@@ -1945,10 +1973,8 @@ class OverlayController(
     }
 
     private fun hideBlockShieldInternal() {
-        countdownRunnable?.let { handler.removeCallbacks(it) }
-        cooldownRunnable?.let { handler.removeCallbacks(it) }
-        countdownRunnable = null
-        cooldownRunnable = null
+        pauseBlockShieldTimers()
+        unregisterScreenStateReceiver()
         abandonTransientAudioPause()
         blockView?.let { v -> runCatching { windowManager.removeView(v) } }
         blockView = null
@@ -1956,6 +1982,67 @@ class OverlayController(
         motivationText = null
         snoozeBtn = null
         activeDecision = null
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenStateReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenStateReceiverRegistered) return
+        runCatching { context.unregisterReceiver(screenStateReceiver) }
+        screenStateReceiverRegistered = false
+    }
+
+    private fun pauseBlockShieldTimers() {
+        countdownRunnable?.let { handler.removeCallbacks(it) }
+        cooldownRunnable?.let { handler.removeCallbacks(it) }
+        countdownRunnable = null
+        cooldownRunnable = null
+    }
+
+    private fun resumeBlockShieldTimers() {
+        val dec = activeDecision ?: return
+        if (blockView == null) return
+        val until = dec.unlockAtEpochMillis
+        if (until != null && System.currentTimeMillis() >= until) {
+            hideBlockShieldInternal()
+            return
+        }
+        countdownText?.text = formatRemaining(until)
+        if (dec.isStrictActive && until != null) {
+            val rem = (until - System.currentTimeMillis()).coerceAtLeast(0L)
+            motivationText?.text = BlockEvaluator.formatStudyMotivation(rem)
+        }
+        if (countdownRunnable == null) {
+            startCountdownTick()
+        }
+        val btn = snoozeBtn
+        if (btn != null && dec.allowCooldownSnooze && !dec.isStrictActive) {
+            if (cooldownLeft <= 0) {
+                btn.isEnabled = true
+                btn.text = "Snooze 5 minutes"
+                btn.setTextColor(Color.parseColor("#FFFFFF"))
+            } else {
+                btn.text = "Take a 5m break (wait ${cooldownLeft}s)"
+                if (cooldownRunnable == null) {
+                    startCooldownTick()
+                }
+            }
+        }
     }
 
     private fun requestTransientAudioPause() {
@@ -2000,8 +2087,13 @@ class OverlayController(
     }
 
     private fun startCountdownTick() {
+        countdownRunnable?.let { handler.removeCallbacks(it) }
         val r = object : Runnable {
             override fun run() {
+                if (!isScreenInteractive || blockView == null) {
+                    countdownRunnable = null
+                    return
+                }
                 val dec = activeDecision ?: return
                 val until = dec.unlockAtEpochMillis
                 if (until != null && System.currentTimeMillis() >= until) {
@@ -2021,11 +2113,17 @@ class OverlayController(
     }
 
     private fun startCooldownTick() {
+        cooldownRunnable?.let { handler.removeCallbacks(it) }
         val r = object : Runnable {
             override fun run() {
+                if (!isScreenInteractive || blockView == null) {
+                    cooldownRunnable = null
+                    return
+                }
                 cooldownLeft -= 1
                 val btn = snoozeBtn ?: return
                 if (cooldownLeft <= 0) {
+                    cooldownRunnable = null
                     btn.isEnabled = true
                     btn.text = "Snooze 5 minutes"
                     btn.setTextColor(Color.parseColor("#FFFFFF"))

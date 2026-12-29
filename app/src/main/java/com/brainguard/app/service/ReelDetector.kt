@@ -79,6 +79,22 @@ object ReelDetector {
         }
     }
 
+    private fun recycleAllUnique(
+        nodes: List<AccessibilityNodeInfo>,
+        exclude: AccessibilityNodeInfo
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || nodes.isEmpty()) return
+        val seen = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>(nodes.size)
+        )
+        for (i in 0 until nodes.size) {
+            val n = nodes[i]
+            if (n !== exclude && seen.add(n)) {
+                recycleIfNeeded(n)
+            }
+        }
+    }
+
     // Strict full-screen Reels pager IDs on Instagram (only these override non-reel page markers!)
     private val INSTAGRAM_STRICT_PAGER_IDS = listOf(
         "clips_viewer_view_pager",
@@ -610,6 +626,11 @@ object ReelDetector {
         // Single bounded BFS walk skipping hidden/offscreen tab fragments so Reels nodes aren't starved
         val maxNodes = if (platform == TrackedPlatform.INSTAGRAM) INSTAGRAM_MAX_NODES else MAX_NODES
         val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val acquiredNodes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(128)
+        } else {
+            null
+        }
         val igAncestorFlagsQueue = if (igFallbackExclusion != null) ArrayDeque<Int>() else null
         queue.add(root)
         igAncestorFlagsQueue?.add(0)
@@ -758,13 +779,9 @@ object ReelDetector {
                                 else -> 1
                             }
                             if (priority > bestPagerPriority) {
-                                val prevBest = bestPagerNode
                                 bestPagerPriority = priority
                                 bestPagerNode = node
                                 bestPagerRect.set(rect)
-                                if (prevBest != null && prevBest !== root) {
-                                    recycleIfNeeded(prevBest)
-                                }
                             }
                             if (pagerIndex == null) {
                                 node.collectionItemInfo?.let { item ->
@@ -821,17 +838,15 @@ object ReelDetector {
                     val count = node.childCount.coerceAtMost(24)
                     for (i in 0 until count) {
                         node.getChild(i)?.let {
+                            acquiredNodes?.add(it)
                             queue.add(it)
                             igAncestorFlagsQueue?.add(igChildFlags)
                         }
                     }
                 } finally {
-                    if (node !== root && node !== bestPagerNode) {
-                        recycleIfNeeded(node)
-                    }
+                    // Deferred to outer finally so bestPagerNode and children stay valid for helpers.
                 }
             }
-            recycleRemaining(queue, root, keep = bestPagerNode)
 
             val inViewer = when (platform) {
                 TrackedPlatform.YOUTUBE -> {
@@ -1010,11 +1025,11 @@ object ReelDetector {
                 pagerIndexFromPager = fromPager
             )
         } finally {
-            recycleRemaining(queue, root, keep = bestPagerNode)
-            if (bestPagerNode != null && bestPagerNode !== root) {
-                recycleIfNeeded(bestPagerNode)
-                bestPagerNode = null
+            queue.clear()
+            if (acquiredNodes != null) {
+                recycleAllUnique(acquiredNodes, root)
             }
+            bestPagerNode = null
         }
     }
 
@@ -1089,6 +1104,11 @@ object ReelDetector {
         val cardBucketPx = (screenHeightPx * 0.06f).toInt().coerceAtLeast(80)
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val acquiredNodes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(256)
+        } else {
+            null
+        }
         val zoneQueue = ArrayDeque<Boolean>()
         queue.add(root)
         zoneQueue.add(false)
@@ -1274,13 +1294,9 @@ object ReelDetector {
                                     else -> 1
                                 }
                                 if (priority > bestPagerPriority) {
-                                    val prevBest = bestPagerNode
                                     bestPagerPriority = priority
                                     bestPagerNode = node
                                     bestPagerRect.set(rect)
-                                    if (prevBest != null && prevBest !== root) {
-                                        recycleIfNeeded(prevBest)
-                                    }
                                 }
                             }
                         }
@@ -1305,17 +1321,15 @@ object ReelDetector {
                     val count = node.childCount.coerceAtMost(50)
                     for (i in (count - 1) downTo 0) {
                         node.getChild(i)?.let {
+                            acquiredNodes?.add(it)
                             queue.add(it)
                             zoneQueue.add(inNonPlayerZone)
                         }
                     }
                 } finally {
-                    if (node !== root && node !== bestPagerNode) {
-                        recycleIfNeeded(node)
-                    }
+                    // Deferred to outer finally so bestPagerNode and children stay valid for helpers.
                 }
             }
-            recycleRemaining(queue, root, keep = bestPagerNode)
 
             if (!isAccountOrProfileSurface && (
                     hasChannelSubscriberCue ||
@@ -1438,11 +1452,11 @@ object ReelDetector {
                 pagerIndexFromPager = fromPager
             )
         } finally {
-            recycleRemaining(queue, root, keep = bestPagerNode)
-            if (bestPagerNode != null && bestPagerNode !== root) {
-                recycleIfNeeded(bestPagerNode)
-                bestPagerNode = null
+            queue.clear()
+            if (acquiredNodes != null) {
+                recycleAllUnique(acquiredNodes, root)
             }
+            bestPagerNode = null
         }
     }
 
@@ -1714,7 +1728,12 @@ object ReelDetector {
         screenHeightPx: Int
     ): DominantPage? {
         var container = pager
-        var ownedContainer: AccessibilityNodeInfo? = null
+        var transferredWinner: AccessibilityNodeInfo? = null
+        val acquired = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(16)
+        } else {
+            null
+        }
         val containerRect = Rect(pagerRect)
 
         // Unwrap up to 2 nested full-screen pager wrappers (e.g. ViewPager2 -> internal RecyclerView -> pages)
@@ -1730,61 +1749,52 @@ object ReelDetector {
                 var visibleFullWidthCount = 0
                 val childRect = Rect()
 
-                try {
-                    val n = container.childCount.coerceAtMost(12)
-                    for (i in 0 until n) {
-                        val child = container.getChild(i) ?: continue
-                        if (!child.isVisibleToUser) {
-                            recycleIfNeeded(child)
-                            continue
-                        }
-                        child.getBoundsInScreen(childRect)
-                        if (childRect.width() < minChildW) {
-                            recycleIfNeeded(child)
-                            continue
-                        }
-                        val visTop = childRect.top.coerceIn(topBound, bottomBound)
-                        val visBottom = childRect.bottom.coerceIn(topBound, bottomBound)
-                        val visH = (visBottom - visTop).coerceAtLeast(0)
-                        if (visH <= 0) {
-                            recycleIfNeeded(child)
-                            continue
-                        }
-                        visibleFullWidthCount++
-                        val cov = visH.toFloat() / contH.toFloat()
-                        if (cov > bestCov) {
-                            recycleIfNeeded(bestChild)
-                            bestCov = cov
-                            bestChild = child
-                        } else {
-                            recycleIfNeeded(child)
-                        }
+                val n = container.childCount.coerceAtMost(12)
+                for (i in 0 until n) {
+                    val child = container.getChild(i) ?: continue
+                    acquired?.add(child)
+                    if (!child.isVisibleToUser) continue
+                    child.getBoundsInScreen(childRect)
+                    if (childRect.width() < minChildW) continue
+                    val visTop = childRect.top.coerceIn(topBound, bottomBound)
+                    val visBottom = childRect.bottom.coerceIn(topBound, bottomBound)
+                    val visH = (visBottom - visTop).coerceAtLeast(0)
+                    if (visH <= 0) continue
+                    visibleFullWidthCount++
+                    val cov = visH.toFloat() / contH.toFloat()
+                    if (cov > bestCov) {
+                        bestCov = cov
+                        bestChild = child
                     }
+                }
 
-                    val winner = bestChild ?: return null
+                val winner = bestChild ?: return null
 
-                    val cls = winner.className?.toString()?.lowercase().orEmpty()
-                    val isInnerPager = visibleFullWidthCount == 1 &&
-                        bestCov >= 0.90f &&
-                        (cls.contains("recyclerview") || cls.contains("viewpager"))
-                    if (isInnerPager) {
-                        recycleIfNeeded(ownedContainer)
-                        ownedContainer = winner
-                        container = winner
-                        winner.getBoundsInScreen(containerRect)
-                        bestChild = null
-                    } else {
-                        val result = DominantPage(winner, bestCov)
-                        bestChild = null // ownership transfers to caller
-                        return result
-                    }
-                } finally {
-                    recycleIfNeeded(bestChild)
+                val cls = winner.className?.toString()?.lowercase().orEmpty()
+                val isInnerPager = visibleFullWidthCount == 1 &&
+                    bestCov >= 0.90f &&
+                    (cls.contains("recyclerview") || cls.contains("viewpager"))
+                if (isInnerPager) {
+                    container = winner
+                    winner.getBoundsInScreen(containerRect)
+                } else {
+                    transferredWinner = winner
+                    return DominantPage(winner, bestCov)
                 }
             }
             return null
         } finally {
-            recycleIfNeeded(ownedContainer)
+            if (acquired != null) {
+                val seen = java.util.Collections.newSetFromMap(
+                    java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>(acquired.size)
+                )
+                for (i in 0 until acquired.size) {
+                    val n = acquired[i]
+                    if (n !== pager && n !== transferredWinner && seen.add(n)) {
+                        recycleIfNeeded(n)
+                    }
+                }
+            }
         }
     }
 
@@ -2482,6 +2492,11 @@ object ReelDetector {
         val bottomChromeCutoff = (screenHeightPx * 0.94f).toInt()
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val acquiredNodes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(128)
+        } else {
+            null
+        }
         queue.add(root)
         var visited = 0
         try {
@@ -2579,13 +2594,9 @@ object ReelDetector {
                         if (isPagerClass) {
                             val priority = if (nodeClass.contains("viewpager")) 2 else 1
                             if (priority > bestPagerPriority) {
-                                val prevBest = bestPagerNode
                                 bestPagerPriority = priority
                                 bestPagerNode = node
                                 bestPagerRect.set(rect)
-                                if (prevBest != null && prevBest !== root) {
-                                    recycleIfNeeded(prevBest)
-                                }
                             }
                         }
                         if (pagerIndex == null) {
@@ -2656,15 +2667,15 @@ object ReelDetector {
 
                     val count = node.childCount.coerceAtMost(24)
                     for (i in 0 until count) {
-                        node.getChild(i)?.let { queue.add(it) }
+                        node.getChild(i)?.let {
+                            acquiredNodes?.add(it)
+                            queue.add(it)
+                        }
                     }
                 } finally {
-                    if (node !== root && node !== bestPagerNode) {
-                        recycleIfNeeded(node)
-                    }
+                    // Deferred to outer finally so bestPagerNode and children stay valid for helpers.
                 }
             }
-            recycleRemaining(queue, root, keep = bestPagerNode)
 
             val inViewer = shouldCountAsMessengerReel(
                 isChatOrStory = isChatOrStory,
@@ -2752,11 +2763,11 @@ object ReelDetector {
                 pagerIndexFromPager = fromPager
             )
         } finally {
-            recycleRemaining(queue, root, keep = bestPagerNode)
-            if (bestPagerNode != null && bestPagerNode !== root) {
-                recycleIfNeeded(bestPagerNode)
-                bestPagerNode = null
+            queue.clear()
+            if (acquiredNodes != null) {
+                recycleAllUnique(acquiredNodes, root)
             }
+            bestPagerNode = null
         }
     }
 
