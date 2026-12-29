@@ -3,32 +3,38 @@ package com.brainguard.app.data
 import com.brainguard.app.BuildConfig
 import com.google.gson.Gson
 import com.google.gson.JsonArray
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight OkHttp + Gson client for Monk App's Supabase Free Tier backend.
+ * Lightweight OkHttp + Gson client for NekoNap's Supabase Free Tier backend.
  * Uses ONLY SUPABASE_URL and the publishable/anon key (never service_role).
- * Gracefully degrades when backend keys are not configured yet.
+ * Derives its HTTP client from the process-wide shared OkHttpClient so all
+ * network calls share one connection/thread pool and cache.
  */
 class SupabaseFriendsClient(
-    private val authStore: AuthSecureStore,
+    private val authStore: SessionStore,
     private val baseUrl: String = BuildConfig.SUPABASE_URL.trim().trimEnd('/'),
-    private val anonKey: String = BuildConfig.SUPABASE_ANON_KEY.trim()
+    private val anonKey: String = BuildConfig.SUPABASE_ANON_KEY.trim(),
+    baseHttpClient: OkHttpClient = defaultHttpClient()
 ) {
     private val gson = Gson()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val refreshMutex = Mutex()
 
-    private val http = OkHttpClient.Builder()
+    private val http = baseHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -170,34 +176,60 @@ class SupabaseFriendsClient(
         sharePlatformBreakdown: Boolean? = null
     ): ApiResult<FriendProfile> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext notConfigured()
-        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
         val body = JsonObject().apply {
             displayName?.let { addProperty("display_name", it.trim().take(28)) }
             autoAcceptFriends?.let { addProperty("auto_accept_friends", it) }
             sharePlatformBreakdown?.let { addProperty("share_platform_breakdown", it) }
         }
-        val url = "$baseUrl/rest/v1/profiles?id=eq.${session.userId}"
-        val req = Request.Builder()
-            .url(url)
-            .patch(body.toString().toRequestBody(jsonMedia))
-            .header("apikey", anonKey)
-            .header("Authorization", "Bearer ${session.accessToken}")
-            .header("Prefer", "return=representation")
-            .build()
+        val (_, raw) = executeAuthorized { session ->
+            Request.Builder()
+                .url("$baseUrl/rest/v1/profiles?id=eq.${session.userId}")
+                .patch(body.toString().toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Prefer", "return=representation")
+                .build()
+        }
 
-        when (val raw = executeJson(req)) {
+        when (raw) {
             is ApiResult.Success -> {
                 val arr = runCatching { gson.fromJson(raw.data, JsonArray::class.java) }.getOrNull()
                 val obj = arr?.firstOrNull()?.asJsonObject
                 val updated = obj?.let { gson.fromJson(it, FriendProfile::class.java) }
                 if (updated != null) {
                     authStore.updateProfile(updated)
+                    if (sharePlatformBreakdown == false) {
+                        clearPlatformBreakdownsNow(updated.id)
+                    }
                     ApiResult.Success(updated)
                 } else {
                     ApiResult.Error("Could not update profile.")
                 }
             }
             is ApiResult.Error -> raw
+        }
+    }
+
+    private suspend fun clearPlatformBreakdownsNow(userId: String) {
+        val clearPayload = JsonObject().apply {
+            add("ig_reels", JsonNull.INSTANCE)
+            add("yt_reels", JsonNull.INSTANCE)
+            add("fb_reels", JsonNull.INSTANCE)
+            add("snap_reels", JsonNull.INSTANCE)
+            add("tiktok_reels", JsonNull.INSTANCE)
+        }
+        val nonNullFilter =
+            "or=(ig_reels.not.is.null,yt_reels.not.is.null,fb_reels.not.is.null,snap_reels.not.is.null,tiktok_reels.not.is.null)"
+        // Matches 0 rows on DBs where the profiles opt-out trigger already scrubbed history,
+        // and immediately clears platform columns on older schemas without the trigger.
+        executeAuthorized { session ->
+            Request.Builder()
+                .url("$baseUrl/rest/v1/daily_stats_sync?user_id=eq.$userId&$nonNullFilter")
+                .patch(clearPayload.toString().toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Prefer", "return=minimal")
+                .build()
         }
     }
 
@@ -210,134 +242,195 @@ class SupabaseFriendsClient(
         rows: List<FriendDailyStat>
     ): ApiResult<Unit> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext notConfigured()
-        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
+        val todayRow = rows.firstOrNull { it.statDate == todayIsoDate }
+        val clampedTotal = todayReels.coerceIn(0, MAX_REEL_COUNT)
+        val clampedLimit = dailyLimit.coerceIn(1, MAX_REEL_COUNT)
+        val clampedStreak = currentStreak.coerceIn(0, MAX_STREAK_DAYS)
 
+        val (usedSession, rpcRes) = executeAuthorized { session ->
+            val shareBreakdown = session.profile.sharePlatformBreakdown
+            val rpcPayload = JsonObject().apply {
+                addProperty("p_stat_date", todayIsoDate)
+                addProperty("p_total_reels", clampedTotal)
+                addProperty("p_daily_limit", clampedLimit)
+                addProperty("p_current_streak", clampedStreak)
+                addProperty("p_monk_mood", mood.name)
+                addProperty("p_share_breakdown", shareBreakdown)
+                addNullableInt(this, "p_ig", if (shareBreakdown) todayRow?.igReels else null)
+                addNullableInt(this, "p_yt", if (shareBreakdown) todayRow?.ytReels else null)
+                addNullableInt(this, "p_fb", if (shareBreakdown) todayRow?.fbReels else null)
+                addNullableInt(this, "p_snap", if (shareBreakdown) todayRow?.snapReels else null)
+                addNullableInt(this, "p_tiktok", if (shareBreakdown) todayRow?.tiktokReels else null)
+            }
+            Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/sync_today_stats")
+                .post(rpcPayload.toString().toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .build()
+        }
+
+        when (rpcRes) {
+            is ApiResult.Success -> {
+                if (usedSession != null) {
+                    val cur = usedSession.profile
+                    if (cur.todayDate.isBlank() || todayIsoDate >= cur.todayDate) {
+                        authStore.updateProfile(
+                            cur.copy(
+                                monkMood = mood.name,
+                                dailyLimit = clampedLimit,
+                                currentStreak = clampedStreak,
+                                todayReels = clampedTotal,
+                                todayDate = todayIsoDate
+                            )
+                        )
+                    }
+                }
+                authStore.saveLastSyncedAt(System.currentTimeMillis())
+                ApiResult.Success(Unit)
+            }
+            is ApiResult.Error -> {
+                if (rpcRes.code == 404) {
+                    return@withContext pushDerivedStatsLegacyRest(
+                        todayReels = clampedTotal,
+                        dailyLimit = clampedLimit,
+                        currentStreak = clampedStreak,
+                        mood = mood,
+                        todayIsoDate = todayIsoDate,
+                        rows = rows
+                    )
+                }
+                rpcRes
+            }
+        }
+    }
+
+    private suspend fun pushDerivedStatsLegacyRest(
+        todayReels: Int,
+        dailyLimit: Int,
+        currentStreak: Int,
+        mood: BrainMood,
+        todayIsoDate: String,
+        rows: List<FriendDailyStat>
+    ): ApiResult<Unit> {
         val profilePatch = JsonObject().apply {
             addProperty("monk_mood", mood.name)
-            addProperty("daily_limit", dailyLimit.coerceIn(1, 5000))
-            addProperty("current_streak", currentStreak.coerceAtLeast(0))
-            addProperty("today_reels", todayReels.coerceAtLeast(0))
+            addProperty("daily_limit", dailyLimit)
+            addProperty("current_streak", currentStreak)
+            addProperty("today_reels", todayReels)
             addProperty("today_date", todayIsoDate)
         }
-        val patchReq = Request.Builder()
-            .url("$baseUrl/rest/v1/profiles?id=eq.${session.userId}")
-            .patch(profilePatch.toString().toRequestBody(jsonMedia))
-            .header("apikey", anonKey)
-            .header("Authorization", "Bearer ${session.accessToken}")
-            .header("Prefer", "return=representation")
-            .build()
-
-        when (val pRes = executeJson(patchReq)) {
+        val (_, pRes) = executeAuthorized { session ->
+            Request.Builder()
+                .url("$baseUrl/rest/v1/profiles?id=eq.${session.userId}")
+                .patch(profilePatch.toString().toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Prefer", "return=representation")
+                .build()
+        }
+        when (pRes) {
             is ApiResult.Success -> {
                 val arr = runCatching { gson.fromJson(pRes.data, JsonArray::class.java) }.getOrNull()
                 val updated = arr?.firstOrNull()?.let { gson.fromJson(it, FriendProfile::class.java) }
                 if (updated != null) authStore.updateProfile(updated)
             }
-            is ApiResult.Error -> return@withContext pRes
+            is ApiResult.Error -> return pRes
         }
 
         if (rows.isNotEmpty()) {
-            val nowIso = java.time.Instant.now().toString()
-            val payloadArray = JsonArray()
-            rows.forEach { row ->
-                val obj = JsonObject().apply {
-                    addProperty("user_id", row.userId)
-                    addProperty("stat_date", row.statDate)
-                    addProperty("total_reels", row.totalReels.coerceAtLeast(0))
-                    addProperty("daily_limit", row.dailyLimit.coerceIn(1, 5000))
-                    row.igReels?.let { addProperty("ig_reels", it.coerceAtLeast(0)) }
-                    row.ytReels?.let { addProperty("yt_reels", it.coerceAtLeast(0)) }
-                    row.fbReels?.let { addProperty("fb_reels", it.coerceAtLeast(0)) }
-                    row.snapReels?.let { addProperty("snap_reels", it.coerceAtLeast(0)) }
-                    row.tiktokReels?.let { addProperty("tiktok_reels", it.coerceAtLeast(0)) }
-                    addProperty("synced_at", nowIso)
+            val nowIso = Instant.now().toString()
+            val (_, sRes) = executeAuthorized { session ->
+                val shareBreakdown = session.profile.sharePlatformBreakdown
+                val payloadArray = JsonArray()
+                rows.forEach { row ->
+                    val obj = JsonObject().apply {
+                        addProperty("user_id", session.userId)
+                        addProperty("stat_date", row.statDate)
+                        addProperty("total_reels", row.totalReels.coerceIn(0, MAX_REEL_COUNT))
+                        addProperty("daily_limit", row.dailyLimit.coerceIn(1, MAX_REEL_COUNT))
+                        // Serialize explicit JSON null for disabled platform columns so opt-out clears DB values.
+                        addNullableInt(this, "ig_reels", if (shareBreakdown) row.igReels else null)
+                        addNullableInt(this, "yt_reels", if (shareBreakdown) row.ytReels else null)
+                        addNullableInt(this, "fb_reels", if (shareBreakdown) row.fbReels else null)
+                        addNullableInt(this, "snap_reels", if (shareBreakdown) row.snapReels else null)
+                        addNullableInt(this, "tiktok_reels", if (shareBreakdown) row.tiktokReels else null)
+                        addProperty("synced_at", nowIso)
+                    }
+                    payloadArray.add(obj)
                 }
-                payloadArray.add(obj)
+                Request.Builder()
+                    .url("$baseUrl/rest/v1/daily_stats_sync?on_conflict=user_id,stat_date")
+                    .post(payloadArray.toString().toRequestBody(jsonMedia))
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                    .build()
             }
-            val upsertReq = Request.Builder()
-                .url("$baseUrl/rest/v1/daily_stats_sync?on_conflict=user_id,stat_date")
-                .post(payloadArray.toString().toRequestBody(jsonMedia))
-                .header("apikey", anonKey)
-                .header("Authorization", "Bearer ${session.accessToken}")
-                .header("Prefer", "resolution=merge-duplicates,return=minimal")
-                .build()
-            when (val sRes = executeJson(upsertReq)) {
-                is ApiResult.Success -> {}
-                is ApiResult.Error -> return@withContext sRes
-            }
+            if (sRes is ApiResult.Error) return sRes
         }
 
         authStore.saveLastSyncedAt(System.currentTimeMillis())
-        ApiResult.Success(Unit)
+        return ApiResult.Success(Unit)
     }
 
     suspend fun fetchDashboard(myTodayReels: Int): ApiResult<FriendsDashboard> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext notConfigured()
-        val session = validSession() ?: return@withContext ApiResult.Error("Sign in required.", 401)
         val today = LocalDate.now()
         val fromDate = today.minusDays(6).toString()
+        val rpcBody = JsonObject().apply { addProperty("p_from_date", fromDate) }
 
-        // 1. Fetch visible profiles (RLS guarantees only self + accepted/pending friends)
-        val profilesRes = getRest("$baseUrl/rest/v1/profiles?select=*", session.accessToken)
-        if (profilesRes is ApiResult.Error) return@withContext profilesRes
-        val profileType = object : TypeToken<List<FriendProfile>>() {}.type
-        val profiles: List<FriendProfile> = gson.fromJson((profilesRes as ApiResult.Success).data, profileType) ?: emptyList()
+        val (session, rpcRes) = executeAuthorized { activeSession ->
+            Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/get_friends_dashboard")
+                .post(rpcBody.toString().toRequestBody(jsonMedia))
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer ${activeSession.accessToken}")
+                .build()
+        }
 
-        // 2. Fetch friendships involving me
-        val relRes = getRest("$baseUrl/rest/v1/friendships?select=*", session.accessToken)
-        if (relRes is ApiResult.Error) return@withContext relRes
-        val relType = object : TypeToken<List<FriendshipRow>>() {}.type
-        val relations: List<FriendshipRow> = gson.fromJson((relRes as ApiResult.Success).data, relType) ?: emptyList()
+        val rawJson = when (rpcRes) {
+            is ApiResult.Success -> rpcRes.data
+            is ApiResult.Error -> return@withContext rpcRes
+        }
+        val activeSession = session ?: return@withContext ApiResult.Error("Sign in required.", 401)
+        val parsed = runCatching {
+            gson.fromJson(rawJson, FriendsDashboardRpcResponse::class.java)
+        }.getOrNull() ?: return@withContext ApiResult.Error("Could not parse friends dashboard.")
 
-        // 3. Fetch last 7 days of derived stats (RLS guarantees only self + accepted friends)
-        val statsRes = getRest(
-            "$baseUrl/rest/v1/daily_stats_sync?select=*&stat_date=gte.$fromDate&order=stat_date.asc",
-            session.accessToken
-        )
-        if (statsRes is ApiResult.Error) return@withContext statsRes
-        val statsType = object : TypeToken<List<FriendDailyStat>>() {}.type
-        val stats: List<FriendDailyStat> = gson.fromJson((statsRes as ApiResult.Success).data, statsType) ?: emptyList()
-
-        val profileMap = profiles.associateBy { it.id }
-        val statsByUser = stats.groupBy { it.userId }
-        val myProfile = profileMap[session.userId] ?: session.profile
+        val myProfile = parsed.myProfile ?: activeSession.profile
         authStore.updateProfile(myProfile)
 
         val todayStr = today.toString()
-        val accepted = mutableListOf<FriendCardData>()
-        val incoming = mutableListOf<PendingRequestData>()
-        val outgoing = mutableListOf<PendingRequestData>()
-
-        for (rel in relations) {
-            val otherId = if (rel.userA == session.userId) rel.userB else rel.userA
-            val otherProfile = profileMap[otherId] ?: continue
-            when (rel.status) {
-                "accepted" -> {
-                    val hist = statsByUser[otherId].orEmpty()
-                    val friendToday = hist.firstOrNull { it.statDate == todayStr }?.totalReels
-                        ?: if (otherProfile.todayDate == todayStr) otherProfile.todayReels else 0
-                    accepted.add(
-                        FriendCardData(
-                            profile = otherProfile,
-                            todayCount = friendToday,
-                            weekHistory = hist,
-                            outcomeVsMe = FriendsRules.compareBattle(myTodayReels, friendToday)
-                        )
-                    )
-                }
-                "pending" -> {
-                    val isIncoming = rel.requesterId != session.userId
-                    val item = PendingRequestData(profile = otherProfile, incoming = isIncoming)
-                    if (isIncoming) incoming.add(item) else outgoing.add(item)
-                }
-            }
+        val accepted = parsed.acceptedFriends.map { row ->
+            val otherProfile = row.toFriendProfile()
+            val hist = row.weekHistory
+            val friendToday = resolveFriendTodayCount(
+                profile = otherProfile,
+                history = hist,
+                localToday = today,
+                localTodayStr = todayStr
+            )
+            FriendCardData(
+                profile = otherProfile,
+                todayCount = friendToday,
+                weekHistory = hist,
+                outcomeVsMe = FriendsRules.compareBattle(myTodayReels, friendToday)
+            )
         }
+
+        val incoming = parsed.incomingRequests
+            .map { PendingRequestData(profile = it, incoming = true) }
+            .sortedBy { it.profile.username }
+        val outgoing = parsed.outgoingRequests
+            .map { PendingRequestData(profile = it, incoming = false) }
+            .sortedBy { it.profile.username }
 
         val dashboard = FriendsDashboard(
             myProfile = myProfile,
             acceptedFriends = FriendsRules.sortFriendsForBattle(accepted),
-            incomingRequests = incoming.sortedBy { it.profile.username },
-            outgoingRequests = outgoing.sortedBy { it.profile.username },
+            incomingRequests = incoming,
+            outgoingRequests = outgoing,
             fetchedAtMillis = System.currentTimeMillis()
         )
         authStore.saveDashboardCache(dashboard)
@@ -345,38 +438,107 @@ class SupabaseFriendsClient(
         ApiResult.Success(dashboard)
     }
 
-    private suspend fun validSession(): AuthSession? {
-        val current = authStore.getSession() ?: return null
-        val nowSec = System.currentTimeMillis() / 1000L
-        if (current.expiresAtSec <= 0L || current.expiresAtSec - 60L > nowSec) {
-            return current
+    private fun resolveFriendTodayCount(
+        profile: FriendProfile,
+        history: List<FriendDailyStat>,
+        localToday: LocalDate,
+        localTodayStr: String
+    ): Int {
+        history.firstOrNull { it.statDate == localTodayStr }?.let { return it.totalReels }
+        val reportedDate = profile.todayDate.takeIf { it.isNotBlank() } ?: return 0
+        val reportedLocalDate = runCatching { LocalDate.parse(reportedDate) }.getOrNull()
+        // Compare against the friend's own reported date so +/-1 day timezone offsets
+        // don't display false 0s, while still zeroing out accounts stale for >1 day.
+        if (reportedLocalDate == null || !reportedLocalDate.isBefore(localToday.minusDays(1))) {
+            return history.firstOrNull { it.statDate == reportedDate }?.totalReels ?: profile.todayReels
         }
-        return refreshToken(current)
+        return 0
     }
 
-    private fun refreshToken(current: AuthSession): AuthSession? {
-        val body = JsonObject().apply { addProperty("refresh_token", current.refreshToken) }
+    internal suspend fun validSession(): AuthSession? {
+        authStore.awaitLoaded()
+        val current = authStore.getSession() ?: return null
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (!isExpiring(current, nowSec)) {
+            return current
+        }
+        return refreshToken(attemptedRefreshToken = current.refreshToken, forceRefresh = false)
+    }
+
+    private fun isExpiring(session: AuthSession, nowSec: Long): Boolean =
+        session.expiresAtSec > 0L && session.expiresAtSec - EXPIRY_SKEW_SECONDS <= nowSec
+
+    private suspend fun refreshToken(
+        attemptedRefreshToken: String,
+        forceRefresh: Boolean
+    ): AuthSession? = refreshMutex.withLock {
+        authStore.awaitLoaded()
+        val latest = authStore.getSession() ?: return null
+        val nowSec = System.currentTimeMillis() / 1000L
+
+        // Another coroutine already refreshed the token while we waited on refreshMutex.
+        if (latest.refreshToken != attemptedRefreshToken) {
+            return latest
+        }
+        if (!forceRefresh && !isExpiring(latest, nowSec)) {
+            return latest
+        }
+
+        val body = JsonObject().apply { addProperty("refresh_token", latest.refreshToken) }
         val req = Request.Builder()
             .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
             .post(body.toString().toRequestBody(jsonMedia))
             .header("apikey", anonKey)
             .build()
+
         return runCatching {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    if (resp.code == 400 || resp.code == 401) authStore.clearSession()
+                    if ((resp.code == 400 || resp.code == 401) &&
+                        authStore.getSession()?.refreshToken == attemptedRefreshToken
+                    ) {
+                        authStore.clearSession()
+                    }
                     return null
                 }
                 val obj = gson.fromJson(resp.body?.string().orEmpty(), JsonObject::class.java)
-                val next = current.copy(
-                    accessToken = obj.get("access_token")?.asString ?: return null,
-                    refreshToken = obj.get("refresh_token")?.asString ?: current.refreshToken,
-                    expiresAtSec = obj.get("expires_at")?.asLong ?: (System.currentTimeMillis() / 1000L + 3600L)
+                    ?: return null
+                val nextAccess = obj.get("access_token")?.asString ?: return null
+                val nextRefresh = obj.get("refresh_token")?.asString ?: latest.refreshToken
+                val nextExpires = obj.get("expires_at")?.asLong
+                    ?: (System.currentTimeMillis() / 1000L + 3600L)
+                val next = latest.copy(
+                    accessToken = nextAccess,
+                    refreshToken = nextRefresh,
+                    expiresAtSec = nextExpires
                 )
                 authStore.saveSession(next)
                 next
             }
         }.getOrNull()
+    }
+
+    private suspend fun executeAuthorized(
+        retried: Boolean = false,
+        buildRequest: (AuthSession) -> Request
+    ): Pair<AuthSession?, ApiResult<String>> {
+        val session = validSession()
+            ?: return null to ApiResult.Error("Sign in required.", 401)
+        return when (val res = executeJson(buildRequest(session))) {
+            is ApiResult.Success -> session to res
+            is ApiResult.Error -> {
+                if (!retried && res.code == 401) {
+                    val refreshed = refreshToken(
+                        attemptedRefreshToken = session.refreshToken,
+                        forceRefresh = true
+                    )
+                    if (refreshed != null) {
+                        return executeAuthorized(retried = true, buildRequest = buildRequest)
+                    }
+                }
+                session to res
+            }
+        }
     }
 
     private suspend fun callEdgeFunction(
@@ -385,17 +547,21 @@ class SupabaseFriendsClient(
         authenticated: Boolean,
         retried: Boolean = false
     ): ApiResult<JsonObject> {
-        val token = if (authenticated) {
-            validSession()?.accessToken ?: return ApiResult.Error("Please sign in first.", 401)
+        val attemptedSession = if (authenticated) {
+            validSession() ?: return ApiResult.Error("Please sign in first.", 401)
         } else {
-            anonKey
+            null
         }
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$baseUrl/functions/v1/$name")
             .post(payload.toString().toRequestBody(jsonMedia))
             .header("apikey", anonKey)
-            .header("Authorization", "Bearer $token")
-            .build()
+        // Omit Authorization on unauthenticated Edge Function calls for compatibility
+        // with Supabase opaque sb_publishable_... API keys.
+        if (attemptedSession != null) {
+            reqBuilder.header("Authorization", "Bearer ${attemptedSession.accessToken}")
+        }
+        val req = reqBuilder.build()
 
         return when (val res = executeJson(req)) {
             is ApiResult.Success -> {
@@ -404,8 +570,11 @@ class SupabaseFriendsClient(
                 ApiResult.Success(obj)
             }
             is ApiResult.Error -> {
-                if (authenticated && !retried && res.code == 401) {
-                    val refreshed = authStore.getSession()?.let { refreshToken(it) }
+                if (attemptedSession != null && !retried && res.code == 401) {
+                    val refreshed = refreshToken(
+                        attemptedRefreshToken = attemptedSession.refreshToken,
+                        forceRefresh = true
+                    )
                     if (refreshed != null) {
                         return callEdgeFunction(name, payload, authenticated = true, retried = true)
                     }
@@ -413,16 +582,6 @@ class SupabaseFriendsClient(
                 res
             }
         }
-    }
-
-    private fun getRest(url: String, accessToken: String): ApiResult<String> {
-        val req = Request.Builder()
-            .url(url)
-            .get()
-            .header("apikey", anonKey)
-            .header("Authorization", "Bearer $accessToken")
-            .build()
-        return executeJson(req)
     }
 
     private fun executeJson(req: Request): ApiResult<String> = try {
@@ -467,8 +626,24 @@ class SupabaseFriendsClient(
         return AuthSession(access, refresh, expiresAt, userId, profile)
     }
 
+    private fun addNullableInt(target: JsonObject, key: String, value: Int?) {
+        if (value == null) {
+            target.add(key, JsonNull.INSTANCE)
+        } else {
+            target.addProperty(key, value.coerceIn(0, MAX_REEL_COUNT))
+        }
+    }
+
     private fun notConfigured() = ApiResult.Error(
         "Supabase backend keys are not added to this build yet. See supabase/README.md to connect your free project.",
         0
     )
+
+    companion object {
+        private const val EXPIRY_SKEW_SECONDS = 60L
+        private const val MAX_REEL_COUNT = 5000
+        private const val MAX_STREAK_DAYS = 3650
+
+        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder().build()
+    }
 }

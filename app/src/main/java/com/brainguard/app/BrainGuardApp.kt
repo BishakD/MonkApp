@@ -17,12 +17,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Cache
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 class BrainGuardApp : Application() {
     lateinit var database: BrainGuardDatabase
         private set
     val dao get() = database.dao()
     lateinit var prefs: PreferencesStore
+        private set
+    lateinit var baseHttpClient: OkHttpClient
         private set
     lateinit var authStore: AuthSecureStore
         private set
@@ -41,14 +47,23 @@ class BrainGuardApp : Application() {
         super.onCreate()
         database = BrainGuardDatabase.getInstance(this)
         prefs = PreferencesStore(this)
+        baseHttpClient = OkHttpClient.Builder()
+            .cache(Cache(File(cacheDir, "http_cache"), HTTP_CACHE_SIZE_BYTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build()
         authStore = AuthSecureStore(this)
-        friendsClient = SupabaseFriendsClient(authStore)
+        friendsClient = SupabaseFriendsClient(authStore, baseHttpClient = baseHttpClient)
         friendsSyncManager = FriendsSyncManager(this, this)
         pomodoroManager = PomodoroManager.getInstance(this)
         ambientSoundManager = AmbientSoundManager.getInstance(this)
         createNotificationChannel()
         seedDefaultRulesIfEmpty()
-        friendsSyncManager.startIfSignedIn()
+        appScope.launch {
+            authStore.awaitLoaded()
+            friendsSyncManager.startIfSignedIn()
+        }
     }
 
     private fun createNotificationChannel() {
@@ -86,6 +101,7 @@ class BrainGuardApp : Application() {
 
     companion object {
         const val CHANNEL_ID = "brainguard_active"
+        private const val HTTP_CACHE_SIZE_BYTES = 10L * 1024L * 1024L
 
         @Volatile
         var isMainActivityResumed: Boolean = false

@@ -71,6 +71,42 @@ data class FriendsDashboard(
     val fetchedAtMillis: Long = System.currentTimeMillis()
 )
 
+data class FriendsDashboardRpcResponse(
+    @SerializedName("my_profile") val myProfile: FriendProfile? = null,
+    @SerializedName("accepted_friends") val acceptedFriends: List<AcceptedFriendRpcRow> = emptyList(),
+    @SerializedName("incoming_requests") val incomingRequests: List<FriendProfile> = emptyList(),
+    @SerializedName("outgoing_requests") val outgoingRequests: List<FriendProfile> = emptyList()
+)
+
+data class AcceptedFriendRpcRow(
+    @SerializedName("id") val id: String = "",
+    @SerializedName("username") val username: String = "",
+    @SerializedName("display_name") val displayName: String = "",
+    @SerializedName("share_platform_breakdown") val sharePlatformBreakdown: Boolean = false,
+    @SerializedName("monk_mood") val monkMood: String = "HEALTHY",
+    @SerializedName("daily_limit") val dailyLimit: Int = 10,
+    @SerializedName("current_streak") val currentStreak: Int = 0,
+    @SerializedName("today_reels") val todayReels: Int = 0,
+    @SerializedName("today_date") val todayDate: String = "",
+    @SerializedName("updated_at") val updatedAt: String = "",
+    @SerializedName("week_history") val weekHistory: List<FriendDailyStat> = emptyList()
+) {
+    fun toFriendProfile(): FriendProfile = FriendProfile(
+        id = id,
+        username = username,
+        displayName = displayName,
+        friendCode = "",
+        autoAcceptFriends = false,
+        sharePlatformBreakdown = sharePlatformBreakdown,
+        monkMood = monkMood,
+        dailyLimit = dailyLimit,
+        currentStreak = currentStreak,
+        todayReels = todayReels,
+        todayDate = todayDate,
+        updatedAt = updatedAt
+    )
+}
+
 data class AuthSession(
     val accessToken: String,
     val refreshToken: String,
