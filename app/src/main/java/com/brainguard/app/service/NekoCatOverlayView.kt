@@ -1,13 +1,20 @@
 package com.brainguard.app.service
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.TypedValue
 import android.view.View
+import androidx.core.content.ContextCompat
 import com.brainguard.app.ui.components.NekoCatData
 import kotlin.math.PI
 import kotlin.math.min
@@ -27,46 +34,61 @@ class NekoCatOverlayView(
     private val alertMode: Boolean = false
 ) : View(context) {
 
-    private class Sprite(val width: Int, val height: Int, val pixels: IntArray) {
+    private class Sprite(val width: Int, val height: Int, val bitmap: Bitmap) {
         companion object {
             fun from(lines: List<String>): Sprite {
-                val h = lines.size
-                val w = lines.maxOfOrNull { it.length } ?: 1
+                val h = lines.size.coerceAtLeast(1)
+                val w = (lines.maxOfOrNull { it.length } ?: 1).coerceAtLeast(1)
                 val arr = IntArray(w * h)
-                for (y in 0 until h) {
+                for (y in lines.indices) {
                     val row = lines[y]
                     for (x in row.indices) {
                         arr[y * w + x] = NekoCatData.argbFor(row[x])
                     }
                 }
-                return Sprite(w, h, arr)
+                val bmp = Bitmap.createBitmap(arr, w, h, Bitmap.Config.ARGB_8888)
+                return Sprite(w, h, bmp)
             }
         }
     }
 
-    private val idleFrames = listOf(
-        Sprite.from(NekoCatData.IDLE_OPEN),
-        Sprite.from(NekoCatData.IDLE_BREATHE),
-        Sprite.from(NekoCatData.IDLE_BLINK),
-        Sprite.from(NekoCatData.IDLE_EAR)
-    )
-    private val shadesFrames = listOf(
-        Sprite.from(NekoCatData.SHADES_0),
-        Sprite.from(NekoCatData.SHADES_GLINT1),
-        Sprite.from(NekoCatData.SHADES_GLINT2),
-        Sprite.from(NekoCatData.SHADES_GLINT3),
-        Sprite.from(NekoCatData.SHADES_0),
-        Sprite.from(NekoCatData.SHADES_0)
-    )
-    private val sleepFrames = listOf(
-        Sprite.from(NekoCatData.SLEEP_0),
-        Sprite.from(NekoCatData.SLEEP_1),
-        Sprite.from(NekoCatData.SLEEP_2),
-        Sprite.from(NekoCatData.SLEEP_1)
-    )
-    private val zSprite = Sprite.from(NekoCatData.PIXEL_Z)
+    companion object {
+        private val idleFrames by lazy {
+            listOf(
+                Sprite.from(NekoCatData.IDLE_OPEN),
+                Sprite.from(NekoCatData.IDLE_BREATHE),
+                Sprite.from(NekoCatData.IDLE_BLINK),
+                Sprite.from(NekoCatData.IDLE_EAR)
+            )
+        }
+        private val shadesFrames by lazy {
+            listOf(
+                Sprite.from(NekoCatData.SHADES_0),
+                Sprite.from(NekoCatData.SHADES_GLINT1),
+                Sprite.from(NekoCatData.SHADES_GLINT2),
+                Sprite.from(NekoCatData.SHADES_GLINT3),
+                Sprite.from(NekoCatData.SHADES_0),
+                Sprite.from(NekoCatData.SHADES_0)
+            )
+        }
+        private val sleepFrames by lazy {
+            listOf(
+                Sprite.from(NekoCatData.SLEEP_0),
+                Sprite.from(NekoCatData.SLEEP_1),
+                Sprite.from(NekoCatData.SLEEP_2),
+                Sprite.from(NekoCatData.SLEEP_1)
+            )
+        }
+        private val zSprite by lazy { Sprite.from(NekoCatData.PIXEL_Z) }
+    }
 
+    private val powerManager = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val paint = Paint().apply { style = Paint.Style.FILL }
+    private val bitmapPaint = Paint().apply {
+        isFilterBitmap = false
+        isAntiAlias = false
+    }
+    private val dstRect = RectF()
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.argb(18, 255, 255, 255)
@@ -75,9 +97,24 @@ class NekoCatOverlayView(
     private val handler = Handler(Looper.getMainLooper())
     private var tick = 0
     private var running = false
+    private var screenReceiverRegistered = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> stopTicker()
+                Intent.ACTION_SCREEN_ON -> startTickerIfEligible()
+            }
+        }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
+            if (powerManager?.isInteractive == false) {
+                stopTicker()
+                return
+            }
             tick += 1
             invalidate()
             handler.postDelayed(this, 140L) // ~7 fps low-overhead overlay animation
@@ -91,6 +128,21 @@ class NekoCatOverlayView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (animated && !screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    screenStateReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenReceiverRegistered = true
+            }
+        }
         startTickerIfEligible()
     }
 
@@ -105,11 +157,20 @@ class NekoCatOverlayView(
 
     override fun onDetachedFromWindow() {
         stopTicker()
+        if (screenReceiverRegistered) {
+            runCatching { context.unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
         super.onDetachedFromWindow()
     }
 
     private fun startTickerIfEligible() {
-        if (animated && isAttachedToWindow && windowVisibility == View.VISIBLE && !running) {
+        if (animated &&
+            isAttachedToWindow &&
+            windowVisibility == View.VISIBLE &&
+            powerManager?.isInteractive != false &&
+            !running
+        ) {
             running = true
             handler.post(ticker)
         }
@@ -187,23 +248,9 @@ class NekoCatOverlayView(
         cell: Float,
         alphaMul: Float
     ) {
-        val pixels = sprite.pixels
-        val w = sprite.width
-        val h = sprite.height
-        val pad = 0.45f
-        for (y in 0 until h) {
-            val py = top + y * cell
-            val rowOff = y * w
-            for (x in 0 until w) {
-                val argb = pixels[rowOff + x]
-                if (argb != 0) {
-                    val a = (((argb ushr 24) / 255f) * alphaMul * 255f).toInt().coerceIn(0, 255)
-                    paint.color = (a shl 24) or (argb and 0x00FFFFFF)
-                    val px = left + x * cell
-                    canvas.drawRect(px, py, px + cell + pad, py + cell + pad, paint)
-                }
-            }
-        }
+        dstRect.set(left, top, left + sprite.width * cell, top + sprite.height * cell)
+        bitmapPaint.alpha = (alphaMul * 255f).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(sprite.bitmap, null, dstRect, bitmapPaint)
     }
 }
 

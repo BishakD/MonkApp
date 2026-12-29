@@ -1,8 +1,5 @@
 package com.brainguard.app.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.Drawable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,16 +38,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -196,8 +192,13 @@ fun AppPickerSheet(
             ) { idx, app ->
                 val isLocked = app.packageName in lockedPackages
                 val isSelected = app.packageName in selectedPkgs || isLocked
-                val iconBitmap = remember(app.packageName) {
-                    InstalledAppsHelper.getAppIcon(context, app.packageName)?.toSafeBitmap()
+                val iconBitmap by produceState<ImageBitmap?>(
+                    initialValue = InstalledAppsHelper.getCachedAppIcon(app.packageName),
+                    key1 = app.packageName
+                ) {
+                    if (value == null) {
+                        value = InstalledAppsHelper.loadAppIconBitmap(context, app.packageName)
+                    }
                 }
                 val rowColor by animateColorAsState(
                     targetValue = when {
@@ -223,9 +224,10 @@ fun AppPickerSheet(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 13.dp)
                     ) {
-                        if (iconBitmap != null) {
+                        val loadedIcon = iconBitmap
+                        if (loadedIcon != null) {
                             Image(
-                                bitmap = iconBitmap.asImageBitmap(),
+                                bitmap = loadedIcon,
                                 contentDescription = app.label,
                                 modifier = Modifier
                                     .size(40.dp)
@@ -235,7 +237,7 @@ fun AppPickerSheet(
                             Box(
                                 modifier = Modifier
                                     .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(CircleShape)
                                     .background(scheme.surfaceContainerHigh)
                             )
                         }
@@ -309,13 +311,4 @@ fun AppPickerSheet(
                 .height(20.dp)
         )
     }
-}
-
-private fun Drawable.toSafeBitmap(): Bitmap {
-    val size = 96
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    setBounds(0, 0, size, size)
-    draw(canvas)
-    return bmp
 }

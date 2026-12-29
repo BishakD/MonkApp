@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.widget.RemoteViews
 import androidx.core.content.res.ResourcesCompat
 import com.brainguard.app.BrainGuardApp
@@ -19,6 +20,9 @@ import com.brainguard.app.R
 import com.brainguard.app.data.StreakCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,12 +36,55 @@ import java.time.LocalDate
  */
 object BrainGuardWidget {
 
+    private const val BITMAP_SIZE_PX = 320
+    private const val LOGICAL_CANVAS_PX = 560f
+    private const val REFRESH_DEBOUNCE_MS = 1_500L
+
     @Volatile
     private var lastRenderedTriple: Triple<Int, Int, Int>? = null
+    @Volatile
+    private var cachedDotMatrixTypeface: Typeface? = null
+    @Volatile
+    private var cachedMonoTypeface: Typeface? = null
+    @Volatile
+    private var lastRefreshElapsedMs: Long = 0L
+    @Volatile
+    private var pendingRefreshJob: Job? = null
+    private val refreshLock = Any()
+    private val coalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val renderMutex = Mutex()
 
     fun invalidateCache() {
+        synchronized(refreshLock) {
+            pendingRefreshJob?.cancel()
+            pendingRefreshJob = null
+            lastRefreshElapsedMs = 0L
+        }
         lastRenderedTriple = null
+    }
+
+    private fun getDotMatrixTypeface(context: Context): Typeface {
+        cachedDotMatrixTypeface?.let { return it }
+        val loaded = runCatching {
+            ResourcesCompat.getFont(context, R.font.bitcount_prop_single)
+        }.getOrNull()
+        if (loaded != null) {
+            cachedDotMatrixTypeface = loaded
+            return loaded
+        }
+        return Typeface.MONOSPACE
+    }
+
+    private fun getMonoTypeface(context: Context): Typeface {
+        cachedMonoTypeface?.let { return it }
+        val loaded = runCatching {
+            ResourcesCompat.getFont(context, R.font.space_mono_bold)
+        }.getOrNull()
+        if (loaded != null) {
+            cachedMonoTypeface = loaded
+            return loaded
+        }
+        return Typeface.MONOSPACE
     }
 
     suspend fun refreshAll(context: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
@@ -50,6 +97,54 @@ object BrainGuardWidget {
             return@withContext
         }
 
+        if (force) {
+            synchronized(refreshLock) {
+                pendingRefreshJob?.cancel()
+                pendingRefreshJob = null
+                lastRefreshElapsedMs = SystemClock.elapsedRealtime()
+            }
+            performRefresh(appContext, manager, component, force = true)
+            return@withContext
+        }
+
+        val shouldRunNow = synchronized(refreshLock) {
+            val now = SystemClock.elapsedRealtime()
+            val last = lastRefreshElapsedMs
+            val elapsed = now - last
+            if (last == 0L || elapsed >= REFRESH_DEBOUNCE_MS) {
+                pendingRefreshJob?.cancel()
+                pendingRefreshJob = null
+                lastRefreshElapsedMs = now
+                true
+            } else {
+                if (pendingRefreshJob?.isActive != true) {
+                    val waitMs = (REFRESH_DEBOUNCE_MS - elapsed).coerceAtLeast(50L)
+                    pendingRefreshJob = coalesceScope.launch {
+                        delay(waitMs)
+                        synchronized(refreshLock) {
+                            lastRefreshElapsedMs = SystemClock.elapsedRealtime()
+                            pendingRefreshJob = null
+                        }
+                        runCatching {
+                            performRefresh(appContext, manager, component, force = false)
+                        }
+                    }
+                }
+                false
+            }
+        }
+
+        if (shouldRunNow) {
+            performRefresh(appContext, manager, component, force = false)
+        }
+    }
+
+    private suspend fun performRefresh(
+        appContext: Context,
+        manager: AppWidgetManager,
+        component: ComponentName,
+        force: Boolean
+    ) {
         renderMutex.withLock {
             val latestIds = manager.getAppWidgetIds(component)
             if (latestIds.isEmpty()) {
@@ -96,14 +191,19 @@ object BrainGuardWidget {
                 limit = settings.dailyLimit,
                 streak = streakSnap.currentStreak
             )
-
-            val views = RemoteViews(appContext.packageName, R.layout.widget_brainguard).apply {
-                setImageViewBitmap(R.id.widget_dot_canvas, bmp)
-                setOnClickPendingIntent(android.R.id.background, pendingIntent)
+            try {
+                val views = RemoteViews(appContext.packageName, R.layout.widget_brainguard).apply {
+                    setImageViewBitmap(R.id.widget_dot_canvas, bmp)
+                    setOnClickPendingIntent(android.R.id.background, pendingIntent)
+                }
+                // Recycle only after updateAppWidget parcels the RemoteViews bitmap payload.
+                manager.updateAppWidget(latestIds, views)
+                lastRenderedTriple = stateTriple
+            } finally {
+                if (!bmp.isRecycled) {
+                    bmp.recycle()
+                }
             }
-
-            manager.updateAppWidget(latestIds, views)
-            lastRenderedTriple = stateTriple
         }
     }
 
@@ -113,18 +213,16 @@ object BrainGuardWidget {
         limit: Int,
         streak: Int
     ): Bitmap {
-        val width = 560
-        val height = 560
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val width = LOGICAL_CANVAS_PX
+        val height = LOGICAL_CANVAS_PX
+        val bmp = Bitmap.createBitmap(BITMAP_SIZE_PX, BITMAP_SIZE_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        val scale = BITMAP_SIZE_PX / LOGICAL_CANVAS_PX
+        canvas.scale(scale, scale)
 
         val overOrHit = count >= limit.coerceAtLeast(1)
-        val dotMatrixTypeface = runCatching {
-            ResourcesCompat.getFont(context, R.font.bitcount_prop_single)
-        }.getOrNull() ?: Typeface.MONOSPACE
-        val monoTypeface = runCatching {
-            ResourcesCompat.getFont(context, R.font.space_mono_bold)
-        }.getOrNull() ?: Typeface.MONOSPACE
+        val dotMatrixTypeface = getDotMatrixTypeface(context)
+        val monoTypeface = getMonoTypeface(context)
 
         // Subtle Nothing dot-matrix substrate across pure black background
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

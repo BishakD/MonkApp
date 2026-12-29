@@ -388,6 +388,26 @@ fun FocusScreen(
     val isPomodoroRunning = activeStatus != null && activeStatus != PomodoroStatus.COMPLETED
     val isPomodoroCompleted = activeStatus == PomodoroStatus.COMPLETED
 
+    // Single shared 1,000 ms tick source for both dial progress and morphing clock (stopped when paused/idle)
+    val sharedNowMillisState = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val sharedTickKey = activeStateState.value?.let { Triple(it.status, it.presetId, it.segmentEndTimeMillis) }
+    LaunchedEffect(sharedTickKey) {
+        val snap = activeStateState.value
+        sharedNowMillisState.longValue = System.currentTimeMillis()
+        while (snap != null && snap.status == PomodoroStatus.RUNNING) {
+            val now = System.currentTimeMillis()
+            sharedNowMillisState.longValue = now
+            val rem = snap.segmentRemainingAt(now)
+            if (rem <= 0L) break
+            val delayMs = (rem % 1000L).let { if (it in 50L..1000L) it else 1000L }
+            delay(delayMs)
+        }
+        sharedNowMillisState.longValue = System.currentTimeMillis()
+    }
+    val sharedNowMillisProvider: () -> Long = remember(sharedNowMillisState) {
+        { sharedNowMillisState.longValue }
+    }
+
     val favoriteOrder by remember(ambientStateState) {
         derivedStateOf { ambientStateState.value.favoriteOrder }
     }
@@ -846,8 +866,9 @@ fun FocusScreen(
                                     }
                                 }
                             }
-                            HeroMergedPomodoroDial(
+                            SharedTickHeroMergedPomodoroDial(
                                 state = activeOrCollapsing,
+                                nowMillisProvider = sharedNowMillisProvider,
                                 hideRing = usingFlyingRing,
                                 chromeAlphaProvider = dialChromeAlphaProvider,
                                 onPause = {
@@ -1014,6 +1035,7 @@ fun FocusScreen(
         if (clockActiveForSlot != null && clockActiveForSlot.status != PomodoroStatus.COMPLETED && !searchExpanded && !usingFlyingRingOverlay) {
             FocusMorphingClockText(
                 activeState = clockActiveForSlot,
+                nowMillisProvider = sharedNowMillisProvider,
                 maxWidthPx = maxWidthPx,
                 dialCenterYPx = dialCenterYPx,
                 topBarCenterYPx = topBarCenterYPx,
@@ -1373,11 +1395,13 @@ private fun FocusMorphingClockSlot(
     maxWidthPx: Float,
     dialCenterYPx: Float,
     topBarCenterYPx: Float,
-    collapseProgressProvider: () -> Float
+    collapseProgressProvider: () -> Float,
+    nowMillisProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     val currentActive = activeStateState.value ?: return
     FocusMorphingClockText(
         activeState = currentActive,
+        nowMillisProvider = nowMillisProvider,
         maxWidthPx = maxWidthPx,
         dialCenterYPx = dialCenterYPx,
         topBarCenterYPx = topBarCenterYPx,
@@ -1868,6 +1892,7 @@ private fun FocusTopBarChrome(
 @Composable
 private fun FocusMorphingClockText(
     activeState: PomodoroActiveState,
+    nowMillisProvider: () -> Long,
     maxWidthPx: Float,
     dialCenterYPx: Float,
     topBarCenterYPx: Float,
@@ -1875,23 +1900,11 @@ private fun FocusMorphingClockText(
     extraAlphaProvider: () -> Float = { 1f }
 ) {
     val density = LocalDensity.current
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var textWidthPx by remember { mutableIntStateOf(0) }
     var textHeightPx by remember { mutableIntStateOf(0) }
 
-    // Align clock updates to exact whole-second boundaries (1 tick/sec instead of 5 ticks/sec!)
-    LaunchedEffect(activeState.status, activeState.presetId) {
-        while (activeState.status == PomodoroStatus.RUNNING) {
-            val now = System.currentTimeMillis()
-            nowMillis = now
-            val rem = activeState.segmentRemainingAt(now)
-            val delayMs = (rem % 1000L).let { if (it in 50L..1000L) it else 1000L }
-            delay(delayMs)
-        }
-        nowMillis = System.currentTimeMillis()
-    }
-
     val isRinging = activeState.status == PomodoroStatus.RINGING
+    val nowMillis = nowMillisProvider()
     val remainingText = if (isRinging) "00:00" else PomodoroSchedule.formatClock(activeState.segmentRemainingAt(nowMillis))
     val baseFontSize = if (remainingText.length > 5) 36.sp else 48.sp
     val targetScale = if (remainingText.length > 5) 0.56f else 0.44f
@@ -1928,6 +1941,234 @@ private fun FocusMorphingClockText(
                 scaleY = curScale
             }
     )
+}
+
+/**
+ * Active Pomodoro dial driven by FocusScreen's shared 1,000 ms tick source instead of its own 500 ms loop.
+ */
+@Composable
+private fun SharedTickHeroMergedPomodoroDial(
+    state: PomodoroActiveState,
+    nowMillisProvider: () -> Long,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onSkip: () -> Unit,
+    onReset: () -> Unit,
+    onStopRingAdvance: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    hideRing: Boolean = false,
+    chromeAlphaProvider: () -> Float = { 1f }
+) {
+    val isBreak = state.currentSegment?.phase == PomodoroPhase.BREAK
+    val isRinging = state.status == PomodoroStatus.RINGING
+    val isRunning = state.status == PomodoroStatus.RUNNING
+
+    val rawProgress = if (isRinging) 1f else state.segmentProgressAt(nowMillisProvider())
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress.coerceIn(0f, 1f),
+        animationSpec = tween(220, easing = NothingMotion.StandardEase),
+        label = "mergedDialSweep"
+    )
+
+    val ringColor = when {
+        isRinging -> NothingColors.Red
+        isBreak -> NothingColors.Yellow
+        else -> NothingColors.White
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = state.label,
+            fontFamily = NothingFonts.Sans,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = NothingColors.White.copy(alpha = 0.92f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .height(20.dp)
+                .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        Canvas(
+            modifier = Modifier
+                .size(HERO_DIAL_DIAMETER_DP)
+                .graphicsLayer { alpha = if (hideRing) 0f else 1f }
+        ) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val radius = size.minDimension / 2f - 5.dp.toPx()
+
+            drawCircle(
+                color = Color.White.copy(alpha = 0.18f),
+                radius = radius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
+            if (remainingSweep > 0.5f) {
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = remainingSweep,
+                    useCenter = false,
+                    topLeft = Offset(center.x - radius, center.y - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        if (isRinging) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .height(50.dp)
+                    .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
+            ) {
+                SharedDialGlassPill(
+                    text = "End",
+                    containerColor = Color(0x4D000000),
+                    borderColor = Color.White.copy(alpha = 0.28f),
+                    textColor = NothingColors.White,
+                    onClick = onStop,
+                    modifier = Modifier.width(104.dp)
+                )
+                SharedDialGlassPill(
+                    text = if (state.finishSessionAfterRing) "Stop chime" else "Stop & next",
+                    containerColor = NothingColors.Red.copy(alpha = 0.72f),
+                    borderColor = NothingColors.Red,
+                    textColor = NothingColors.White,
+                    onClick = onStopRingAdvance,
+                    modifier = Modifier.width(146.dp)
+                )
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .height(50.dp)
+                    .graphicsLayer { alpha = chromeAlphaProvider().coerceIn(0f, 1f) }
+            ) {
+                SharedDialIconButton(
+                    icon = Icons.Rounded.Replay,
+                    contentDescription = "Reset",
+                    containerColor = Color(0x3D000000),
+                    borderColor = Color.White.copy(alpha = 0.28f),
+                    iconTint = NothingColors.White,
+                    iconSize = 21.dp,
+                    onClick = onReset
+                )
+                SharedDialIconButton(
+                    icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isRunning) "Pause" else "Resume",
+                    containerColor = if (isBreak) NothingColors.Yellow.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.24f),
+                    borderColor = if (isBreak) NothingColors.Yellow.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.45f),
+                    iconTint = NothingColors.White,
+                    iconSize = 25.dp,
+                    onClick = if (isRunning) onPause else onResume
+                )
+                SharedDialIconButton(
+                    icon = Icons.Rounded.SkipNext,
+                    contentDescription = "Skip",
+                    containerColor = Color(0x3D000000),
+                    borderColor = Color.White.copy(alpha = 0.28f),
+                    iconTint = NothingColors.White,
+                    iconSize = 23.dp,
+                    onClick = onSkip
+                )
+                SharedDialIconButton(
+                    icon = Icons.Rounded.Stop,
+                    contentDescription = "Stop",
+                    containerColor = Color(0x3D000000),
+                    borderColor = NothingColors.Red.copy(alpha = 0.55f),
+                    iconTint = NothingColors.Red,
+                    iconSize = 21.dp,
+                    onClick = onStop
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedDialIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    iconSize: Dp,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(50.dp)
+            .expressivePressScale(interactionSource, 0.92f)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(1.dp, borderColor, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun SharedDialGlassPill(
+    text: String,
+    containerColor: Color,
+    borderColor: Color,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(46.dp)
+            .expressivePressScale(interactionSource, 0.96f)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(1.dp, borderColor, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Text(
+            text = text,
+            fontFamily = NothingFonts.Sans,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable

@@ -116,22 +116,20 @@ fun BlocksScreen(
         while (true) {
             val now = System.currentTimeMillis()
             nowMillis = now
-            val hasCountdown = settings.isStrictLockActive(now) || settings.isReelsLockActive(now)
-            if (hasCountdown) {
-                delay(1000L)
-            } else if (settings.sleepWindowEnabled) {
-                val msToNextMinute = 60_000L - (now % 60_000L)
-                delay(msToNextMinute.coerceAtLeast(250L) + 50L)
-            } else {
-                break
-            }
+            val strictRem = (settings.strictLockUntilMillis - now).takeIf { it > 0L }
+            val reelsRem = (settings.reelsLockUntilMillis - now).takeIf { it > 0L }
+            val nextSleepBoundary = if (settings.sleepWindowEnabled) {
+                (60_000L - (now % 60_000L)).coerceAtLeast(250L) + 50L
+            } else null
+            val waitMs = listOfNotNull(strictRem?.plus(50L), reelsRem?.plus(50L), nextSleepBoundary)
+                .minOrNull() ?: break
+            delay(waitMs)
         }
     }
 
     val strictActive = settings.isStrictLockActive(nowMillis)
     val reelsLockActive = settings.isReelsLockActive(nowMillis)
     val anyLocked = strictActive || reelsLockActive
-    val strictRemaining = (settings.strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
     val sleepActiveNow = BlockEvaluator.isSleepWindowActive(
         settings,
         ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
@@ -264,15 +262,7 @@ fun BlocksScreen(
 
             if (strictActive) {
                 Spacer(Modifier.height(18.dp))
-                Text(
-                    text = formatCompactCountdown(strictRemaining),
-                    fontFamily = NothingFonts.DotMatrix,
-                    fontSize = 44.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.sp,
-                    color = NothingColors.Black,
-                    maxLines = 1
-                )
+                NapModeCountdownText(strictLockUntilMillis = settings.strictLockUntilMillis)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "UNTIL ${formatUnlockTimestamp(settings.strictLockUntilMillis).uppercase()}",
@@ -1129,6 +1119,29 @@ private fun formatAppSummary(
     val names = apps.take(2).joinToString(", ") { it.appLabel }
     val extra = if (apps.size > 2) " +${apps.size - 2}" else ""
     return names + extra + suffixIfNonEmpty
+}
+
+@Composable
+private fun NapModeCountdownText(strictLockUntilMillis: Long) {
+    var nowMillis by remember(strictLockUntilMillis) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(strictLockUntilMillis) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            if (now >= strictLockUntilMillis) break
+            delay(1000L)
+        }
+    }
+    val strictRemaining = (strictLockUntilMillis - nowMillis).coerceAtLeast(0L)
+    Text(
+        text = formatCompactCountdown(strictRemaining),
+        fontFamily = NothingFonts.DotMatrix,
+        fontSize = 44.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 1.sp,
+        color = NothingColors.Black,
+        maxLines = 1
+    )
 }
 
 private fun formatCompactCountdown(remainingMillis: Long): String {

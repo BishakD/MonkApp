@@ -58,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
@@ -121,19 +124,22 @@ fun NothingSteppedDot(
     modifier: Modifier = Modifier
 ) {
     var step by remember(pulsing) { mutableIntStateOf(0) }
-    LaunchedEffect(pulsing) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(pulsing, lifecycleOwner) {
         if (!pulsing) return@LaunchedEffect
-        while (true) {
-            delay(250L)
-            step = (step + 1) and 3
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(250L)
+                step = (step + 1) and 3
+            }
         }
     }
-    val stepAlpha = if (pulsing) NothingMotion.steppedPulse(step / 4f) else 1f
 
     Box(
         modifier = modifier
             .size(size)
             .drawBehind {
+                val stepAlpha = if (pulsing) NothingMotion.steppedPulse(step / 4f) else 1f
                 drawCircle(color = color.copy(alpha = stepAlpha))
             }
     )

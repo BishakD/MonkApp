@@ -316,8 +316,10 @@ class OverlayController(
 
                 val defaultX = ((sw - estWidth) / 2).coerceIn(minX, maxX)
                 val defaultY = dp(86f).coerceIn(minY, maxY)
-                val startX = sessionPillX?.coerceIn(minX, maxX) ?: defaultX
-                val startY = sessionPillY?.coerceIn(minY, maxY) ?: defaultY
+                val startX = sessionPillX?.coerceIn(minX, maxX)
+                    ?: if (savedX > 0) savedX.coerceIn(minX, maxX) else defaultX
+                val startY = sessionPillY?.coerceIn(minY, maxY)
+                    ?: if (savedX > 0 && savedY > 0) savedY.coerceIn(minY, maxY) else defaultY
 
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -347,7 +349,7 @@ class OverlayController(
                     val oldW = oldRight - oldLeft
                     if (newW <= 0 || newW == oldW) return@addOnLayoutChangeListener
                     val (curW, _) = screenSize()
-                    val targetX = if (sessionPillX == null) {
+                    val targetX = if (sessionPillX == null && latestSavedX <= 0) {
                         ((curW - newW) / 2).coerceAtLeast(dp(10f))
                     } else if (oldW > 0) {
                         val centerX = params.x + oldW / 2
@@ -506,8 +508,7 @@ class OverlayController(
                                     )
                                 }
                                 else -> {
-                                    // Free placement — keep the pill exactly where the user dropped it
-                                    // (session-only; resets to top-center when leaving the app / next session).
+                                    // Free placement — keep and persist where the user dropped the pill.
                                     val finalX = params.x.coerceIn(
                                         dp(8f),
                                         (curW - vw - dp(8f)).coerceAtLeast(dp(8f))
@@ -518,6 +519,11 @@ class OverlayController(
                                     )
                                     sessionPillX = finalX
                                     sessionPillY = finalY
+                                    if (wasDragging && (finalX != latestSavedX || finalY != latestSavedY)) {
+                                        latestSavedX = finalX
+                                        latestSavedY = finalY
+                                        onPillMoved(finalX, finalY)
+                                    }
                                     if (params.x != finalX || params.y != finalY) {
                                         animatePillTo(finalX, finalY) {}
                                     }
@@ -556,9 +562,9 @@ class OverlayController(
                     pillNumberView = numberView
                     displayedCount = count
                     // Pixel-exact horizontal centering when starting a fresh session at default position
-                    if (sessionPillX == null) {
+                    if (sessionPillX == null && savedX <= 0) {
                         container.post {
-                            if (pillView === container && sessionPillX == null && !isDraggingPill) {
+                            if (pillView === container && sessionPillX == null && latestSavedX <= 0 && !isDraggingPill) {
                                 val (curW, _) = screenSize()
                                 val centeredX = ((curW - container.width) / 2).coerceAtLeast(dp(10f))
                                 if (params.x != centeredX) {
@@ -616,6 +622,7 @@ class OverlayController(
         private var nextColor: Int = initialColor
         private var goingUp: Boolean = true
         private var progress: Float = 1f
+        private var fixedAnimMaxWidthPx: Int = 0
         private var animator: ValueAnimator? = null
 
         init {
@@ -643,8 +650,14 @@ class OverlayController(
             goingUp = up
             paint.getTextBounds(curText, 0, curText.length, curBounds)
             paint.getTextBounds(nextText, 0, nextText.length, nextBounds)
+            val maxInkW = maxOf(curBounds.width(), nextBounds.width())
+            val neededW = (kotlin.math.ceil(maxInkW.toDouble()).toInt() + aaPadPx * 2).coerceAtLeast(dp(10f))
+            val widthChanged = neededW != fixedAnimMaxWidthPx
+            fixedAnimMaxWidthPx = neededW
             progress = 0f
-            requestLayout()
+            if (widthChanged) {
+                requestLayout()
+            }
             invalidate()
 
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -652,9 +665,6 @@ class OverlayController(
                 interpolator = enterEasing
                 addUpdateListener { a ->
                     progress = a.animatedValue as Float
-                    if (curBounds.width() != nextBounds.width()) {
-                        requestLayout()
-                    }
                     invalidate()
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -664,7 +674,13 @@ class OverlayController(
                             curColor = nextColor
                             curBounds.set(nextBounds)
                             progress = 1f
-                            requestLayout()
+                            val settledW = (kotlin.math.ceil(curBounds.width().toDouble()).toInt() + aaPadPx * 2)
+                                .coerceAtLeast(dp(10f))
+                            val needsShrink = settledW != fixedAnimMaxWidthPx
+                            fixedAnimMaxWidthPx = 0
+                            if (needsShrink) {
+                                requestLayout()
+                            }
                             invalidate()
                         }
                     }
@@ -679,8 +695,11 @@ class OverlayController(
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val interpInkW = curBounds.width() + (nextBounds.width() - curBounds.width()) * progress
-            val desiredW = (kotlin.math.ceil(interpInkW.toDouble()).toInt() + aaPadPx * 2).coerceAtLeast(dp(10f))
+            val desiredW = if (progress < 1f && fixedAnimMaxWidthPx > 0) {
+                fixedAnimMaxWidthPx
+            } else {
+                (kotlin.math.ceil(curBounds.width().toDouble()).toInt() + aaPadPx * 2).coerceAtLeast(dp(10f))
+            }
             setMeasuredDimension(desiredW, heightPx)
         }
 
@@ -1147,11 +1166,23 @@ class OverlayController(
             else -> Color.parseColor("#29FFFFFF")
         }
         val argb = ArgbEvaluator()
+        val strokePx = dp(1.2f).coerceAtLeast(1)
+
+        val startScaleX = (startW.toFloat() / targetW.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val startScaleY = (startH.toFloat() / targetH.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val startTransX = (startX + startW / 2f) - (targetX + targetW / 2f)
+        val startTransY = (startY + startH / 2f) - (targetY + targetH / 2f)
+        val startRadius = startH / 2f
+        val endRadius = dp(28f).toFloat()
+        val maxOutlineRadius = minOf(targetW, targetH) / 2f
+        var currentOutlineRadius = (startRadius / startScaleY).coerceIn(0f, maxOutlineRadius)
+        var currentCardColor = startBgColor
+        var currentStrokeColor = startStrokeColor
 
         val cardBg = GradientDrawable().apply {
             setColor(startBgColor)
-            cornerRadius = startH / 2f
-            setStroke(dp(1.2f).coerceAtLeast(1), startStrokeColor)
+            cornerRadius = currentOutlineRadius
+            setStroke(strokePx, startStrokeColor)
         }
 
         val root = FrameLayout(context).apply {
@@ -1161,12 +1192,41 @@ class OverlayController(
             isFocusableInTouchMode = mode == PillCardMode.INFO_AND_LOCK
         }
 
+        val dimBackdrop = View(context).apply {
+            setBackgroundColor(Color.parseColor("#D9000000"))
+            alpha = 0f
+            isClickable = false
+        }
+        root.addView(
+            dimBackdrop,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
         val morphCard = FrameLayout(context).apply {
             background = cardBg
             elevation = 0f
             clipChildren = true
             clipToPadding = true
             isClickable = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    if (view.width > 0 && view.height > 0) {
+                        val r = currentOutlineRadius.coerceIn(0f, minOf(view.width, view.height) / 2f)
+                        outline.setRoundRect(0, 0, view.width, view.height, r)
+                    }
+                }
+            }
+            clipToOutline = true
+            pivotX = targetW / 2f
+            pivotY = targetH / 2f
+            scaleX = startScaleX
+            scaleY = startScaleY
+            translationX = startTransX
+            translationY = startTransY
+            alpha = 1f
         }
 
         val content = LinearLayout(context).apply {
@@ -1348,6 +1408,14 @@ class OverlayController(
             FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
         )
 
+        // Laid out ONCE at targetW x targetH; animated purely via GPU transforms.
+        val cardLp = FrameLayout.LayoutParams(targetW, targetH, Gravity.TOP or Gravity.START).apply {
+            leftMargin = targetX
+            topMargin = targetY
+        }
+        root.addView(morphCard, cardLp)
+
+        // Kept as a sibling in root so the count stays crisp at native 1:1 font scale while morphCard scales.
         val (_, pillTextColor) = pillColorsFor(count, safeLimit)
         val pillProxy = TextView(context).apply {
             text = count.toString()
@@ -1358,20 +1426,13 @@ class OverlayController(
             gravity = Gravity.CENTER
             alpha = 1f
         }
-        morphCard.addView(
+        root.addView(
             pillProxy,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+            FrameLayout.LayoutParams(startW, startH, Gravity.TOP or Gravity.START).apply {
+                leftMargin = startX
+                topMargin = startY
+            }
         )
-
-        val cardLp = FrameLayout.LayoutParams(startW, startH, Gravity.TOP or Gravity.START).apply {
-            leftMargin = startX
-            topMargin = startY
-        }
-        root.addView(morphCard, cardLp)
 
         val flags = if (mode == PillCardMode.INFO_AND_LOCK) {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -1429,33 +1490,59 @@ class OverlayController(
                 limitReminderDismissRunnable = null
                 limitReminderAnimator?.cancel()
 
-                val curW = cardLp.width
-                val curH = cardLp.height
-                val curX = cardLp.leftMargin
-                val curY = cardLp.topMargin
-                val curRadius = cardBg.cornerRadius
+                val curTransX = morphCard.translationX
+                val curTransY = morphCard.translationY
+                val curScaleX = morphCard.scaleX
+                val curScaleY = morphCard.scaleY
+                val curProxyTransX = pillProxy.translationX
+                val curProxyTransY = pillProxy.translationY
+                val curProxyAlpha = pillProxy.alpha
+                val curContentAlpha = content.alpha
+                val curContentScaleX = content.scaleX
+                val curContentScaleY = content.scaleY
+                val curDimAlpha = dimBackdrop.alpha
+                val curBgColor = currentCardColor
+                val curStrokeColor = currentStrokeColor
+                val curVisualRadius = (currentOutlineRadius * curScaleY).coerceAtLeast(0f)
+                var retractCancelled = false
 
                 limitReminderAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = 260L
                     interpolator = moveEasing
                     addUpdateListener { anim ->
-                        val f = anim.animatedValue as Float
-                        cardLp.width = (curW + (startW - curW) * f).toInt().coerceAtLeast(startW)
-                        cardLp.height = (curH + (startH - curH) * f).toInt().coerceAtLeast(startH)
-                        cardLp.leftMargin = (curX + (startX - curX) * f).toInt()
-                        cardLp.topMargin = (curY + (startY - curY) * f).toInt()
-                        morphCard.layoutParams = cardLp
-                        cardBg.cornerRadius = (curRadius + ((startH / 2f) - curRadius) * f).coerceAtLeast(0f)
-                        cardBg.setColor(argb.evaluate(f, endBgColor, startBgColor) as Int)
-                        cardBg.setStroke(dp(1.2f).coerceAtLeast(1), argb.evaluate(f, endStrokeColor, startStrokeColor) as Int)
-                        root.setBackgroundColor(argb.evaluate(f, Color.parseColor("#D9000000"), Color.TRANSPARENT) as Int)
-                        content.alpha = (1f - f * 2.4f).coerceIn(0f, 1f)
-                        content.scaleX = 1f - 0.12f * f
-                        content.scaleY = 1f - 0.12f * f
-                        pillProxy.alpha = ((f - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                        val f = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                        val sx = (curScaleX + (startScaleX - curScaleX) * f).coerceAtLeast(0.01f)
+                        val sy = (curScaleY + (startScaleY - curScaleY) * f).coerceAtLeast(0.01f)
+                        morphCard.scaleX = sx
+                        morphCard.scaleY = sy
+                        morphCard.translationX = curTransX + (startTransX - curTransX) * f
+                        morphCard.translationY = curTransY + (startTransY - curTransY) * f
+
+                        val visualR = curVisualRadius + (startRadius - curVisualRadius) * f
+                        currentOutlineRadius = (visualR / sy).coerceIn(0f, maxOutlineRadius)
+                        cardBg.cornerRadius = currentOutlineRadius
+                        currentCardColor = argb.evaluate(f, curBgColor, startBgColor) as Int
+                        currentStrokeColor = argb.evaluate(f, curStrokeColor, startStrokeColor) as Int
+                        cardBg.setColor(currentCardColor)
+                        cardBg.setStroke(strokePx, currentStrokeColor)
+                        morphCard.invalidateOutline()
+
+                        dimBackdrop.alpha = curDimAlpha * (1f - f)
+                        content.alpha = (curContentAlpha * (1f - f * 2.4f)).coerceIn(0f, 1f)
+                        content.scaleX = curContentScaleX + (0.88f - curContentScaleX) * f
+                        content.scaleY = curContentScaleY + (0.88f - curContentScaleY) * f
+                        pillProxy.translationX = curProxyTransX * (1f - f)
+                        pillProxy.translationY = curProxyTransY * (1f - f)
+                        pillProxy.alpha = (curProxyAlpha + (1f - curProxyAlpha) * ((f - 0.55f) / 0.45f).coerceIn(0f, 1f))
+                            .coerceIn(0f, 1f)
                     }
                     addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationCancel(animation: android.animation.Animator) {
+                            retractCancelled = true
+                        }
+
                         override fun onAnimationEnd(animation: android.animation.Animator) {
+                            if (retractCancelled || limitReminderView !== root) return
                             hideLimitReminderInternal()
                             if (showPillAfter) {
                                 showOrUpdatePill(latestCount, latestDailyLimit, latestSize, startX, startY)
@@ -1482,25 +1569,32 @@ class OverlayController(
             }
         }
 
-        // Mechanical zero-overshoot morph from exact pill position -> center card
+        // Mechanical zero-overshoot GPU transform morph from exact pill position -> center card
         performTickHaptic()
-        val endRadius = dp(28f).toFloat()
-        val startRadius = startH / 2f
         limitReminderAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 280L
             interpolator = enterEasing
             addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                val cf = f.coerceIn(0f, 1f)
-                cardLp.width = (startW + (targetW - startW) * f).toInt().coerceAtLeast(startW)
-                cardLp.height = (startH + (targetH - startH) * f).toInt().coerceAtLeast(startH)
-                cardLp.leftMargin = (startX + (targetX - startX) * f).toInt()
-                cardLp.topMargin = (startY + (targetY - startY) * f).toInt()
-                morphCard.layoutParams = cardLp
-                cardBg.cornerRadius = (startRadius + (endRadius - startRadius) * cf).coerceAtLeast(0f)
-                cardBg.setColor(argb.evaluate(cf, startBgColor, endBgColor) as Int)
-                cardBg.setStroke(dp(1.2f).coerceAtLeast(1), argb.evaluate(cf, startStrokeColor, endStrokeColor) as Int)
-                root.setBackgroundColor(argb.evaluate(cf, Color.TRANSPARENT, Color.parseColor("#D9000000")) as Int)
+                val cf = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                val sx = (startScaleX + (1f - startScaleX) * cf).coerceAtLeast(0.01f)
+                val sy = (startScaleY + (1f - startScaleY) * cf).coerceAtLeast(0.01f)
+                morphCard.scaleX = sx
+                morphCard.scaleY = sy
+                morphCard.translationX = startTransX * (1f - cf)
+                morphCard.translationY = startTransY * (1f - cf)
+
+                val visualR = startRadius + (endRadius - startRadius) * cf
+                currentOutlineRadius = (visualR / sy).coerceIn(0f, maxOutlineRadius)
+                cardBg.cornerRadius = currentOutlineRadius
+                currentCardColor = argb.evaluate(cf, startBgColor, endBgColor) as Int
+                currentStrokeColor = argb.evaluate(cf, startStrokeColor, endStrokeColor) as Int
+                cardBg.setColor(currentCardColor)
+                cardBg.setStroke(strokePx, currentStrokeColor)
+                morphCard.invalidateOutline()
+
+                dimBackdrop.alpha = cf
+                pillProxy.translationX = -startTransX * cf
+                pillProxy.translationY = -startTransY * cf
                 pillProxy.alpha = (1f - cf * 2.8f).coerceIn(0f, 1f)
                 val contentProg = ((cf - 0.35f) / 0.65f).coerceIn(0f, 1f)
                 content.alpha = contentProg

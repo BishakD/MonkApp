@@ -83,9 +83,12 @@ import java.time.format.DateTimeFormatter
 import com.brainguard.app.data.AppBucket
 import com.brainguard.app.data.BlockRuleEntity
 import com.brainguard.app.data.BlockedAppEntity
+import com.brainguard.app.data.DailyStatEntity
 import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.data.StreakCalculator
+import com.brainguard.app.data.StreakSnapshot
+import androidx.compose.runtime.rememberUpdatedState
 import com.brainguard.app.ui.components.BrainBottomNavBar
 import com.brainguard.app.ui.components.MainTab
 import com.brainguard.app.ui.screens.AppPickerSheet
@@ -111,14 +114,10 @@ import com.brainguard.app.data.FriendsSyncManager
 import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.service.PomodoroTimerService
 import com.brainguard.app.widget.BrainGuardWidget
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
     private val openFriendsSignal = MutableStateFlow(false)
@@ -174,8 +173,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val WIDGET_REFRESH_DEBOUNCE_MS = 350L
-private const val WIDGET_REFRESH_MIN_INTERVAL_MS = 1_500L
 private const val NOTIF_PROMPT_PREFS = "nekonap_runtime_prompts"
 private const val KEY_NOTIF_PROMPTED = "post_notifications_prompted_focus_friends"
 
@@ -203,11 +200,6 @@ private fun BrainGuardRoot(
     val settings by app.prefs.settingsFlow.collectAsState(initial = GuardSettings())
     val incomingFriendCount by app.friendsSyncManager.incomingRequestCount.collectAsState()
     val pomodoroActive by app.pomodoroManager.activeState.collectAsState()
-    val allDays by app.dao.observeAllDays().collectAsState(initial = emptyList())
-    val todayPlatformFlow = remember(today) {
-        app.dao.observePlatformCountsForDay(today.toEpochDay())
-    }
-    val todayPlatformCounts by todayPlatformFlow.collectAsState(initial = emptyList())
     val rules by app.dao.observeRules().collectAsState(initial = emptyList())
     val allBucketedApps by app.dao.observeBlockedApps().collectAsState(initial = emptyList())
 
@@ -338,64 +330,15 @@ private fun BrainGuardRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val todayStat = remember(allDays, today) {
-        allDays.firstOrNull { it.epochDay == today.toEpochDay() }
-    }
-    val todayReels = todayStat?.totalReels ?: 0
     val strictModeActive = settings.isStrictLockActive()
 
-    // Pure, deterministic streak calculation derived strictly from Room history (2 savers per calendar month).
-    // Never feeds remainingFreezes back into DataStore, eliminating the double-charge / flipping bug.
-    val streakSnapshot = remember(
-        allDays,
-        settings.dailyLimit,
-        settings.setupEpochDay,
-        settings.bestStreak,
-        today
-    ) {
-        StreakCalculator.calculate(
-            allDays = allDays,
-            currentDailyLimit = settings.dailyLimit,
-            setupEpochDay = settings.setupEpochDay,
-            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
-            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
-            storedBestStreak = settings.bestStreak,
-            today = today
-        )
-    }
-
-    val widgetRefreshJob = remember { AtomicReference<Job?>(null) }
-    val lastWidgetRefreshElapsedMs = remember { AtomicLong(0L) }
-    val requestWidgetRefresh: () -> Unit = remember(scope, app) {
-        {
-            val newJob = scope.launch(Dispatchers.IO) {
-                delay(WIDGET_REFRESH_DEBOUNCE_MS)
-                val now = SystemClock.elapsedRealtime()
-                val last = lastWidgetRefreshElapsedMs.get()
-                val waitMs = WIDGET_REFRESH_MIN_INTERVAL_MS - (now - last)
-                if (last != 0L && waitMs > 0L) {
-                    delay(waitMs)
-                }
-                try {
-                    lastWidgetRefreshElapsedMs.set(SystemClock.elapsedRealtime())
-                    BrainGuardWidget.refreshAll(app)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Best-effort widget refresh
-                }
-            }
-            widgetRefreshJob.getAndSet(newJob)?.cancel()
-        }
-    }
-
-    LaunchedEffect(streakSnapshot.bestStreak, streakSnapshot.currentStreak, todayReels, settings.dailyLimit) {
-        if (streakSnapshot.bestStreak > settings.bestStreak) {
-            app.prefs.updateBestStreak(streakSnapshot.bestStreak)
-        }
-        requestWidgetRefresh()
-        app.friendsSyncManager.scheduleAutoPush()
-    }
+    HistorySideEffects(
+        app = app,
+        today = today,
+        dailyLimit = settings.dailyLimit,
+        setupEpochDay = settings.setupEpochDay,
+        storedBestStreak = settings.bestStreak
+    )
 
     BrainGuardTheme(
         useDynamicColor = settings.useDynamicColor,
@@ -450,9 +393,12 @@ private fun BrainGuardRoot(
             modifier = Modifier.fillMaxSize()
         ) { currentSub ->
             when (currentSub) {
-                SubScreen.STREAK -> StreakScreen(
-                    snapshot = streakSnapshot,
+                SubScreen.STREAK -> StreakScreenHost(
+                    app = app,
+                    today = today,
                     dailyLimit = settings.dailyLimit,
+                    setupEpochDay = settings.setupEpochDay,
+                    storedBestStreak = settings.bestStreak,
                     onBack = navigateBack
                 )
 
@@ -526,7 +472,9 @@ private fun BrainGuardRoot(
                             if (updated) {
                                 rules.firstOrNull { it.type == RuleType.REEL_CAP && it.label == "Daily reel limit" }
                                     ?.let { app.dao.updateRule(it.copy(reelLimit = safeLimit)) }
-                                requestWidgetRefresh()
+                                launch(Dispatchers.IO) {
+                                    runCatching { BrainGuardWidget.refreshAll(app) }
+                                }
                                 val nextFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
                                 val nextDate = Instant.ofEpochMilli(nowMillis + GuardSettings.DAILY_LIMIT_COOLDOWN_MILLIS)
                                     .atZone(ZoneId.systemDefault())
@@ -600,10 +548,12 @@ private fun BrainGuardRoot(
                         ) { tab ->
                             tabStateHolder.SaveableStateProvider(key = tab.name) {
                                 when (tab) {
-                                    MainTab.TODAY -> TodayScreen(
-                                        todayReels = todayReels,
+                                    MainTab.TODAY -> TodayScreenHost(
+                                        app = app,
+                                        today = today,
                                         dailyLimit = settings.dailyLimit,
-                                        currentStreak = streakSnapshot.currentStreak,
+                                        setupEpochDay = settings.setupEpochDay,
+                                        storedBestStreak = settings.bestStreak,
                                         strictLockUntilMillis = settings.strictLockUntilMillis,
                                         reelsLockUntilMillis = settings.reelsLockUntilMillis,
                                         pillHidden = settings.isPillHidden(),
@@ -616,7 +566,6 @@ private fun BrainGuardRoot(
                                             PomodoroStatus.RINGING -> "TIME'S UP"
                                             else -> "POMODORO"
                                         },
-                                        isVisible = true,
                                         onFixPermissions = {
                                             when {
                                                 !accessibilityOk -> PermissionUtils.openAccessibilitySettings(context)
@@ -634,12 +583,12 @@ private fun BrainGuardRoot(
                                         onAdjustDailyLimit = { navigateToSub(SubScreen.DAILY_LIMIT) }
                                     )
 
-                                    MainTab.PROGRESS -> ProgressScreen(
-                                        todayReels = todayReels,
+                                    MainTab.PROGRESS -> ProgressScreenHost(
+                                        app = app,
+                                        today = today,
                                         dailyLimit = settings.dailyLimit,
-                                        allDays = allDays,
-                                        todayPlatformCounts = todayPlatformCounts,
-                                        streakSnapshot = streakSnapshot,
+                                        setupEpochDay = settings.setupEpochDay,
+                                        storedBestStreak = settings.bestStreak,
                                         onOpenStreak = { navigateToSub(SubScreen.STREAK) }
                                     )
 
@@ -655,7 +604,7 @@ private fun BrainGuardRoot(
                                         rules = rules,
                                         strictApps = strictApps,
                                         sleepApps = sleepApps,
-                                        todayReels = todayReels,
+                                        todayReels = 0,
                                         onToggleRule = { rule, enabled ->
                                             if (!(settings.isStrictLockActive() && rule.enabled && !enabled)) {
                                                 scope.launch { app.dao.updateRule(rule.copy(enabled = enabled)) }
@@ -692,12 +641,12 @@ private fun BrainGuardRoot(
                                         }
                                     )
 
-                                    MainTab.FRIENDS -> FriendsScreen(
+                                    MainTab.FRIENDS -> FriendsScreenHost(
                                         app = app,
-                                        todayReels = todayReels,
+                                        today = today,
                                         dailyLimit = settings.dailyLimit,
-                                        currentStreak = streakSnapshot.currentStreak,
-                                        allDays = allDays
+                                        setupEpochDay = settings.setupEpochDay,
+                                        storedBestStreak = settings.bestStreak
                                     )
                                 }
                             }
@@ -837,4 +786,184 @@ private fun BrainGuardRoot(
             )
         }
     }
+}
+
+private data class HistoryUiState(
+    val allDays: List<DailyStatEntity>,
+    val todayReels: Int,
+    val streakSnapshot: StreakSnapshot
+)
+
+/**
+ * Observes Room history strictly in a coroutine (no root Compose State) so reel swipes
+ * never trigger root recompositions while best-streak persistence and auto-sync remain live.
+ */
+@Composable
+private fun HistorySideEffects(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int
+) {
+    val latestSetupDay by rememberUpdatedState(setupEpochDay)
+    val latestStoredBest by rememberUpdatedState(storedBestStreak)
+    LaunchedEffect(app, today, dailyLimit) {
+        var lastSyncedKey: Triple<Int, Int, Int>? = null
+        app.dao.observeAllDays().collect { allDays ->
+            val storedBest = latestStoredBest
+            val setupDay = latestSetupDay
+            val snap = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                StreakCalculator.calculate(
+                    allDays = allDays,
+                    currentDailyLimit = dailyLimit,
+                    setupEpochDay = setupDay,
+                    freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+                    lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+                    storedBestStreak = storedBest,
+                    today = today
+                )
+            }
+            if (snap.bestStreak > storedBest) {
+                app.prefs.updateBestStreak(snap.bestStreak)
+            }
+            val todayReels = allDays.firstOrNull { it.epochDay == today.toEpochDay() }?.totalReels ?: 0
+            val syncKey = Triple(snap.currentStreak, todayReels, dailyLimit)
+            if (syncKey != lastSyncedKey) {
+                lastSyncedKey = syncKey
+                app.friendsSyncManager.scheduleAutoPush()
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberScopedHistory(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int
+): HistoryUiState {
+    val allDaysFlow = remember(app) { app.dao.observeAllDays() }
+    val allDays by allDaysFlow.collectAsState(initial = emptyList())
+    val todayReels = remember(allDays, today) {
+        allDays.firstOrNull { it.epochDay == today.toEpochDay() }?.totalReels ?: 0
+    }
+    val streakSnapshot = remember(allDays, dailyLimit, setupEpochDay, storedBestStreak, today) {
+        StreakCalculator.calculate(
+            allDays = allDays,
+            currentDailyLimit = dailyLimit,
+            setupEpochDay = setupEpochDay,
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+            storedBestStreak = storedBestStreak,
+            today = today
+        )
+    }
+    return HistoryUiState(allDays, todayReels, streakSnapshot)
+}
+
+@Composable
+private fun StreakScreenHost(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int,
+    onBack: () -> Unit
+) {
+    val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
+    StreakScreen(
+        snapshot = history.streakSnapshot,
+        dailyLimit = dailyLimit,
+        onBack = onBack
+    )
+}
+
+@Composable
+private fun TodayScreenHost(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int,
+    strictLockUntilMillis: Long,
+    reelsLockUntilMillis: Long,
+    pillHidden: Boolean,
+    pillHiddenUntilMillis: Long,
+    missingPermissionText: String?,
+    focusTimerActive: Boolean,
+    focusStatusLabel: String,
+    onFixPermissions: () -> Unit,
+    onTurnOnCounter: () -> Unit,
+    onOpenStreak: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onLockReels: () -> Unit,
+    onOpenFocus: () -> Unit,
+    onAdjustDailyLimit: () -> Unit
+) {
+    val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
+    TodayScreen(
+        todayReels = history.todayReels,
+        dailyLimit = dailyLimit,
+        currentStreak = history.streakSnapshot.currentStreak,
+        strictLockUntilMillis = strictLockUntilMillis,
+        reelsLockUntilMillis = reelsLockUntilMillis,
+        pillHidden = pillHidden,
+        pillHiddenUntilMillis = pillHiddenUntilMillis,
+        missingPermissionText = missingPermissionText,
+        focusTimerActive = focusTimerActive,
+        focusStatusLabel = focusStatusLabel,
+        isVisible = true,
+        onFixPermissions = onFixPermissions,
+        onTurnOnCounter = onTurnOnCounter,
+        onOpenStreak = onOpenStreak,
+        onOpenSettings = onOpenSettings,
+        onLockReels = onLockReels,
+        onOpenFocus = onOpenFocus,
+        onAdjustDailyLimit = onAdjustDailyLimit
+    )
+}
+
+@Composable
+private fun ProgressScreenHost(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int,
+    onOpenStreak: () -> Unit
+) {
+    val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
+    val todayPlatformFlow = remember(app, today) {
+        app.dao.observePlatformCountsForDay(today.toEpochDay())
+    }
+    val todayPlatformCounts by todayPlatformFlow.collectAsState(initial = emptyList())
+    ProgressScreen(
+        todayReels = history.todayReels,
+        dailyLimit = dailyLimit,
+        allDays = history.allDays,
+        todayPlatformCounts = todayPlatformCounts,
+        streakSnapshot = history.streakSnapshot,
+        onOpenStreak = onOpenStreak
+    )
+}
+
+@Composable
+private fun FriendsScreenHost(
+    app: BrainGuardApp,
+    today: LocalDate,
+    dailyLimit: Int,
+    setupEpochDay: Long,
+    storedBestStreak: Int
+) {
+    val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
+    FriendsScreen(
+        app = app,
+        todayReels = history.todayReels,
+        dailyLimit = dailyLimit,
+        currentStreak = history.streakSnapshot.currentStreak,
+        allDays = history.allDays
+    )
 }
