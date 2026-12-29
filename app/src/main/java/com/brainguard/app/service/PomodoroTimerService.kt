@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -59,12 +60,16 @@ class PomodoroTimerService : Service() {
         super.onCreate()
         manager = PomodoroManager.getInstance(this)
         nm = getSystemService(NotificationManager::class.java)
-        ensureChannels()
+        ensureChannels(nm)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val mustSatisfyForeground = requiresForegroundSatisfaction(
+            action = intent?.action,
+            startedAsFg = intent?.getBooleanExtra(EXTRA_STARTED_AS_FG, false) == true
+        )
         when (intent?.action) {
             ACTION_PAUSE -> {
                 stopAlarmAudio()
@@ -81,6 +86,11 @@ class PomodoroTimerService : Service() {
                 stopAlarmAudio()
                 manager.skipSegment()
             }
+            ACTION_RESET -> {
+                stopAlarmAudio()
+                cancelWakeAlarm()
+                manager.reset()
+            }
             ACTION_STOP_RING_ADVANCE -> {
                 stopAlarmAudio()
                 manager.stopRingAndAdvance()
@@ -89,6 +99,9 @@ class PomodoroTimerService : Service() {
                 stopAlarmAudio()
                 cancelWakeAlarm()
                 manager.store.saveActiveState(null)
+                if (mustSatisfyForeground && !isForeground) {
+                    runCatching { startForegroundCompat(buildFallbackStopNotification()) }
+                }
                 stopSelfCleanly()
                 return START_NOT_STICKY
             }
@@ -104,7 +117,6 @@ class PomodoroTimerService : Service() {
             ACTION_SYNC, null -> Unit
         }
 
-        val mustSatisfyForeground = intent?.action == ACTION_PHASE_ALARM
         return applyCurrentState(mustSatisfyForeground)
     }
 
@@ -364,26 +376,34 @@ class PomodoroTimerService : Service() {
 
     private fun scheduleWakeAlarm(triggerAtMillis: Long) {
         val am = getSystemService(AlarmManager::class.java) ?: return
-        val pi = alarmPendingIntent()
         val remainingMs = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
         val triggerAtElapsed = SystemClock.elapsedRealtime() + remainingMs
-        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
-        runCatching {
-            if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi)
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi)
-            }
-        }.onFailure {
+        val canExact = shouldUseExactAlarm(
+            sdkInt = Build.VERSION.SDK_INT,
+            canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+        )
+        // Cancel the alternate PI mode so revoking/granting permission never leaves an orphan alarm.
+        cancelWakeAlarms(this)
+        if (canExact) {
+            val exactPi = buildAlarmPendingIntent(this, useForegroundService = true)
             runCatching {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi)
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, exactPi)
+            }.onFailure {
+                val fallbackPi = buildAlarmPendingIntent(this, useForegroundService = false)
+                runCatching {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, fallbackPi)
+                }
+            }
+        } else {
+            val fallbackPi = buildAlarmPendingIntent(this, useForegroundService = false)
+            runCatching {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, fallbackPi)
             }
         }
     }
 
     private fun cancelWakeAlarm() {
-        val am = getSystemService(AlarmManager::class.java) ?: return
-        runCatching { am.cancel(alarmPendingIntent()) }
+        cancelWakeAlarms(this)
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -468,7 +488,7 @@ class PomodoroTimerService : Service() {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openFocusPendingIntent())
+            .setContentIntent(buildOpenFocusPendingIntent(this))
 
         if (isRunning) {
             builder
@@ -476,7 +496,7 @@ class PomodoroTimerService : Service() {
                 .setChronometerCountDown(true)
                 .setShowWhen(true)
                 .setWhen(state.segmentEndTimeMillis)
-            builder.addAction(0, "Pause", servicePendingIntent(ACTION_PAUSE, REQ_PAUSE))
+            builder.addAction(0, "Pause", buildBroadcastActionPendingIntent(this, ACTION_PAUSE, REQ_PAUSE))
         } else {
             val progress = (state.segmentProgressAt(nowMillis) * 1000).toInt().coerceIn(0, 1000)
             builder
@@ -484,48 +504,18 @@ class PomodoroTimerService : Service() {
                 .setChronometerCountDown(false)
                 .setShowWhen(false)
                 .setProgress(1000, progress, false)
-            builder.addAction(0, "Resume", servicePendingIntent(ACTION_RESUME, REQ_RESUME))
+            builder.addAction(0, "Resume", buildForegroundActionPendingIntent(this, ACTION_RESUME, REQ_RESUME))
         }
-        builder.addAction(0, "+1 min", servicePendingIntent(ACTION_ADD_MIN, REQ_ADD_MIN))
-        builder.addAction(0, "Stop", servicePendingIntent(ACTION_STOP, REQ_STOP))
+        builder.addAction(0, "+1 min", buildForegroundActionPendingIntent(this, ACTION_ADD_MIN, REQ_ADD_MIN))
+        builder.addAction(0, "Stop", buildBroadcastActionPendingIntent(this, ACTION_STOP, REQ_STOP))
         return builder.build()
     }
 
-    private fun buildRingingNotification(state: PomodoroActiveState): Notification {
-        val nextActionLabel = if (state.finishSessionAfterRing) "Done" else "Stop & Next"
-        val title = if (state.finishSessionAfterRing) {
-            "Pomodoro complete!"
-        } else {
-            state.ringReason.ifBlank { "Phase complete" }
-        }
-        val body = "${state.label} · Playing calm chime (1 min) — tap to continue"
-
-        return NotificationCompat.Builder(this, CHANNEL_ALERT_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setSound(null) // 1-minute ambient music is played smoothly by MediaPlayer
-            .setContentIntent(openFocusPendingIntent())
-            .addAction(0, nextActionLabel, servicePendingIntent(ACTION_STOP_RING_ADVANCE, REQ_NEXT))
-            .addAction(0, "End", servicePendingIntent(ACTION_STOP, REQ_STOP))
-            .build()
-    }
+    private fun buildRingingNotification(state: PomodoroActiveState): Notification =
+        buildRingingNotificationCompat(this, state)
 
     private fun showCompletedNotification(state: PomodoroActiveState) {
-        val notif = NotificationCompat.Builder(this, CHANNEL_ALERT_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
-            .setContentTitle("Session finished!")
-            .setContentText("${state.label} (${PomodoroSchedule.formatCompactDuration(state.effectiveTotalMinutes)}) completed.")
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setSound(null)
-            .setContentIntent(openFocusPendingIntent())
-            .build()
-        nm.notify(NOTIF_DONE_ID, notif)
+        nm.notify(NOTIF_DONE_ID, buildCompletedNotificationCompat(this, state))
     }
 
     private fun buildFallbackStopNotification(): Notification {
@@ -538,67 +528,6 @@ class PomodoroTimerService : Service() {
             .build()
     }
 
-    private fun openFocusPendingIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_FOCUS, true)
-        }
-        return PendingIntent.getActivity(
-            this,
-            REQ_OPEN,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun alarmPendingIntent(): PendingIntent {
-        val intent = Intent(this, PomodoroTimerService::class.java).apply {
-            action = ACTION_PHASE_ALARM
-        }
-        return PendingIntent.getForegroundService(
-            this,
-            REQ_ALARM,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
-        val intent = Intent(this, PomodoroTimerService::class.java).apply {
-            this.action = action
-        }
-        return PendingIntent.getService(
-            this,
-            reqCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun ensureChannels() {
-        val ongoing = NotificationChannel(
-            CHANNEL_ONGOING_ID,
-            "Pomodoro Countdown",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Persistent live countdown while a Focus timer is running"
-            setShowBadge(false)
-            enableVibration(false)
-            setSound(null, null)
-        }
-        val alert = NotificationChannel(
-            CHANNEL_ALERT_ID,
-            "Pomodoro Completion Chime",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "Alerts when a Focus or Break session ends"
-            setSound(null, null)
-            enableVibration(true)
-        }
-        nm.createNotificationChannel(ongoing)
-        nm.createNotificationChannel(alert)
-    }
-
     override fun onDestroy() {
         stopAlarmAudio()
         cancelWakeAlarm()
@@ -607,16 +536,65 @@ class PomodoroTimerService : Service() {
         super.onDestroy()
     }
 
+    class ActionReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val appCtx = context.applicationContext
+            val manager = PomodoroManager.getInstance(appCtx)
+            when (intent.action) {
+                ACTION_STOP -> {
+                    cancelWakeAlarms(appCtx)
+                    manager.store.saveActiveState(null)
+                    appCtx.getSystemService(NotificationManager::class.java)?.let { nm ->
+                        nm.cancel(NOTIF_ID)
+                        nm.cancel(NOTIF_DONE_ID)
+                    }
+                    runCatching { appCtx.stopService(Intent(appCtx, PomodoroTimerService::class.java)) }
+                }
+                ACTION_PAUSE -> {
+                    cancelWakeAlarms(appCtx)
+                    manager.pause()
+                }
+                ACTION_RESET -> {
+                    cancelWakeAlarms(appCtx)
+                    manager.reset()
+                }
+                ACTION_PHASE_ALARM -> {
+                    val cur = manager.store.getActiveState()
+                    if (cur != null && cur.status == PomodoroStatus.RUNNING) {
+                        val now = System.currentTimeMillis()
+                        if (now >= cur.segmentEndTimeMillis - 1_500L) {
+                            val next = manager.markCurrentSegmentFinished(now)
+                            if (next != null) {
+                                val started = runCatching {
+                                    appCtx.startService(
+                                        Intent(appCtx, PomodoroTimerService::class.java).apply {
+                                            action = ACTION_SYNC
+                                        }
+                                    ) != null
+                                }.getOrDefault(false)
+                                if (!started) {
+                                    postFallbackPhaseNotification(appCtx, next)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     companion object {
         const val ACTION_SYNC = "com.brainguard.app.pomodoro.SYNC"
         const val ACTION_PAUSE = "com.brainguard.app.pomodoro.PAUSE"
         const val ACTION_RESUME = "com.brainguard.app.pomodoro.RESUME"
         const val ACTION_ADD_MIN = "com.brainguard.app.pomodoro.ADD_MIN"
         const val ACTION_SKIP = "com.brainguard.app.pomodoro.SKIP"
+        const val ACTION_RESET = "com.brainguard.app.pomodoro.RESET"
         const val ACTION_STOP_RING_ADVANCE = "com.brainguard.app.pomodoro.STOP_RING_ADVANCE"
         const val ACTION_STOP = "com.brainguard.app.pomodoro.STOP"
         const val ACTION_PHASE_ALARM = "com.brainguard.app.pomodoro.PHASE_ALARM"
         const val EXTRA_OPEN_FOCUS = "extra_open_focus"
+        private const val EXTRA_STARTED_AS_FG = "extra_started_as_fg"
 
         private const val CHANNEL_ONGOING_ID = "pomodoro_timer_ongoing"
         private const val CHANNEL_ALERT_ID = "pomodoro_timer_alert"
@@ -630,5 +608,168 @@ class PomodoroTimerService : Service() {
         private const val REQ_STOP = 4214
         private const val REQ_NEXT = 4215
         private const val REQ_ALARM = 4216
+        private const val REQ_ALARM_FALLBACK = 4217
+
+        internal fun shouldUseExactAlarm(sdkInt: Int, canScheduleExact: Boolean): Boolean =
+            sdkInt < Build.VERSION_CODES.S || canScheduleExact
+
+        internal fun requiresForegroundSatisfaction(action: String?, startedAsFg: Boolean): Boolean =
+            startedAsFg || action == ACTION_PHASE_ALARM
+
+        private fun buildOpenFocusPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_FOCUS, true)
+            }
+            return PendingIntent.getActivity(
+                context,
+                REQ_OPEN,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildForegroundActionPendingIntent(
+            context: Context,
+            action: String,
+            reqCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, PomodoroTimerService::class.java).apply {
+                this.action = action
+                putExtra(EXTRA_STARTED_AS_FG, true)
+            }
+            return PendingIntent.getForegroundService(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildBroadcastActionPendingIntent(
+            context: Context,
+            action: String,
+            reqCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, ActionReceiver::class.java).apply {
+                this.action = action
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildAlarmPendingIntent(
+            context: Context,
+            useForegroundService: Boolean
+        ): PendingIntent = if (useForegroundService) {
+            val intent = Intent(context, PomodoroTimerService::class.java).apply {
+                action = ACTION_PHASE_ALARM
+                putExtra(EXTRA_STARTED_AS_FG, true)
+            }
+            PendingIntent.getForegroundService(
+                context,
+                REQ_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            val intent = Intent(context, ActionReceiver::class.java).apply {
+                action = ACTION_PHASE_ALARM
+            }
+            PendingIntent.getBroadcast(
+                context,
+                REQ_ALARM_FALLBACK,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun cancelWakeAlarms(context: Context) {
+            val am = context.getSystemService(AlarmManager::class.java) ?: return
+            runCatching { am.cancel(buildAlarmPendingIntent(context, useForegroundService = true)) }
+            runCatching { am.cancel(buildAlarmPendingIntent(context, useForegroundService = false)) }
+        }
+
+        private fun buildRingingNotificationCompat(
+            context: Context,
+            state: PomodoroActiveState
+        ): Notification {
+            val nextActionLabel = if (state.finishSessionAfterRing) "Done" else "Stop & Next"
+            val title = if (state.finishSessionAfterRing) {
+                "Pomodoro complete!"
+            } else {
+                state.ringReason.ifBlank { "Phase complete" }
+            }
+            val body = "${state.label} · Playing calm chime (1 min) — tap to continue"
+
+            return NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
+                .setSmallIcon(R.drawable.brain_pill_icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSound(null) // 1-minute ambient music is played smoothly by MediaPlayer
+                .setContentIntent(buildOpenFocusPendingIntent(context))
+                .addAction(
+                    0,
+                    nextActionLabel,
+                    buildForegroundActionPendingIntent(context, ACTION_STOP_RING_ADVANCE, REQ_NEXT)
+                )
+                .addAction(0, "End", buildBroadcastActionPendingIntent(context, ACTION_STOP, REQ_STOP))
+                .build()
+        }
+
+        private fun buildCompletedNotificationCompat(
+            context: Context,
+            state: PomodoroActiveState
+        ): Notification = NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
+            .setSmallIcon(R.drawable.brain_pill_icon)
+            .setContentTitle("Session finished!")
+            .setContentText("${state.label} (${PomodoroSchedule.formatCompactDuration(state.effectiveTotalMinutes)}) completed.")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSound(null)
+            .setContentIntent(buildOpenFocusPendingIntent(context))
+            .build()
+
+        private fun postFallbackPhaseNotification(context: Context, state: PomodoroActiveState) {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            ensureChannels(nm)
+            when (state.status) {
+                PomodoroStatus.RINGING -> nm.notify(NOTIF_ID, buildRingingNotificationCompat(context, state))
+                PomodoroStatus.COMPLETED -> nm.notify(NOTIF_DONE_ID, buildCompletedNotificationCompat(context, state))
+                else -> Unit
+            }
+        }
+
+        private fun ensureChannels(nm: NotificationManager) {
+            val ongoing = NotificationChannel(
+                CHANNEL_ONGOING_ID,
+                "Pomodoro Countdown",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Persistent live countdown while a Focus timer is running"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            val alert = NotificationChannel(
+                CHANNEL_ALERT_ID,
+                "Pomodoro Completion Chime",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a Focus or Break session ends"
+                setSound(null, null)
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(ongoing)
+            nm.createNotificationChannel(alert)
+        }
     }
 }

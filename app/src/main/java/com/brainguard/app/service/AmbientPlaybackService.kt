@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -72,6 +73,13 @@ class AmbientPlaybackService : Service() {
             ACTION_NEXT -> manager.cycleMix(1)
             ACTION_STOP -> {
                 manager.stopAllAndClear()
+                if (pendingForegroundSatisfaction) {
+                    val session = mediaSession
+                    if (session != null) {
+                        startAsForeground(buildNotification(session, "NekoNap Ambient", "Stopped", false))
+                    }
+                    pendingForegroundSatisfaction = false
+                }
                 stopSelfCleanly()
                 return START_NOT_STICKY
             }
@@ -209,7 +217,7 @@ class AmbientPlaybackService : Service() {
         val prevAction = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_media_prev),
             "Previous",
-            actionPi(ACTION_PREV, 101)
+            foregroundActionPi(ACTION_PREV, 101)
         ).build()
 
         val playPauseAction = Notification.Action.Builder(
@@ -218,19 +226,19 @@ class AmbientPlaybackService : Service() {
                 if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play
             ),
             if (isPlaying) "Pause" else "Play",
-            actionPi(ACTION_TOGGLE_PLAY, 102)
+            foregroundActionPi(ACTION_TOGGLE_PLAY, 102)
         ).build()
 
         val nextAction = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_media_next),
             "Next",
-            actionPi(ACTION_NEXT, 103)
+            foregroundActionPi(ACTION_NEXT, 103)
         ).build()
 
         val closeAction = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_media_close),
             "Close",
-            actionPi(ACTION_STOP, 104)
+            stopBroadcastPi(104)
         ).build()
 
         val style = Notification.MediaStyle()
@@ -242,7 +250,7 @@ class AmbientPlaybackService : Service() {
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentPi)
-            .setDeleteIntent(actionPi(ACTION_STOP, 105))
+            .setDeleteIntent(stopBroadcastPi(105))
             .setLargeIcon(artworkBitmap)
             .setStyle(style)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -255,11 +263,24 @@ class AmbientPlaybackService : Service() {
             .build()
     }
 
-    private fun actionPi(action: String, reqCode: Int): PendingIntent {
+    private fun foregroundActionPi(action: String, reqCode: Int): PendingIntent {
         val intent = Intent(this, AmbientPlaybackService::class.java).apply {
             this.action = action
+            putExtra(EXTRA_STARTED_AS_FG, true)
         }
-        return PendingIntent.getService(
+        return PendingIntent.getForegroundService(
+            this,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun stopBroadcastPi(reqCode: Int): PendingIntent {
+        val intent = Intent(this, ActionReceiver::class.java).apply {
+            action = ACTION_STOP
+        }
+        return PendingIntent.getBroadcast(
             this,
             reqCode,
             intent,
@@ -368,6 +389,19 @@ class AmbientPlaybackService : Service() {
         artworkBitmap = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    class ActionReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == ACTION_STOP) {
+                val appCtx = context.applicationContext
+                runCatching { AmbientSoundManager.getInstance(appCtx).stopAllAndClear() }
+                runCatching { appCtx.stopService(Intent(appCtx, AmbientPlaybackService::class.java)) }
+                runCatching {
+                    appCtx.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+                }
+            }
+        }
     }
 
     companion object {

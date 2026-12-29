@@ -189,10 +189,11 @@ class ProceduralNoisePlayerTest {
             )
             try {
                 assertTrue("$type should be ready before worker starts", player.isReady())
-                assertEquals("$type should set explicit max gain 1f", 1f, sink.maxGain, 0f)
+                assertEquals("$type should initialize mixer gain to 0f", 0f, sink.maxGain, 0f)
 
                 // Reproduce exact AmbientSoundManager startup race: start() + setVolume() before worker enters runLoop
                 player.setVolume(0.5f)
+                assertEquals("$type setVolume() must update mixer gain immediately", 0.5f, sink.maxGain, 0f)
                 player.start()
                 assertEquals("$type play() must not have fired yet", 0, sink.playCalls.get())
 
@@ -258,7 +259,8 @@ class ProceduralNoisePlayerTest {
             try {
                 player.setVolume(0.5f)
                 player.start()
-                // Capture 6 chunks and measure steady-state chunks 2..5 (gain slew already >= 99.9%)
+                // Capture 6 chunks and measure steady-state chunks 2..5 (de-click envelope already >= 99.9%)
+                assertEquals("$type mixer gain should be 0.5f", 0.5f, sink.maxGain, 0f)
                 assertTrue("$type timed out", sink.awaitSamples(CHUNK * 6))
                 val all = sink.snapshotSamples()
                 val start = CHUNK * 2
@@ -286,10 +288,10 @@ class ProceduralNoisePlayerTest {
         val (pinkRms, pinkRatio) = metrics.getValue(ProceduralNoiseType.PINK)
         val (brownRms, brownRatio) = metrics.getValue(ProceduralNoiseType.BROWN)
 
-        // Expected half-volume RMS: white ~0.048, pink ~0.071, brown ~0.118
-        assertTrue("White RMS at 0.5 out of range: $whiteRms", whiteRms in 0.03..0.075)
-        assertTrue("Pink RMS at 0.5 out of range: $pinkRms", pinkRms in 0.04..0.115)
-        assertTrue("Brown RMS at 0.5 out of range: $brownRms", brownRms in 0.06..0.19)
+        // PCM stays normalized at full-scale 1f de-click envelope while AudioTrack.setVolume() applies 0.5f
+        assertTrue("White full-scale RMS out of range: $whiteRms", whiteRms in 0.06..0.15)
+        assertTrue("Pink full-scale RMS out of range: $pinkRms", pinkRms in 0.08..0.23)
+        assertTrue("Brown full-scale RMS out of range: $brownRms", brownRms in 0.12..0.38)
         assertTrue(
             "Expected brown ($brownRatio) < pink ($pinkRatio) < white ($whiteRatio)",
             brownRatio < pinkRatio && pinkRatio < whiteRatio
@@ -322,49 +324,53 @@ class ProceduralNoisePlayerTest {
     }
 
     @Test
-    fun scenario5_gainSlewAndFadeRampsSmoothlyBothWays() {
+    fun scenario5_mixerGainUpdatesImmediatelyWhilePcmUsesDeClickStartupEnvelope() {
         val sink = FakeNoiseAudioSink()
         val player = ProceduralNoisePlayer(
             type = ProceduralNoiseType.WHITE,
             sink = sink,
             generator = NoiseSampleGenerator(ProceduralNoiseType.WHITE, seed = 42L)
         )
+        val observedGains = java.util.Collections.synchronizedList(mutableListOf<Float>())
         sink.onSamplesCommitted = { total ->
             when (total) {
-                CHUNK * 2 -> player.setVolume(1.0f)
-                CHUNK * 5 -> player.setVolume(0.0f)
+                CHUNK * 2 -> {
+                    player.setVolume(0.4f)
+                    observedGains.add(sink.maxGain)
+                }
+                CHUNK * 3 -> {
+                    player.setVolume(1.5f) // clamp to 1f
+                    observedGains.add(sink.maxGain)
+                }
+                CHUNK * 4 -> {
+                    player.setVolume(Float.NaN) // coerce NaN to 0f
+                    observedGains.add(sink.maxGain)
+                }
+                CHUNK * 5 -> {
+                    player.setVolume(-0.2f) // clamp to 0f
+                    observedGains.add(sink.maxGain)
+                }
             }
         }
         try {
-            player.setVolume(0.0f)
+            player.setVolume(0.25f)
+            assertEquals("setVolume must immediately update AudioTrack mixer gain", 0.25f, sink.maxGain, 0f)
             player.start()
-            assertTrue("Timed out capturing ramp chunks", sink.awaitSamples(CHUNK * 8))
+            assertTrue("Timed out capturing startup + gain chunks", sink.awaitSamples(CHUNK * 6))
             val s = sink.snapshotSamples()
 
-            // Chunks 0..1 at volume 0 must stay silent
-            assertEquals("Expected pure silence at volume 0", 0, maxAbsSample(s, 0, CHUNK * 2))
+            assertEquals(listOf(0.4f, 1.0f, 0.0f, 0.0f), observedGains)
 
-            // Chunk 2 ramps up 0 -> 1 smoothly without jumping on sample 0
-            val rampUpStart = CHUNK * 2
-            val firstSampleNorm = abs(s[rampUpStart].toFloat()) / Short.MAX_VALUE.toFloat()
-            assertTrue("Sample 0 must not jump on ramp-up: $firstSampleNorm", firstSampleNorm < 0.01f)
-            val upQ1 = rmsNormalized(s, rampUpStart, rampUpStart + 512)
-            val upQ4 = rmsNormalized(s, rampUpStart + 1536, rampUpStart + CHUNK)
-            assertTrue("Ramp-up RMS must increase ($upQ1 -> $upQ4)", upQ4 > upQ1 * 2.0)
+            // Startup de-click envelope ramps smoothly 0 -> 1 without jumping on sample 0
+            val firstSampleNorm = abs(s[0].toFloat()) / Short.MAX_VALUE.toFloat()
+            assertTrue("Sample 0 must not jump on startup de-click: $firstSampleNorm", firstSampleNorm < 0.01f)
+            val upQ1 = rmsNormalized(s, 0, 512)
+            val upQ4 = rmsNormalized(s, 1536, CHUNK)
+            assertTrue("Startup de-click RMS must increase ($upQ1 -> $upQ4)", upQ4 > upQ1 * 2.0)
 
-            // Chunk 4 is settled near full gain
-            val settledRms = rmsNormalized(s, CHUNK * 4, CHUNK * 5)
-            assertTrue("Settled white RMS too low: $settledRms", settledRms > 0.06)
-
-            // Chunk 5 ramps down 1 -> 0 smoothly
-            val rampDownStart = CHUNK * 5
-            val downQ1 = rmsNormalized(s, rampDownStart, rampDownStart + 512)
-            val downQ4 = rmsNormalized(s, rampDownStart + 1536, rampDownStart + CHUNK)
-            assertTrue("Ramp-down RMS must decrease ($downQ1 -> $downQ4)", downQ1 > downQ4 * 2.0)
-
-            // Chunk 7 should settle near silence
-            val tailRms = rmsNormalized(s, CHUNK * 7, CHUNK * 8)
-            assertTrue("Tail RMS after fade-out should be near zero: $tailRms", tailRms < 0.005)
+            // PCM remains at steady full-scale 1f even after mixer gain changes to 0f
+            val settledWhileMixerZero = rmsNormalized(s, CHUNK * 5, CHUNK * 6)
+            assertTrue("PCM should remain normalized independently of mixer gain: $settledWhileMixerZero", settledWhileMixerZero > 0.06)
         } finally {
             player.release()
             assertTrue(sink.awaitReleased())
@@ -393,6 +399,7 @@ class ProceduralNoisePlayerTest {
         )
         try {
             player.setVolume(1.0f)
+            assertEquals(1.0f, sink.maxGain, 0f)
             player.start()
             assertTrue("Timed out reaching steady-state pause point", pausedGateReached.await(3, TimeUnit.SECONDS))
             val prePauseRms = rmsNormalized(sink.snapshotSamples(), CHUNK * 2, CHUNK * 3)
@@ -459,15 +466,16 @@ class ProceduralNoisePlayerTest {
         )
         try {
             player.setVolume(0.75f)
+            assertEquals(0.75f, sink.maxGain, 0f)
             player.start()
             assertTrue("Timed out capturing partial-written chunks", sink.awaitSamples(CHUNK * 2))
 
-            // Build exact expected stream to verify zero dropped or duplicated samples across partial writes
+            // Build exact expected stream (0f -> 1f de-click envelope) to verify zero dropped/duplicated samples across partial writes
             val expectedGen = NoiseSampleGenerator(ProceduralNoiseType.WHITE, seed = 123L)
             var expectedGain = 0f
             val actual = sink.snapshotSamples()
             for (i in 0 until (CHUNK * 2)) {
-                expectedGain += (0.75f - expectedGain) * ProceduralNoisePlayer.GAIN_SLEW_ALPHA
+                expectedGain += (1.0f - expectedGain) * ProceduralNoisePlayer.GAIN_SLEW_ALPHA
                 val expectedSample = (expectedGen.nextSample() * expectedGain * Short.MAX_VALUE)
                     .toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
@@ -630,7 +638,7 @@ class ProceduralNoisePlayerTest {
 
     @Test
     fun scenario11_chunkSizeAndAudioConstantsMatchPowerSavingDesign() {
-        assertEquals(8_192, ProceduralNoisePlayer.CHUNK_SAMPLES)
+        assertEquals(4_096, ProceduralNoisePlayer.CHUNK_SAMPLES)
         assertEquals(0.25f, AmbientSoundManager.DUCK_FACTOR, 0.0001f)
         assertEquals(60L * 1024L * 1024L, AmbientSoundManager.MAX_CACHE_BYTES)
         assertEquals(15L * 1024L * 1024L, AmbientSoundManager.MAX_REMOTE_FILE_BYTES)

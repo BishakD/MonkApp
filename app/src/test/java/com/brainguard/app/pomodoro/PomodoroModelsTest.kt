@@ -228,4 +228,43 @@ class PomodoroModelsTest {
         assertEquals(listOf("Classic", "Deep Work", "Quick Sprint"), defaults.map { it.label })
         assertTrue(defaults.all { it.isDefault })
     }
+
+    @Test
+    fun `exact alarm guard blocks exact alarms on API 31+ without permission`() {
+        assertTrue(com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 30, canScheduleExact = false))
+        assertTrue(com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 31, canScheduleExact = true))
+        assertTrue(com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 35, canScheduleExact = true))
+        assertEquals(false, com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 31, canScheduleExact = false))
+        assertEquals(false, com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 34, canScheduleExact = false))
+        assertEquals(false, com.brainguard.app.service.PomodoroTimerService.shouldUseExactAlarm(sdkInt = 35, canScheduleExact = false))
+    }
+
+    @Test
+    fun `foreground satisfaction guard covers EXTRA_STARTED_AS_FG and phase alarms`() {
+        assertTrue(
+            com.brainguard.app.service.PomodoroTimerService.requiresForegroundSatisfaction(
+                action = com.brainguard.app.service.PomodoroTimerService.ACTION_RESUME,
+                startedAsFg = true
+            )
+        )
+        assertTrue(
+            com.brainguard.app.service.PomodoroTimerService.requiresForegroundSatisfaction(
+                action = com.brainguard.app.service.PomodoroTimerService.ACTION_STOP,
+                startedAsFg = true
+            )
+        )
+        assertTrue(
+            com.brainguard.app.service.PomodoroTimerService.requiresForegroundSatisfaction(
+                action = com.brainguard.app.service.PomodoroTimerService.ACTION_PHASE_ALARM,
+                startedAsFg = false
+            )
+        )
+        assertEquals(
+            false,
+            com.brainguard.app.service.PomodoroTimerService.requiresForegroundSatisfaction(
+                action = com.brainguard.app.service.PomodoroTimerService.ACTION_SYNC,
+                startedAsFg = false
+            )
+        )
+    }
 }

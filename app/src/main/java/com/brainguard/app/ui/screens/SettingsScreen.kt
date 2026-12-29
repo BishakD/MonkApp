@@ -1,7 +1,12 @@
 package com.brainguard.app.ui.screens
 
+import android.app.AlarmManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.GridView
@@ -372,6 +378,13 @@ fun SettingsScreen(
             modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)
         )
         var uninstallLockOn by remember { mutableStateOf(PermissionUtils.isUninstallLockEnabled(context)) }
+        fun canScheduleExactAlarmsNow(): Boolean =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+            } else {
+                true
+            }
+        var exactAlarmOk by remember { mutableStateOf(canScheduleExactAlarmsNow()) }
         LaunchedEffect(strictModeActive) {
             uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
         }
@@ -380,6 +393,7 @@ fun SettingsScreen(
             val obs = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     uninstallLockOn = PermissionUtils.isUninstallLockEnabled(context)
+                    exactAlarmOk = canScheduleExactAlarmsNow()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(obs)
@@ -419,6 +433,28 @@ fun SettingsScreen(
                     PermissionUtils.requestIgnoreBatteryOptimizations(context)
                 }
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmOk) {
+                GroupDivider()
+                StackedRowItem(
+                    icon = Icons.Outlined.Alarm,
+                    title = "Alarms & reminders",
+                    subtitle = "Enable exact chimes when battery saver is on",
+                    value = "Allow",
+                    valueColor = NothingColors.Yellow,
+                    onClick = {
+                        performCrispHaptic(context)
+                        runCatching {
+                            val intent = Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    }
+                )
+            }
             GroupDivider()
             StackedRowItem(
                 icon = Icons.Outlined.Lock,
@@ -491,6 +527,7 @@ private fun StackedRowItem(
     title: String,
     value: String = "",
     valueColor: Color = NothingColors.GreyDim,
+    subtitle: String = "",
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
@@ -515,15 +552,27 @@ private fun StackedRowItem(
             modifier = Modifier.size(21.dp)
         )
         Spacer(Modifier.width(14.dp))
-        Text(
-            text = title,
-            fontFamily = NothingFonts.Sans,
-            color = NothingColors.White,
-            fontSize = 15.5.sp,
-            fontWeight = FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = NothingFonts.Sans,
+                color = NothingColors.White,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Normal
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontFamily = NothingFonts.Sans,
+                    color = NothingColors.GreyDim,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        }
         if (value.isNotEmpty()) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = value,
                 fontFamily = NothingFonts.Mono,

@@ -179,7 +179,7 @@ class ProceduralNoisePlayer internal constructor(
     init {
         if (sink != null && sink.isInitialized()) {
             val initSink = sink
-            runCatching { initSink.setMaxGain(1f) }
+            runCatching { initSink.setMaxGain(targetVolume) }
             val thread = Thread({ runLoop(initSink) }, "NoiseGen-${type.soundId}").apply {
                 isDaemon = true
             }
@@ -248,7 +248,13 @@ class ProceduralNoisePlayer internal constructor(
     fun isReady(): Boolean = workerThread != null && !released && !failed
 
     fun setVolume(volume: Float) {
-        targetVolume = if (volume.isNaN()) 0f else volume.coerceIn(0f, 1f)
+        val clamped = if (volume.isNaN()) 0f else volume.coerceIn(0f, 1f)
+        targetVolume = clamped
+        synchronized(lock) {
+            if (!released && !sinkReleased) {
+                runCatching { sink?.setMaxGain(clamped) }
+            }
+        }
     }
 
     fun start() {
@@ -358,7 +364,7 @@ class ProceduralNoisePlayer internal constructor(
                     continue
                 }
 
-                val goal = if (playing && pauseEpoch == localPauseEpoch) targetVolume else 0f
+                val goal = if (playing && pauseEpoch == localPauseEpoch) 1f else 0f
                 for (i in 0 until CHUNK_SAMPLES) {
                     currentGain += (goal - currentGain) * GAIN_SLEW_ALPHA
                     val scaled = (generator.nextSample() * currentGain * Short.MAX_VALUE)
@@ -435,7 +441,7 @@ class ProceduralNoisePlayer internal constructor(
 
     companion object {
         const val SAMPLE_RATE_HZ = 48_000
-        internal const val CHUNK_SAMPLES = 8_192
+        internal const val CHUNK_SAMPLES = 4_096
         internal const val GAIN_SLEW_ALPHA = 0.002f
         private const val ERROR_BACKOFF_MS = 20L
         private const val MAX_CONSECUTIVE_ERRORS = 10

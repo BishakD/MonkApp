@@ -93,6 +93,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- Broadcast receivers for safe stop/pause/reset/fallback alarm PendingIntents without FGS crashes -->
+        <receiver
+            android:name=".service.AmbientPlaybackService$ActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.PomodoroTimerService$ActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- Boot receiver to keep active schedules & strict locks alive after restart -->
         <receiver
             android:name=".service.BootReceiver"
@@ -101,6 +112,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 
