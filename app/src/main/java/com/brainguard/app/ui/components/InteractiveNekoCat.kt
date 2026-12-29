@@ -51,8 +51,7 @@ private enum class CatPose {
     BOOKWORM,    // Sitting tabby framed by uneven matte hardcover book stacks & swaying tail
     COZY_LOAF,   // Curled 3/4 tabby loaf with gentle breathing, blinks, ear twitch & tail wag
     PIZZA,       // Chunky front-facing tabby munching a pepperoni pizza slice
-    WOW,         // Surprised rosy-cheeked tabby with bobbing retro WOW! speech bubble
-    MEOW         // Standing 4-legged tabby meowing with retro MEOW speech bubble
+    WOW          // Surprised rosy-cheeked tabby with bobbing retro WOW! speech bubble
 }
 
 private class PixelSprite(
@@ -153,17 +152,6 @@ private val WOW_FRAMES by lazy {
     PoseFrames(listOf(open, open, bob, perk, open, blink, open, tail, tail, idle))
 }
 
-private val MEOW_FRAMES by lazy {
-    val open = PixelSprite.fromGrid(NekoCatData.MEOW_OPEN)
-    val bob = PixelSprite.fromGrid(NekoCatData.MEOW_BOB)
-    val ear = PixelSprite.fromGrid(NekoCatData.MEOW_EAR)
-    val tail = PixelSprite.fromGrid(NekoCatData.MEOW_TAIL)
-    val blink = PixelSprite.fromGrid(NekoCatData.MEOW_BLINK)
-    val idle = PixelSprite.fromGrid(NekoCatData.MEOW_IDLE)
-    // Starts with MEOW visible immediately on tap, hops gently, twitches ear, then pops back in
-    PoseFrames(listOf(open, bob, open, ear, open, tail, tail, blink, idle))
-}
-
 private val SLEEP_FRAMES by lazy {
     PoseFrames(
         listOf(
@@ -183,7 +171,7 @@ private val HEART_SPRITE by lazy { PixelSprite.fromGrid(NekoCatData.PIXEL_HEART)
  * Calm, persistent, tap-to-switch retro pixel-art cat companion for NekoNap.
  * - Defaults to the classic standing/sitting cat (no sunglasses).
  * - Tapping cycles through gentle poses: Idle → Sunglasses → Bookworm → Curled Loaf →
- *   Pizza → WOW! → MEOW → Idle, saving the user's pick permanently.
+ *   Pizza → WOW! → Idle, saving the user's pick permanently.
  * - Sleeps automatically with rising pixel Zzz while Nap Mode or a Focus timer is running ([sleeping]).
  */
 @Composable
@@ -240,7 +228,7 @@ fun InteractiveNekoCat(
         val frameDelayMs = when {
             sleeping -> 360L
             activePose == CatPose.COZY_LOAF || activePose == CatPose.BOOKWORM -> 380L
-            activePose == CatPose.PIZZA || activePose == CatPose.WOW || activePose == CatPose.MEOW -> 320L
+            activePose == CatPose.PIZZA || activePose == CatPose.WOW -> 320L
             else -> 300L
         }
         while (true) {
@@ -276,7 +264,6 @@ fun InteractiveNekoCat(
                 activePose == CatPose.COZY_LOAF -> COZY_LOAF_FRAMES
                 activePose == CatPose.PIZZA -> PIZZA_FRAMES
                 activePose == CatPose.WOW -> WOW_FRAMES
-                activePose == CatPose.MEOW -> MEOW_FRAMES
                 else -> IDLE_FRAMES
             }
             val sprite = poseFrames[tick]
