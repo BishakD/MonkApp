@@ -83,4 +83,20 @@ class ProceduralNoiseGeneratorTest {
         assertEquals(null, ProceduralNoiseType.fromSoundId("light-rain"))
         assertEquals(null, ProceduralNoiseType.fromSoundId(""))
     }
+
+    @Test
+    fun padeSoftClipperRemainsSmoothAndBoundedOnLongStreams() {
+        for (type in ProceduralNoiseType.entries) {
+            val gen = NoiseSampleGenerator(type, seed = 99L)
+            var peak = 0f
+            repeat(200_000) {
+                val s = gen.nextSample()
+                assertTrue("$type sample must be finite", s.isFinite())
+                assertTrue("$type sample out of range: $s", s in -1f..1f)
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+            assertTrue("$type peak should stay comfortably below hard clip 0.90f, got $peak", peak <= 0.90f)
+        }
+    }
 }

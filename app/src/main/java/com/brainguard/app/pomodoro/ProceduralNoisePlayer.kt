@@ -4,7 +4,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
-import kotlin.math.tanh
 
 /**
  * Ambient noise colors synthesized continuously in real time so they never hit a file boundary,
@@ -58,6 +57,13 @@ class NoiseSampleGenerator(
         return normalized * 2.0 - 1.0
     }
 
+    /** Branchless Padé [3/2] rational soft-clipper replacing per-sample transcendental tanh(). */
+    private fun fastTanh(x: Double): Double {
+        val c = x.coerceIn(-3.0, 3.0)
+        val x2 = c * c
+        return c * (27.0 + x2) / (27.0 + 9.0 * x2)
+    }
+
     /** Generates the next continuous PCM sample clamped within [-1.0f, 1.0f]. */
     fun nextSample(): Float {
         val w = nextUniform()
@@ -72,12 +78,12 @@ class NoiseSampleGenerator(
                 b5 = -0.7616 * b5 - w * 0.0168980
                 val p = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362
                 b6 = w * 0.115926
-                tanh(p * 0.095) * 0.88
+                fastTanh(p * 0.095) * 0.88
             }
             ProceduralNoiseType.BROWN -> {
                 brown = (brown + 0.02 * w) / 1.006
                 brownLp += (brown - brownLp) * 0.08
-                tanh(brownLp * 2.9) * 0.88
+                fastTanh(brownLp * 2.9) * 0.88
             }
         }
         return raw.toFloat().coerceIn(-1f, 1f)
@@ -90,9 +96,10 @@ internal interface NoiseAudioSink {
     fun play()
     fun pause()
     fun flush()
+    fun stop()
     fun release()
     fun setMaxGain(gain: Float)
-    fun writeNonBlocking(pcm: ShortArray, offset: Int, size: Int): Int
+    fun writeBlocking(pcm: ShortArray, offset: Int, size: Int): Int
 }
 
 private class AndroidAudioTrackSink(private val track: AudioTrack) : NoiseAudioSink {
@@ -110,6 +117,10 @@ private class AndroidAudioTrackSink(private val track: AudioTrack) : NoiseAudioS
         track.flush()
     }
 
+    override fun stop() {
+        track.stop()
+    }
+
     override fun release() {
         track.release()
     }
@@ -118,8 +129,8 @@ private class AndroidAudioTrackSink(private val track: AudioTrack) : NoiseAudioS
         track.setVolume(gain)
     }
 
-    override fun writeNonBlocking(pcm: ShortArray, offset: Int, size: Int): Int =
-        track.write(pcm, offset, size, AudioTrack.WRITE_NON_BLOCKING)
+    override fun writeBlocking(pcm: ShortArray, offset: Int, size: Int): Int =
+        track.write(pcm, offset, size, AudioTrack.WRITE_BLOCKING)
 }
 
 /**
@@ -254,6 +265,8 @@ class ProceduralNoisePlayer internal constructor(
             pauseEpoch += 1L
             if (trackStarted) {
                 runCatching { sink?.pause() }
+                runCatching { sink?.flush() }
+                runCatching { sink?.stop() }
                 trackStarted = false
             }
             lock.notifyAll()
@@ -267,6 +280,12 @@ class ProceduralNoisePlayer internal constructor(
             released = true
             playing = false
             pauseEpoch += 1L
+            if (trackStarted) {
+                runCatching { sink?.pause() }
+                runCatching { sink?.flush() }
+                runCatching { sink?.stop() }
+                trackStarted = false
+            }
             lock.notifyAll()
             if (workerThread == null || !threadStarted) {
                 if (!sinkReleased) {
@@ -297,6 +316,8 @@ class ProceduralNoisePlayer internal constructor(
                         observedPauseEpoch = pauseEpoch
                         if (trackStarted) {
                             runCatching { activeSink.pause() }
+                            runCatching { activeSink.flush() }
+                            runCatching { activeSink.stop() }
                             trackStarted = false
                         }
                         runCatching { lock.wait() }
@@ -350,7 +371,7 @@ class ProceduralNoisePlayer internal constructor(
                 var encounteredError = false
                 while (offset < pcm.size && playing && !released && pauseEpoch == localPauseEpoch) {
                     val written = runCatching {
-                        activeSink.writeNonBlocking(pcm, offset, pcm.size - offset)
+                        activeSink.writeBlocking(pcm, offset, pcm.size - offset)
                     }.getOrDefault(-1)
                     when {
                         written > 0 -> {
@@ -360,11 +381,14 @@ class ProceduralNoisePlayer internal constructor(
                         written == 0 -> {
                             synchronized(lock) {
                                 if (playing && !released && pauseEpoch == localPauseEpoch) {
-                                    runCatching { lock.wait(BUFFER_FULL_WAIT_MS) }
+                                    runCatching { lock.wait(ERROR_BACKOFF_MS) }
                                 }
                             }
                         }
                         else -> {
+                            if (!playing || released || pauseEpoch != localPauseEpoch) {
+                                break
+                            }
                             encounteredError = true
                             if (written == AudioTrack.ERROR_DEAD_OBJECT) {
                                 failed = true
@@ -403,6 +427,7 @@ class ProceduralNoisePlayer internal constructor(
             if (shouldRelease) {
                 runCatching { activeSink.pause() }
                 runCatching { activeSink.flush() }
+                runCatching { activeSink.stop() }
                 runCatching { activeSink.release() }
             }
         }
@@ -410,9 +435,8 @@ class ProceduralNoisePlayer internal constructor(
 
     companion object {
         const val SAMPLE_RATE_HZ = 48_000
-        internal const val CHUNK_SAMPLES = 2_048
+        internal const val CHUNK_SAMPLES = 8_192
         internal const val GAIN_SLEW_ALPHA = 0.002f
-        private const val BUFFER_FULL_WAIT_MS = 10L
         private const val ERROR_BACKOFF_MS = 20L
         private const val MAX_CONSECUTIVE_ERRORS = 10
 
@@ -425,7 +449,7 @@ class ProceduralNoisePlayer internal constructor(
                     AudioFormat.ENCODING_PCM_16BIT
                 )
             }.getOrDefault(CHUNK_SAMPLES * 2).coerceAtLeast(CHUNK_SAMPLES * 2)
-            val bufferBytes = maxOf(minBytes * 4, CHUNK_SAMPLES * 4 * 2)
+            val bufferBytes = maxOf(minBytes * 2, CHUNK_SAMPLES * 2 * 2)
 
             val track = runCatching {
                 AudioTrack.Builder()
@@ -442,6 +466,7 @@ class ProceduralNoisePlayer internal constructor(
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .setBufferSizeInBytes(bufferBytes)
                     .build()

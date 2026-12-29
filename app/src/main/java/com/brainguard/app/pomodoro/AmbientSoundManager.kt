@@ -1,27 +1,46 @@
 package com.brainguard.app.pomodoro
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
+import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.service.AmbientPlaybackService
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -61,11 +80,12 @@ data class AmbientSoundState(
 
 /**
  * App-scoped ambient sound mixer supporting the entire 84-sound Moodist catalog:
- * - 6 starter-mix tracks are bundled offline in res/raw for instant zero-latency playback.
+ * - 5 starter-mix tracks are bundled offline in res/raw for instant zero-latency playback.
  * - White, pink, and brown noise are synthesized continuously via [ProceduralNoisePlayer]
  *   (AudioTrack stream) for infinite, gapless, click-free offline playback.
- * - Remaining tracks download via OkHttp on first tap and cache permanently in
- *   filesDir/ambient_cache so every subsequent play is offline and instant.
+ * - Remaining tracks download via OkHttp on first tap and cache in
+ *   cacheDir/ambient_cache (60 MB bounded LRU cap) so subsequent plays are offline and instant.
+ * - Manages AudioFocus, ACTION_AUDIO_BECOMING_NOISY pause protection, and idle player release.
  * - Persists favorites, custom presets, and Focus todo checklist in SharedPreferences.
  * - Runs a real countdown Sleep Timer that smoothly fades out and pauses playback on expiry.
  * - Syncs with [AmbientPlaybackService] for Android MediaStyle lock-screen/shade playback controls.
@@ -76,12 +96,39 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     private val gson = Gson()
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val cacheDir = File(appContext.filesDir, "ambient_cache").apply { mkdirs() }
-    private val httpClient = OkHttpClient.Builder()
+    private val cacheLock = Any()
+    private val cacheDir = File(appContext.cacheDir, CACHE_DIR_NAME)
+    private val legacyCacheDir = File(appContext.filesDir, CACHE_DIR_NAME)
+    @Volatile
+    private var legacyCacheMigrated = prefs.getBoolean(KEY_CACHE_MIGRATED, false)
+    private val httpClient: OkHttpClient = (
+        (appContext as? BrainGuardApp)?.baseHttpClient?.newBuilder() ?: OkHttpClient.Builder()
+        )
+        .cache(null)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var isDucked = false
+    private var resumeOnFocusGain = false
+    private var noisyReceiverRegistered = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        handleAudioFocusChange(focusChange)
+    }
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && _state.value.isPlaying) {
+                pauseAll(fadeDurationMs = 0L, abandonFocus = true, clearPendingResume = true)
+            }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(loadInitialState())
@@ -95,8 +142,17 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     private var shuffleJob: Job? = null
     private var shuffleToken: Long = 0L
     private var fadeJob: Job? = null
+    private var duckJob: Job? = null
+    private var idleReleaseJob: Job? = null
     private var sleepJob: Job? = null
     private var masterFactor: Float = 1f
+    private var duckFactor: Float = 1f
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            ensureCacheReady()
+        }
+    }
 
     private fun beginSoundToken(soundId: String): Long {
         val tok = ++tokenCounter
@@ -381,7 +437,20 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         val nextVolumes = current.selectedVolumes.toMutableMap()
         val vol = nextVolumes[soundId] ?: defaultVolume.coerceIn(0.05f, 1f)
         nextVolumes[soundId] = vol
-        val shouldPlay = autoPlay || wasPlaying
+        var shouldPlay = autoPlay || wasPlaying
+        if (shouldPlay) {
+            if (!acquireFocusForPlayback()) {
+                shouldPlay = false
+                if (wasPlaying) {
+                    unregisterNoisyReceiver()
+                    pauseActivePlayersNow()
+                    scheduleIdleRelease()
+                }
+            } else {
+                cancelIdleRelease()
+                registerNoisyReceiver()
+            }
+        }
         _state.value = current.copy(
             activeMixId = null,
             selectedVolumes = nextVolumes,
@@ -415,7 +484,18 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             loadingIds = current.loadingIds - soundId,
             errorIds = current.errorIds - soundId
         )
-        if (nextVolumes.isEmpty()) cancelSleepTimer()
+        if (nextVolumes.isEmpty()) {
+            cancelSleepTimer()
+            cancelIdleRelease()
+            fadeJob?.cancel()
+            fadeJob = null
+            duckJob?.cancel()
+            duckJob = null
+            duckFactor = 1f
+            resumeOnFocusGain = false
+            unregisterNoisyReceiver()
+            abandonAudioFocus()
+        }
         notifyServiceIfNeeded()
     }
 
@@ -423,7 +503,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         val clamped = if (volume.isNaN()) 0f else volume.coerceIn(0f, 1f)
         val current = _state.value
         val prev = current.selectedVolumes[soundId] ?: return
-        val effective = (clamped * masterFactor).coerceIn(0f, 1f)
+        val effective = (clamped * masterFactor * duckFactor).coerceIn(0f, 1f)
         players[soundId]?.let { player ->
             runCatching { player.setVolume(effective, effective) }
         }
@@ -452,18 +532,27 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             }
         }
 
+        val canPlay = acquireFocusForPlayback()
+        if (canPlay) {
+            cancelIdleRelease()
+            registerNoisyReceiver()
+        } else {
+            unregisterNoisyReceiver()
+        }
         masterFactor = 0f
         _state.value = _state.value.copy(
             activeMixId = mix.id,
             selectedVolumes = mix.volumes,
-            isPlaying = true,
+            isPlaying = canPlay,
             loadingIds = emptySet(),
             errorIds = emptySet()
         )
-        mix.volumes.forEach { (id, vol) ->
-            ensurePlayerAndStart(id, vol)
+        if (canPlay) {
+            mix.volumes.forEach { (id, vol) ->
+                ensurePlayerAndStart(id, vol)
+            }
+            fadeMaster(from = 0f, to = 1f, durationMs = 450L)
         }
-        fadeMaster(from = 0f, to = 1f, durationMs = 450L)
         notifyServiceIfNeeded()
     }
 
@@ -491,9 +580,17 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     fun stopAllAndClear() {
         cancelPendingShuffle()
+        cancelIdleRelease()
         fadeJob?.cancel()
+        fadeJob = null
+        duckJob?.cancel()
+        duckJob = null
+        resumeOnFocusGain = false
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
         (players.keys + noisePlayers.keys + pendingJobs.keys).toSet().forEach { releasePlayer(it) }
         masterFactor = 1f
+        duckFactor = 1f
         sleepJob?.cancel()
         sleepJob = null
         _state.value = _state.value.copy(
@@ -512,10 +609,11 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         shuffleJob = scope.launch {
             // Scan offline-ready sounds (procedural + bundled + cached) off the main thread
             val readyIds = withContext(Dispatchers.IO) {
+                ensureCacheReady()
                 AmbientCatalog.allSounds.filter { item ->
                     ProceduralNoiseType.fromSoundId(item.id) != null ||
                         item.bundledRawRes != null ||
-                        File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > 1024L }
+                        File(cacheDir, "${item.id}.${item.fileExtension}").let { it.exists() && it.length() > MIN_REMOTE_FILE_BYTES }
                 }.map { it.id }
             }
             if (shuffleToken != requestToken) return@launch
@@ -549,6 +647,13 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     private fun resumeAll() {
         cancelPendingShuffle()
+        if (!acquireFocusForPlayback()) {
+            _state.value = _state.value.copy(isPlaying = false)
+            notifyServiceIfNeeded()
+            return
+        }
+        cancelIdleRelease()
+        registerNoisyReceiver()
         fadeJob?.cancel()
         masterFactor = 0f
         _state.value = _state.value.copy(isPlaying = true)
@@ -559,30 +664,201 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         notifyServiceIfNeeded()
     }
 
-    private fun pauseAll(fadeDurationMs: Long = 280L) {
+    private fun pauseAll(
+        fadeDurationMs: Long = 280L,
+        abandonFocus: Boolean = true,
+        clearPendingResume: Boolean = true
+    ) {
         cancelPendingShuffle()
         fadeJob?.cancel()
+        fadeJob = null
+        if (clearPendingResume) {
+            resumeOnFocusGain = false
+        }
+        if (abandonFocus) {
+            abandonAudioFocus()
+            duckJob?.cancel()
+            duckJob = null
+            duckFactor = 1f
+        }
+        unregisterNoisyReceiver()
         _state.value = _state.value.copy(isPlaying = false)
         notifyServiceIfNeeded()
-        fadeMaster(
-            from = masterFactor,
-            to = 0f,
-            durationMs = fadeDurationMs,
-            onEnd = {
-                players.values.forEach { player ->
-                    runCatching {
-                        if (player.isPlaying) player.pause()
+        if (fadeDurationMs <= 0L) {
+            masterFactor = 0f
+            applyCurrentVolumes()
+            pauseActivePlayersNow()
+            scheduleIdleRelease()
+        } else {
+            fadeMaster(
+                from = masterFactor,
+                to = 0f,
+                durationMs = fadeDurationMs,
+                onEnd = {
+                    pauseActivePlayersNow()
+                    scheduleIdleRelease()
+                }
+            )
+        }
+    }
+
+    private fun pauseActivePlayersNow() {
+        players.values.forEach { player ->
+            runCatching {
+                if (player.isPlaying) player.pause()
+            }
+        }
+        noisePlayers.values.forEach { it.pause() }
+    }
+
+    private fun scheduleIdleRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = scope.launch {
+            delay(IDLE_RELEASE_TIMEOUT_MS)
+            if (!_state.value.isPlaying) {
+                (players.keys + noisePlayers.keys + pendingJobs.keys).toSet().forEach { releasePlayer(it) }
+            }
+        }
+    }
+
+    private fun cancelIdleRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
+    }
+
+    private fun buildAudioFocusRequest(): AudioFocusRequest =
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(buildAudioAttributes())
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+            .build()
+
+    private fun acquireFocusForPlayback(): Boolean {
+        resumeOnFocusGain = false
+        if (hasAudioFocus) return true
+        val am = audioManager ?: return true
+        val req = audioFocusRequest ?: buildAudioFocusRequest().also { audioFocusRequest = it }
+        val result = runCatching { am.requestAudioFocus(req) }
+            .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (granted) {
+            hasAudioFocus = true
+            isDucked = false
+            duckJob?.cancel()
+            duckJob = null
+            duckFactor = 1f
+        }
+        return granted
+    }
+
+    private fun abandonAudioFocus() {
+        val req = audioFocusRequest
+        if (req != null) {
+            runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        }
+        hasAudioFocus = false
+        isDucked = false
+    }
+
+    private fun handleAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (isDucked) {
+                    isDucked = false
+                    fadeDuck(from = duckFactor, to = 1f, durationMs = 250L)
+                }
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    if (!_state.value.isPlaying && _state.value.selectedVolumes.isNotEmpty()) {
+                        resumeAll()
                     }
                 }
-                noisePlayers.values.forEach { it.pause() }
             }
-        )
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                isDucked = false
+                resumeOnFocusGain = false
+                if (_state.value.isPlaying) {
+                    pauseAll(fadeDurationMs = 0L, abandonFocus = true, clearPendingResume = true)
+                } else {
+                    abandonAudioFocus()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                isDucked = false
+                if (_state.value.isPlaying) {
+                    resumeOnFocusGain = true
+                    duckJob?.cancel()
+                    duckJob = null
+                    duckFactor = 1f
+                    pauseAll(fadeDurationMs = 0L, abandonFocus = false, clearPendingResume = false)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                hasAudioFocus = true
+                isDucked = true
+                fadeDuck(from = duckFactor, to = DUCK_FACTOR, durationMs = 180L)
+            }
+        }
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                noisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            noisyReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching {
+            appContext.unregisterReceiver(noisyReceiver)
+        }
+        noisyReceiverRegistered = false
     }
 
     private fun notifyServiceIfNeeded() {
         val current = _state.value
         if (current.hasActiveSound) {
             AmbientPlaybackService.sync(appContext, startIfPlaying = current.isPlaying)
+        }
+    }
+
+    private fun applyCurrentVolumes() {
+        val vols = _state.value.selectedVolumes
+        val scale = masterFactor * duckFactor
+        players.forEach { (id, player) ->
+            val v = ((vols[id] ?: 0.5f) * scale).coerceIn(0f, 1f)
+            runCatching { player.setVolume(v, v) }
+        }
+        noisePlayers.forEach { (id, noisePlayer) ->
+            val v = ((vols[id] ?: 0.5f) * scale).coerceIn(0f, 1f)
+            noisePlayer.setVolume(v)
+        }
+    }
+
+    private fun fadeDuck(from: Float, to: Float, durationMs: Long) {
+        duckJob?.cancel()
+        val steps = 8
+        val stepDelay = (durationMs / steps).coerceAtLeast(16L)
+        duckJob = scope.launch {
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                duckFactor = (from + (to - from) * t).coerceIn(0f, 1f)
+                applyCurrentVolumes()
+                delay(stepDelay)
+            }
+            duckFactor = to
+            applyCurrentVolumes()
         }
     }
 
@@ -598,19 +874,11 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             for (i in 1..steps) {
                 val t = i / steps.toFloat()
                 masterFactor = (from + (to - from) * t).coerceIn(0f, 1f)
-                val vols = _state.value.selectedVolumes
-                players.forEach { (id, player) ->
-                    val target = (vols[id] ?: 0.5f) * masterFactor
-                    val v = target.coerceIn(0f, 1f)
-                    runCatching { player.setVolume(v, v) }
-                }
-                noisePlayers.forEach { (id, noisePlayer) ->
-                    val target = (vols[id] ?: 0.5f) * masterFactor
-                    noisePlayer.setVolume(target.coerceIn(0f, 1f))
-                }
+                applyCurrentVolumes()
                 delay(stepDelay)
             }
             masterFactor = to
+            applyCurrentVolumes()
             onEnd?.invoke()
         }
     }
@@ -619,7 +887,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         // Synthesize white, pink, and brown noise continuously so they never hit a loop gap
         val noiseType = ProceduralNoiseType.fromSoundId(soundId)
         if (noiseType != null) {
-            val effective = (targetVolume * masterFactor).coerceIn(0f, 1f)
+            val effective = (targetVolume * masterFactor * duckFactor).coerceIn(0f, 1f)
             val existingNoise = noisePlayers[soundId]
             if (existingNoise != null) {
                 if (existingNoise.isReady()) {
@@ -651,7 +919,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                         noisePlayers[soundId] = created
                         noiseAttached = true
                         val latestVol = current.selectedVolumes[soundId] ?: targetVolume
-                        created.setVolume((latestVol * masterFactor).coerceIn(0f, 1f))
+                        created.setVolume((latestVol * masterFactor * duckFactor).coerceIn(0f, 1f))
                         if (current.isPlaying) created.start()
                         return@launch
                     }
@@ -682,7 +950,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
         val existing = players[soundId]
         if (existing != null) {
-            val v = (targetVolume * masterFactor).coerceIn(0f, 1f)
+            val v = (targetVolume * masterFactor * duckFactor).coerceIn(0f, 1f)
             runCatching {
                 existing.setVolume(v, v)
                 if (_state.value.isPlaying && !existing.isPlaying) existing.start()
@@ -742,12 +1010,14 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
         val cachedFile = File(cacheDir, "${item.id}.${item.fileExtension}")
         withContext(Dispatchers.IO) {
-            if (cachedFile.exists() && cachedFile.length() > 1024L) {
+            ensureCacheReady()
+            if (cachedFile.exists() && cachedFile.length() > MIN_REMOTE_FILE_BYTES) {
                 val p = createPlayerFromFile(cachedFile)
                 if (p != null) {
+                    runCatching { cachedFile.setLastModified(System.currentTimeMillis()) }
                     mediaHolder[0] = p
                 } else {
-                    cachedFile.delete()
+                    synchronized(cacheLock) { cachedFile.delete() }
                 }
             }
         }
@@ -790,7 +1060,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     private fun attachAndStart(soundId: String, player: MediaPlayer) {
         val currentVol = _state.value.selectedVolumes[soundId] ?: 0.5f
-        val effective = (currentVol * masterFactor).coerceIn(0f, 1f)
+        val effective = (currentVol * masterFactor * duckFactor).coerceIn(0f, 1f)
         players.remove(soundId)?.let { old ->
             runCatching {
                 if (old.isPlaying) old.stop()
@@ -816,25 +1086,140 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         )
     }
 
-    private fun downloadToCache(item: AmbientSoundItem, destination: File): File? {
-        val tempFile = File(cacheDir, "${item.id}.tmp")
-        for (url in item.candidateUrls) {
-            try {
-                val req = Request.Builder().url(url).build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val body = resp.body ?: return@use
-                    tempFile.outputStream().use { out ->
-                        body.byteStream().copyTo(out)
-                    }
-                    if (tempFile.length() > 1024L) {
-                        if (destination.exists()) destination.delete()
-                        if (tempFile.renameTo(destination)) return destination
+    /** Deletes cached remote ambient audio files (and any legacy folder) and returns bytes freed. */
+    fun clearAudioCache(): Long = synchronized(cacheLock) {
+        var freed = 0L
+        listOf(cacheDir, legacyCacheDir).forEach { dir ->
+            if (!dir.exists() || !dir.isDirectory) return@forEach
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    val len = file.length()
+                    if (file.delete()) {
+                        freed += len
                     }
                 }
+            }
+            if (dir === legacyCacheDir) {
+                dir.deleteRecursively()
+            }
+        }
+        freed
+    }
+
+    private fun ensureCacheReady() {
+        synchronized(cacheLock) {
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            if (legacyCacheMigrated) return
+            if (legacyCacheDir.exists() && legacyCacheDir.isDirectory) {
+                legacyCacheDir.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    if (file.name.endsWith(".tmp") || file.length() <= MIN_REMOTE_FILE_BYTES) {
+                        file.delete()
+                        return@forEach
+                    }
+                    val target = File(cacheDir, file.name)
+                    if (!target.exists()) {
+                        val moved = file.renameTo(target)
+                        if (!moved) {
+                            runCatching {
+                                file.copyTo(target, overwrite = false)
+                                file.delete()
+                            }
+                        }
+                    } else {
+                        file.delete()
+                    }
+                }
+                legacyCacheDir.deleteRecursively()
+            }
+            evictLruCacheIfNeeded(cacheDir, MAX_CACHE_BYTES)
+            legacyCacheMigrated = true
+            prefs.edit().putBoolean(KEY_CACHE_MIGRATED, true).apply()
+        }
+    }
+
+    private suspend fun Call.awaitResponse(): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { cancel() }
+            enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response) { _, value, _ ->
+                            value.close()
+                        }
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+
+    private suspend fun downloadToCache(item: AmbientSoundItem, destination: File): File? {
+        for (url in item.candidateUrls) {
+            currentCoroutineContext().ensureActive()
+            val tempFile = File(cacheDir, "${item.id}.${UUID.randomUUID()}.tmp")
+            val call = httpClient.newCall(Request.Builder().url(url).build())
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            try {
+                val resp = call.awaitResponse()
+                val committed = resp.use { r ->
+                    if (!r.isSuccessful) return@use false
+                    if (!isAllowedAudioContentType(r.header("Content-Type"))) return@use false
+                    val body = r.body ?: return@use false
+                    if (body.contentLength() > MAX_REMOTE_FILE_BYTES) return@use false
+
+                    synchronized(cacheLock) {
+                        if (!cacheDir.exists()) cacheDir.mkdirs()
+                    }
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                    var totalBytes = 0L
+                    var exceeded = false
+                    body.byteStream().use { input ->
+                        tempFile.outputStream().use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                totalBytes += read
+                                if (totalBytes > MAX_REMOTE_FILE_BYTES) {
+                                    exceeded = true
+                                    break
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    if (exceeded) return@use false
+                    val finalLen = tempFile.length()
+                    if (finalLen <= MIN_REMOTE_FILE_BYTES || finalLen > MAX_REMOTE_FILE_BYTES) {
+                        return@use false
+                    }
+                    currentCoroutineContext().ensureActive()
+                    synchronized(cacheLock) {
+                        if (!cacheDir.exists()) cacheDir.mkdirs()
+                        if (destination.exists()) destination.delete()
+                        if (tempFile.renameTo(destination)) {
+                            runCatching { destination.setLastModified(System.currentTimeMillis()) }
+                            evictLruCacheIfNeeded(cacheDir, MAX_CACHE_BYTES, protectedFile = destination)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                if (committed) return destination
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 // Try fallback URL
             } finally {
+                cancelHandle?.dispose()
                 if (tempFile.exists()) tempFile.delete()
             }
         }
@@ -894,11 +1279,52 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     companion object {
         const val MAX_TODOS = 5
+        internal const val CACHE_DIR_NAME = "ambient_cache"
+        internal const val MAX_CACHE_BYTES = 60L * 1024L * 1024L
+        internal const val MAX_REMOTE_FILE_BYTES = 15L * 1024L * 1024L
+        internal const val MIN_REMOTE_FILE_BYTES = 1024L
+        internal const val DUCK_FACTOR = 0.25f
+        internal const val IDLE_RELEASE_TIMEOUT_MS = 2L * 60_000L
+        private const val DOWNLOAD_BUFFER_BYTES = 16 * 1024
         private const val PREFS_NAME = "ambient_prefs"
         private const val KEY_FAVORITES = "favorite_sound_ids"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
         private const val KEY_DELETED_STARTER_IDS = "deleted_starter_mix_ids"
         private const val KEY_TODOS = "focus_todos_json"
+        private const val KEY_CACHE_MIGRATED = "legacy_ambient_cache_migrated"
+
+        internal fun isAllowedAudioContentType(rawContentType: String?): Boolean {
+            val mime = rawContentType
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                .orEmpty()
+            return mime.startsWith("audio/") || mime == "application/octet-stream"
+        }
+
+        internal fun evictLruCacheIfNeeded(
+            dir: File,
+            maxBytes: Long,
+            protectedFile: File? = null
+        ): Long {
+            if (!dir.exists() || !dir.isDirectory) return 0L
+            val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
+            var total = files.sumOf { it.length() }
+            if (total <= maxBytes) return 0L
+            val protectedPath = protectedFile?.absolutePath
+            var freed = 0L
+            val ordered = files.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+            for (file in ordered) {
+                if (total <= maxBytes) break
+                if (protectedPath != null && file.absolutePath == protectedPath) continue
+                val len = file.length()
+                if (file.delete()) {
+                    total -= len
+                    freed += len
+                }
+            }
+            return freed
+        }
 
         internal val defaultStarterMixes: List<AmbientStarterMix> = listOf(
             AmbientStarterMix(

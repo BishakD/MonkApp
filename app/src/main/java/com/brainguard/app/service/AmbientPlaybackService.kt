@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground MediaStyle notification player for ambient soundtracks.
@@ -42,17 +43,19 @@ class AmbientPlaybackService : Service() {
     private lateinit var nm: NotificationManager
     private var mediaSession: MediaSession? = null
     private var stateJob: Job? = null
+    private var artworkJob: Job? = null
     private var artworkBitmap: Bitmap? = null
     private var isForeground = false
+    private var isDestroyed = false
 
     override fun onCreate() {
         super.onCreate()
         manager = AmbientSoundManager.getInstance(this)
         nm = getSystemService(NotificationManager::class.java)
         ensureChannel()
-        artworkBitmap = loadCroppedArtwork()
         initMediaSession()
         observeAmbientState()
+        loadArtworkAsync()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -296,9 +299,30 @@ class AmbientPlaybackService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    private fun loadArtworkAsync() {
+        artworkJob?.cancel()
+        artworkJob = scope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                loadCroppedArtwork()
+            } ?: return@launch
+            if (isDestroyed || mediaSession == null) {
+                decoded.recycle()
+                return@launch
+            }
+            val old = artworkBitmap
+            artworkBitmap = decoded
+            if (old != null && old !== decoded && !old.isRecycled) {
+                old.recycle()
+            }
+            val current = manager.state.value
+            if (current.hasActiveSound) {
+                applyNotification(current)
+            }
+        }
+    }
+
     /** Decode a compact square crop of the Focus hero artwork for smooth Binder IPC. */
     private fun loadCroppedArtwork(): Bitmap? {
-        artworkBitmap?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeResource(resources, R.drawable.focus_hero_bg, boundsOpts)
@@ -333,6 +357,9 @@ class AmbientPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isDestroyed = true
+        artworkJob?.cancel()
+        artworkJob = null
         stateJob?.cancel()
         mediaSession?.isActive = false
         mediaSession?.release()

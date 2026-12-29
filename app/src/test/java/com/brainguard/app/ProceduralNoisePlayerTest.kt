@@ -47,6 +47,7 @@ class ProceduralNoisePlayerTest {
         val playCalls = AtomicInteger(0)
         val pauseCalls = AtomicInteger(0)
         val flushCalls = AtomicInteger(0)
+        val stopCalls = AtomicInteger(0)
         val releaseCalls = AtomicInteger(0)
         val writesAfterRelease = AtomicInteger(0)
         val firstWriteSawPlaying = AtomicReference<Boolean?>(null)
@@ -55,6 +56,9 @@ class ProceduralNoisePlayerTest {
 
         @Volatile
         var writeOverride: ((pcm: ShortArray, offset: Int, size: Int) -> Int)? = null
+
+        @Volatile
+        var onInterruptSignal: (() -> Unit)? = null
 
         @Volatile
         var onSamplesCommitted: ((totalSamples: Int) -> Unit)? = null
@@ -71,10 +75,18 @@ class ProceduralNoisePlayerTest {
         override fun pause() {
             pauseCalls.incrementAndGet()
             playingState = false
+            onInterruptSignal?.invoke()
         }
 
         override fun flush() {
             flushCalls.incrementAndGet()
+            onInterruptSignal?.invoke()
+        }
+
+        override fun stop() {
+            stopCalls.incrementAndGet()
+            playingState = false
+            onInterruptSignal?.invoke()
         }
 
         override fun release() {
@@ -82,6 +94,7 @@ class ProceduralNoisePlayerTest {
             releasedByThread = Thread.currentThread().name
             released = true
             playingState = false
+            onInterruptSignal?.invoke()
             releasedLatch.countDown()
         }
 
@@ -89,7 +102,7 @@ class ProceduralNoisePlayerTest {
             maxGain = gain
         }
 
-        override fun writeNonBlocking(pcm: ShortArray, offset: Int, size: Int): Int {
+        override fun writeBlocking(pcm: ShortArray, offset: Int, size: Int): Int {
             if (released) {
                 writesAfterRelease.incrementAndGet()
                 return -1
@@ -387,6 +400,8 @@ class ProceduralNoisePlayerTest {
 
             player.pause()
             assertTrue("pause() should invoke sink.pause()", sink.pauseCalls.get() >= 1)
+            assertTrue("pause() should invoke sink.flush()", sink.flushCalls.get() >= 1)
+            assertTrue("pause() should invoke sink.stop()", sink.stopCalls.get() >= 1)
 
             // Reset capture and resume cleanly
             sink.resetCaptured()
@@ -408,22 +423,30 @@ class ProceduralNoisePlayerTest {
     }
 
     @Test
-    fun scenario7_nonBlockingPartialWritesBackpressureAndInstantRelease() {
+    fun scenario7_blockingPartialWritesAndInstantPauseReleaseInterruption() {
         val sink = FakeNoiseAudioSink()
         val callIndex = AtomicInteger(0)
-        val enterBackpressure = AtomicBoolean(false)
-        val enteredBackpressure = CountDownLatch(1)
+        val blockMode = AtomicBoolean(false)
+        val enteredBlockingWrite = CountDownLatch(1)
+        val unblockLatch = CountDownLatch(1)
+        val returnErrorOnInterrupt = AtomicBoolean(false)
+
+        sink.onInterruptSignal = {
+            if (blockMode.get()) {
+                unblockLatch.countDown()
+            }
+        }
 
         sink.writeOverride = { _, _, size ->
-            if (enterBackpressure.get()) {
-                enteredBackpressure.countDown()
-                0
+            if (blockMode.get()) {
+                enteredBlockingWrite.countDown()
+                unblockLatch.await(2, TimeUnit.SECONDS)
+                if (returnErrorOnInterrupt.get()) -3 else 0 // AudioTrack.ERROR_INVALID_OPERATION or 0
             } else {
-                when (callIndex.getAndIncrement() % 5) {
-                    0 -> 0 // Simulated full HAL buffer
-                    1 -> minOf(300, size)
-                    2 -> 0
-                    3 -> minOf(700, size)
+                when (callIndex.getAndIncrement() % 4) {
+                    0 -> minOf(300, size)
+                    1 -> minOf(700, size)
+                    2 -> minOf(1024, size)
                     else -> size
                 }
             }
@@ -452,9 +475,35 @@ class ProceduralNoisePlayerTest {
                 assertEquals("Sample mismatch at index $i", expectedSample, actual[i])
             }
 
-            // Now hold the sink in persistent 0-byte backpressure and verify release() does not block
-            enterBackpressure.set(true)
-            assertTrue("Worker should enter backpressure wait", enteredBackpressure.await(3, TimeUnit.SECONDS))
+            // Hold sink inside a true blocking write and confirm pause() interrupts cleanly via pause+flush+stop
+            // without poisoning player readiness even if writeBlocking returns a negative error code.
+            returnErrorOnInterrupt.set(true)
+            blockMode.set(true)
+            assertTrue("Worker should enter blocking write", enteredBlockingWrite.await(3, TimeUnit.SECONDS))
+
+            val pausesBefore = sink.pauseCalls.get()
+            val flushesBefore = sink.flushCalls.get()
+            val stopsBefore = sink.stopCalls.get()
+            val pauseMs = measureTimeMillis { player.pause() }
+            assertTrue("pause() must interrupt blocking write immediately (<50ms), took ${pauseMs}ms", pauseMs < 50L)
+            assertTrue("pause() must call sink.pause()", sink.pauseCalls.get() > pausesBefore)
+            assertTrue("pause() must call sink.flush()", sink.flushCalls.get() > flushesBefore)
+            assertTrue("pause() must call sink.stop()", sink.stopCalls.get() > stopsBefore)
+            assertTrue("Player must stay ready when pause() interrupts writeBlocking with negative code", player.isReady())
+            assertFalse("Player must report paused", player.isPlaying)
+
+            // Resume into another blocking write and verify release() also interrupts cleanly without hanging
+            val releaseWriteEntered = CountDownLatch(1)
+            val releaseUnblockLatch = CountDownLatch(1)
+            returnErrorOnInterrupt.set(false)
+            sink.onInterruptSignal = { releaseUnblockLatch.countDown() }
+            sink.writeOverride = { _, _, _ ->
+                releaseWriteEntered.countDown()
+                releaseUnblockLatch.await(2, TimeUnit.SECONDS)
+                0
+            }
+            player.start()
+            assertTrue("Worker should re-enter blocking write", releaseWriteEntered.await(3, TimeUnit.SECONDS))
 
             val releaseMs = measureTimeMillis { player.release() }
             assertTrue("release() must be non-blocking (<50ms), took ${releaseMs}ms", releaseMs < 50L)
@@ -464,9 +513,11 @@ class ProceduralNoisePlayerTest {
                 sink.releasedByThread?.startsWith("NoiseGen-") == true
             )
             assertTrue("Worker must flush sink before releasing", sink.flushCalls.get() >= 1)
+            assertTrue("Worker must stop sink before releasing", sink.stopCalls.get() >= 1)
             assertEquals("Sink must be released exactly once", 1, sink.releaseCalls.get())
             assertEquals("No writes allowed after sink release", 0, sink.writesAfterRelease.get())
         } finally {
+            unblockLatch.countDown()
             player.release()
             sink.awaitReleased()
         }
@@ -575,6 +626,53 @@ class ProceduralNoisePlayerTest {
             "deep_focus starter mix must include brown-noise",
             deepFocus!!.volumes.containsKey("brown-noise")
         )
+    }
+
+    @Test
+    fun scenario11_chunkSizeAndAudioConstantsMatchPowerSavingDesign() {
+        assertEquals(8_192, ProceduralNoisePlayer.CHUNK_SAMPLES)
+        assertEquals(0.25f, AmbientSoundManager.DUCK_FACTOR, 0.0001f)
+        assertEquals(60L * 1024L * 1024L, AmbientSoundManager.MAX_CACHE_BYTES)
+        assertEquals(15L * 1024L * 1024L, AmbientSoundManager.MAX_REMOTE_FILE_BYTES)
+        assertEquals(2L * 60_000L, AmbientSoundManager.IDLE_RELEASE_TIMEOUT_MS)
+    }
+
+    @Test
+    fun scenario12_contentTypeValidationAndLruEviction() {
+        assertTrue(AmbientSoundManager.isAllowedAudioContentType("audio/mpeg"))
+        assertTrue(AmbientSoundManager.isAllowedAudioContentType("AUDIO/MPEG; charset=binary"))
+        assertTrue(AmbientSoundManager.isAllowedAudioContentType("audio/wav"))
+        assertTrue(AmbientSoundManager.isAllowedAudioContentType("application/octet-stream"))
+        assertFalse(AmbientSoundManager.isAllowedAudioContentType("text/html; charset=utf-8"))
+        assertFalse(AmbientSoundManager.isAllowedAudioContentType("text/plain"))
+        assertFalse(AmbientSoundManager.isAllowedAudioContentType("application/json"))
+        assertFalse(AmbientSoundManager.isAllowedAudioContentType(null))
+        assertFalse(AmbientSoundManager.isAllowedAudioContentType(""))
+
+        val tempDir = java.nio.file.Files.createTempDirectory("ambient_lru_test").toFile()
+        try {
+            val oldest = java.io.File(tempDir, "old.mp3").apply { writeBytes(ByteArray(40)) }
+            val middle = java.io.File(tempDir, "mid.mp3").apply { writeBytes(ByteArray(40)) }
+            val newest = java.io.File(tempDir, "new.mp3").apply { writeBytes(ByteArray(40)) }
+            val activeTmp = java.io.File(tempDir, "dl.uuid.tmp").apply { writeBytes(ByteArray(50)) }
+            oldest.setLastModified(1_000L)
+            middle.setLastModified(2_000L)
+            newest.setLastModified(3_000L)
+            activeTmp.setLastModified(500L)
+
+            val freed = AmbientSoundManager.evictLruCacheIfNeeded(
+                dir = tempDir,
+                maxBytes = 80L,
+                protectedFile = oldest
+            )
+            assertEquals(40L, freed)
+            assertTrue("Protected file must survive LRU eviction", oldest.exists())
+            assertFalse("Oldest unprotected file must be evicted", middle.exists())
+            assertTrue("Newest file must survive LRU eviction", newest.exists())
+            assertTrue("In-flight .tmp file must not be evicted", activeTmp.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     companion object {

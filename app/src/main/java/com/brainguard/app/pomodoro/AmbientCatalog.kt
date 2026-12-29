@@ -98,8 +98,9 @@ data class AmbientSoundCategory(
 
 /**
  * Complete 84-sound catalog sourced directly from https://github.com/remvze/moodist (MIT).
- * The 6 starter-mix tracks are bundled offline in res/raw; all remaining 78 tracks stream
- * and cache permanently in internal storage on first tap.
+ * 5 starter-mix tracks are bundled offline in res/raw, white/pink/brown noise are synthesized
+ * offline via [ProceduralNoisePlayer], and the remaining 76 tracks stream and cache in
+ * cacheDir/ambient_cache on first tap.
  */
 object AmbientCatalog {
     /** Pinned upstream remvze/moodist commit SHA (main as of 2026-12-28). */
@@ -243,7 +244,7 @@ object AmbientCatalog {
             sounds = listOf(
                 AmbientSoundItem("white-noise", "White Noise", "noise", "Noise", "sounds/noise/white-noise.wav", Icons.Rounded.GraphicEq),
                 AmbientSoundItem("pink-noise", "Pink Noise", "noise", "Noise", "sounds/noise/pink-noise.wav", Icons.Rounded.GraphicEq),
-                AmbientSoundItem("brown-noise", "Brown Noise", "noise", "Noise", "sounds/noise/brown-noise.wav", Icons.Rounded.GraphicEq, R.raw.moodist_brown_noise)
+                AmbientSoundItem("brown-noise", "Brown Noise", "noise", "Noise", "sounds/noise/brown-noise.wav", Icons.Rounded.GraphicEq)
             )
         )
     )
