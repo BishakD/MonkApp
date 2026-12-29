@@ -37,6 +37,9 @@ interface BrainGuardDao {
     @Query("SELECT * FROM platform_counts WHERE epochDay BETWEEN :fromDay AND :toDay")
     fun observePlatformCountsInRange(fromDay: Long, toDay: Long): Flow<List<PlatformCountEntity>>
 
+    @Query("SELECT * FROM platform_counts WHERE epochDay BETWEEN :fromDay AND :toDay")
+    suspend fun getPlatformCountsInRange(fromDay: Long, toDay: Long): List<PlatformCountEntity>
+
     @Query("SELECT * FROM platform_counts WHERE epochDay = :epochDay AND platformKey = :platformKey")
     suspend fun getPlatformCount(epochDay: Long, platformKey: String): PlatformCountEntity?
 

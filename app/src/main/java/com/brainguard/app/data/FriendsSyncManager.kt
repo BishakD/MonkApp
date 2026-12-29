@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.brainguard.app.BrainGuardApp
+import com.brainguard.app.BuildConfig
 import com.brainguard.app.MainActivity
 import com.brainguard.app.R
 import com.google.gson.Gson
@@ -30,32 +31,60 @@ import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+internal sealed interface SyncOutcome {
+    data object Success : SyncOutcome
+    data object SignedOut : SyncOutcome
+    data class PermanentFailure(val code: Int, val message: String) : SyncOutcome
+    data class TransientFailure(val code: Int, val message: String) : SyncOutcome
+}
+
 /**
- * Always-on sync coordinator for Friends.
- * - Subscribes to Supabase Realtime WebSocket for instant friend requests, acceptances, and reel count changes.
- * - Runs a lightweight foreground poll safety net (6s without Realtime, 30s with Realtime) while app is resumed.
- * - Debounces local Room count changes and auto-pushes them immediately so friends see live numbers.
- * - Posts local Android notifications for brand-new incoming friend requests.
+ * Battery-aware sync coordinator for Friends.
+ * - Opens a private Realtime Broadcast WebSocket (`realtime:user:<uid>:friends`) ONLY while
+ *   the app is foregrounded and the Friends tab is visible (with a 5s close debounce).
+ * - Disables foreground REST polling while Realtime is connected and on non-Friends tabs;
+ *   falls back to 30s polling only on the Friends tab when the WebSocket is disconnected.
+ * - Uses 55s Phoenix heartbeats without overlapping OkHttp pings and sends access_token
+ *   frames only when the JWT actually changes.
+ * - Dirty-gates local stat pushes so unchanged zero-reel days incur zero network wakeups.
  */
 class FriendsSyncManager(
     private val context: Context,
     private val app: BrainGuardApp
 ) {
+    private data class SyncPayloadSignature(
+        val userId: String,
+        val todayDate: String,
+        val todayReels: Int,
+        val dailyLimit: Int,
+        val currentStreak: Int,
+        val mood: BrainMood,
+        val sharePlatformBreakdown: Boolean,
+        val platformCounts: Map<String, Int>
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gson = Gson()
     private val notifPrefs = context.getSharedPreferences(NOTIF_PREFS, Context.MODE_PRIVATE)
 
-    private val wsClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
-        .pingInterval(25, TimeUnit.SECONDS)
-        .build()
+    // Share the app-wide OkHttp connection/thread pool and omit pingInterval so overlapping
+    // pings never keep the cellular LTE modem trapped in RRC_CONNECTED.
+    private val wsClient: OkHttpClient by lazy {
+        app.baseHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
+            .build()
+    }
 
     private val refCounter = AtomicInteger(1)
     private val wsLock = Any()
     private var webSocket: WebSocket? = null
+    private var activeTopic: String? = null
+    private var activeJoinRef: String? = null
+    private var lastSentAccessToken: String? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var wsCloseDebounceJob: Job? = null
     private var foregroundPollJob: Job? = null
     private var autoPushJob: Job? = null
     private var realtimePullJob: Job? = null
@@ -70,6 +99,9 @@ class FriendsSyncManager(
     @Volatile
     private var onFriendsScreen = false
 
+    @Volatile
+    private var lastPushSignature: SyncPayloadSignature? = null
+
     private val _incomingRequestCount = MutableStateFlow(
         app.authStore.cachedDashboardFlow.value?.incomingRequests?.size ?: 0
     )
@@ -83,9 +115,31 @@ class FriendsSyncManager(
     }
 
     fun setOnFriendsScreen(visible: Boolean) {
-        onFriendsScreen = visible
-        if (visible && app.authStore.getSession() != null && app.friendsClient.isConfigured) {
-            triggerImmediateRefresh()
+        if (visible) {
+            val shouldConnect = synchronized(wsLock) {
+                onFriendsScreen = true
+                wsCloseDebounceJob?.cancel()
+                wsCloseDebounceJob = null
+                isAppInForeground && BrainGuardApp.isMainActivityResumed
+            }
+            if (app.authStore.getSession() != null && app.friendsClient.isConfigured) {
+                if (shouldConnect) {
+                    connectWebSocket()
+                    ensureForegroundPolling()
+                }
+                triggerImmediateRefresh()
+            }
+        } else {
+            synchronized(wsLock) {
+                onFriendsScreen = false
+                foregroundPollJob?.cancel()
+                foregroundPollJob = null
+                wsCloseDebounceJob?.cancel()
+                wsCloseDebounceJob = scope.launch {
+                    delay(WS_CLOSE_DEBOUNCE_MS)
+                    closeWebSocketIfOffFriendsTab()
+                }
+            }
         }
     }
 
@@ -96,13 +150,13 @@ class FriendsSyncManager(
             return
         }
         FriendsSyncWorker.schedulePeriodic(context)
-        val inForeground = synchronized(wsLock) {
+        val shouldConnect = synchronized(wsLock) {
             if (BrainGuardApp.isMainActivityResumed) {
                 isAppInForeground = true
             }
-            isAppInForeground && BrainGuardApp.isMainActivityResumed
+            isAppInForeground && BrainGuardApp.isMainActivityResumed && onFriendsScreen
         }
-        if (inForeground) {
+        if (shouldConnect) {
             connectWebSocket()
             ensureForegroundPolling()
         }
@@ -110,62 +164,75 @@ class FriendsSyncManager(
     }
 
     fun onAppResumed() {
-        synchronized(wsLock) {
+        val shouldConnect = synchronized(wsLock) {
             isAppInForeground = true
             reconnectJob?.cancel()
             reconnectJob = null
+            if (onFriendsScreen) {
+                wsCloseDebounceJob?.cancel()
+                wsCloseDebounceJob = null
+            }
+            onFriendsScreen
         }
         if (app.authStore.getSession() != null && app.friendsClient.isConfigured) {
-            connectWebSocket()
-            ensureForegroundPolling()
             scheduleAutoPush(delayMs = 500L)
-            triggerImmediateRefresh()
+            if (shouldConnect) {
+                connectWebSocket()
+                ensureForegroundPolling()
+                triggerImmediateRefresh()
+            }
         }
     }
 
     fun onAppPaused() {
         val wsToClose = synchronized(wsLock) {
             isAppInForeground = false
-            reconnectAttempt = 0
-            foregroundPollJob?.cancel()
-            foregroundPollJob = null
-            heartbeatJob?.cancel()
-            heartbeatJob = null
-            reconnectJob?.cancel()
-            reconnectJob = null
-            realtimePullJob?.cancel()
-            realtimePullJob = null
-            realtimeConnected = false
-            val current = webSocket
-            webSocket = null
-            current
+            resetSocketStateLocked()
         }
         wsToClose?.close(1000, "App backgrounded")
     }
 
     fun stop() {
         val wsToClose = synchronized(wsLock) {
-            reconnectAttempt = 0
-            reconnectJob?.cancel()
-            reconnectJob = null
-            heartbeatJob?.cancel()
-            heartbeatJob = null
-            foregroundPollJob?.cancel()
-            foregroundPollJob = null
             autoPushJob?.cancel()
             autoPushJob = null
-            realtimePullJob?.cancel()
-            realtimePullJob = null
-            realtimeConnected = false
-            val current = webSocket
-            webSocket = null
-            current
+            resetSocketStateLocked()
         }
         wsToClose?.close(1000, "Signed out")
+        lastPushSignature = null
         _incomingRequestCount.value = 0
         _lastError.value = null
         notifPrefs.edit().clear().apply()
         FriendsSyncWorker.cancel(context)
+    }
+
+    private fun closeWebSocketIfOffFriendsTab() {
+        val wsToClose = synchronized(wsLock) {
+            if (onFriendsScreen) return
+            resetSocketStateLocked()
+        }
+        wsToClose?.close(1000, "Left Friends tab")
+    }
+
+    private fun resetSocketStateLocked(): WebSocket? {
+        reconnectAttempt = 0
+        wsCloseDebounceJob?.cancel()
+        wsCloseDebounceJob = null
+        foregroundPollJob?.cancel()
+        foregroundPollJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        realtimePullJob?.cancel()
+        realtimePullJob = null
+        realtimeConnected = false
+        activeTopic = null
+        activeJoinRef = null
+        lastSentAccessToken = null
+        val current = webSocket
+        webSocket = null
+        return current
     }
 
     fun clearError() {
@@ -177,32 +244,71 @@ class FriendsSyncManager(
         autoPushJob?.cancel()
         autoPushJob = scope.launch {
             delay(delayMs)
-            pushLocalStatsNow()
+            pushLocalStatsNow(force = false)
         }
     }
 
     fun triggerImmediateRefresh(pushFirst: Boolean = false) {
         if (app.authStore.getSession() == null || !app.friendsClient.isConfigured) return
         scope.launch {
-            if (pushFirst) pushLocalStatsNow()
+            if (pushFirst) pushLocalStatsNow(force = true)
             pullDashboardNow()
         }
     }
 
-    suspend fun pushLocalStatsNow(): Boolean {
-        val session = app.authStore.getSession() ?: return false
-        if (!app.friendsClient.isConfigured) return false
+    suspend fun pushLocalStatsNow(force: Boolean = false): Boolean =
+        pushLocalStatsResult(force = force) is SyncOutcome.Success
+
+    internal suspend fun pushLocalStatsResult(force: Boolean = false): SyncOutcome {
+        val session = app.authStore.getSession() ?: return SyncOutcome.SignedOut
+        if (!app.friendsClient.isConfigured) return SyncOutcome.SignedOut
 
         val settings = app.prefs.settingsFlow.first()
         val today = LocalDate.now()
+        val todayIso = today.toString()
         val allDays = app.dao.getAllDays()
         val fromEpoch = today.minusDays(6).toEpochDay()
         val toEpoch = today.toEpochDay()
-        val weekPlatforms = app.dao.observePlatformCountsInRange(fromEpoch, toEpoch).first()
+        val weekPlatforms = app.dao.getPlatformCountsInRange(fromEpoch, toEpoch)
             .groupBy { it.epochDay }
 
         val shareBreakdown = session.profile.sharePlatformBreakdown
         val daysByEpoch = allDays.associateBy { it.epochDay }
+        val todayPlats = weekPlatforms[toEpoch].orEmpty().associate { it.platformKey to it.count }
+        val normalizedTodayPlats = if (shareBreakdown) {
+            TrackedPlatform.entries.associate { platform ->
+                platform.key to (todayPlats[platform.key] ?: 0)
+            }
+        } else {
+            emptyMap()
+        }
+
+        val todayReels = daysByEpoch[toEpoch]?.totalReels ?: 0
+        val mood = BrainMood.forCount(todayReels, settings.dailyLimit)
+        val streak = StreakCalculator.calculate(
+            allDays = allDays,
+            currentDailyLimit = settings.dailyLimit,
+            setupEpochDay = settings.setupEpochDay,
+            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
+            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
+            storedBestStreak = settings.bestStreak,
+            today = today
+        ).currentStreak
+
+        val signature = SyncPayloadSignature(
+            userId = session.userId,
+            todayDate = todayIso,
+            todayReels = todayReels,
+            dailyLimit = settings.dailyLimit,
+            currentStreak = streak,
+            mood = mood,
+            sharePlatformBreakdown = shareBreakdown,
+            platformCounts = normalizedTodayPlats
+        )
+        if (!force && signature == lastPushSignature) {
+            return SyncOutcome.Success
+        }
+
         val rows = (0..6).map { offset ->
             val date = today.minusDays(offset.toLong())
             val epoch = date.toEpochDay()
@@ -221,43 +327,33 @@ class FriendsSyncManager(
             )
         }
 
-        val todayReels = daysByEpoch[toEpoch]?.totalReels ?: 0
-        val mood = BrainMood.forCount(todayReels, settings.dailyLimit)
-        val streak = StreakCalculator.calculate(
-            allDays = allDays,
-            currentDailyLimit = settings.dailyLimit,
-            setupEpochDay = settings.setupEpochDay,
-            freezesLeft = StreakCalculator.MAX_MONTHLY_FREEZES,
-            lastRefillWeekEpochDay = StreakCalculator.monthStartOf(today).toEpochDay(),
-            storedBestStreak = settings.bestStreak,
-            today = today
-        ).currentStreak
-
         return when (
             val res = app.friendsClient.pushDerivedStats(
                 todayReels = todayReels,
                 dailyLimit = settings.dailyLimit,
                 currentStreak = streak,
                 mood = mood,
-                todayIsoDate = today.toString(),
+                todayIsoDate = todayIso,
                 rows = rows
             )
         ) {
             is ApiResult.Success -> {
+                lastPushSignature = signature
                 _lastError.value = null
-                true
+                SyncOutcome.Success
             }
             is ApiResult.Error -> {
-                // Silent background retry — never flash confusing sync warnings in the main UI
-                android.util.Log.w("FriendsSync", "Background push skipped: ${res.message}")
-                false
+                android.util.Log.w("FriendsSync", "Background push skipped (${res.code}): ${res.message}")
+                classifyError(res)
             }
         }
     }
 
-    suspend fun pullDashboardNow(): Boolean {
-        val session = app.authStore.getSession() ?: return false
-        if (!app.friendsClient.isConfigured) return false
+    suspend fun pullDashboardNow(): Boolean = pullDashboardResult() is SyncOutcome.Success
+
+    internal suspend fun pullDashboardResult(): SyncOutcome {
+        val session = app.authStore.getSession() ?: return SyncOutcome.SignedOut
+        if (!app.friendsClient.isConfigured) return SyncOutcome.SignedOut
         val todayEpoch = LocalDate.now().toEpochDay()
         val myTodayReels = app.dao.getDay(todayEpoch)?.totalReels ?: 0
 
@@ -266,13 +362,18 @@ class FriendsSyncManager(
                 _lastError.value = null
                 handleIncomingNotifications(res.data.incomingRequests, session.userId)
                 _incomingRequestCount.value = res.data.incomingRequests.size
-                true
+                SyncOutcome.Success
             }
             is ApiResult.Error -> {
-                android.util.Log.w("FriendsSync", "Background pull skipped: ${res.message}")
-                false
+                android.util.Log.w("FriendsSync", "Background pull skipped (${res.code}): ${res.message}")
+                classifyError(res)
             }
         }
+    }
+
+    private fun classifyError(err: ApiResult.Error): SyncOutcome = when (err.code) {
+        401, 403, 404 -> SyncOutcome.PermanentFailure(err.code, err.message)
+        else -> SyncOutcome.TransientFailure(err.code, err.message)
     }
 
     private fun handleIncomingNotifications(incoming: List<PendingRequestData>, myUserId: String) {
@@ -297,18 +398,16 @@ class FriendsSyncManager(
 
     private fun ensureForegroundPolling() {
         synchronized(wsLock) {
-            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+            if (!shouldPollFallbackLocked()) {
+                foregroundPollJob?.cancel()
+                foregroundPollJob = null
+                return
+            }
             if (foregroundPollJob?.isActive == true) return
             foregroundPollJob = scope.launch {
-                while (isAppInForeground && BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
-                    val intervalMs = when {
-                        onFriendsScreen && !realtimeConnected -> 5_000L
-                        onFriendsScreen -> 15_000L
-                        !realtimeConnected -> 15_000L
-                        else -> 30_000L
-                    }
-                    delay(intervalMs)
-                    if (isAppInForeground && BrainGuardApp.isMainActivityResumed && app.authStore.getSession() != null) {
+                while (shouldPollFallback()) {
+                    delay(FALLBACK_POLL_INTERVAL_MS)
+                    if (shouldPollFallback()) {
                         pullDashboardNow()
                     }
                 }
@@ -316,24 +415,50 @@ class FriendsSyncManager(
         }
     }
 
+    private fun shouldPollFallback(): Boolean = synchronized(wsLock) { shouldPollFallbackLocked() }
+
+    private fun shouldPollFallbackLocked(): Boolean =
+        isAppInForeground &&
+            BrainGuardApp.isMainActivityResumed &&
+            onFriendsScreen &&
+            !realtimeConnected &&
+            app.authStore.getSession() != null
+
+    private fun shouldKeepSocketOpenLocked(): Boolean =
+        isAppInForeground &&
+            BrainGuardApp.isMainActivityResumed &&
+            onFriendsScreen &&
+            app.authStore.getSession() != null &&
+            app.friendsClient.isConfigured
+
     private fun isActiveSocket(ws: WebSocket): Boolean = synchronized(wsLock) {
         webSocket === ws && isAppInForeground && BrainGuardApp.isMainActivityResumed
     }
 
+    private fun privateTopicFor(userId: String): String =
+        "realtime:user:${userId.lowercase()}:friends"
+
     private fun connectWebSocket() {
         val session = app.authStore.getSession() ?: return
-        val baseUrl = com.brainguard.app.BuildConfig.SUPABASE_URL.trim().trimEnd('/')
-        val anonKey = com.brainguard.app.BuildConfig.SUPABASE_ANON_KEY.trim()
+        val baseUrl = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
+        val anonKey = BuildConfig.SUPABASE_ANON_KEY.trim()
         if (!baseUrl.startsWith("https://") || anonKey.isBlank()) return
 
+        val topic = privateTopicFor(session.userId)
         val wsUrl = baseUrl.replaceFirst("https://", "wss://") +
             "/realtime/v1/websocket?apikey=$anonKey&vsn=1.0.0"
         val req = Request.Builder().url(wsUrl).build()
 
+        val staleSocketToClose: WebSocket?
         synchronized(wsLock) {
-            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
-            if (webSocket != null) return
-            if (app.authStore.getSession() == null) return
+            if (!shouldKeepSocketOpenLocked()) return
+            if (webSocket != null && activeTopic == topic) return
+            staleSocketToClose = if (webSocket != null) {
+                resetSocketStateLocked()
+            } else {
+                null
+            }
+            activeTopic = topic
 
             webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
@@ -348,7 +473,7 @@ class FriendsSyncManager(
                         ws.close(1000, "Stale socket")
                         return
                     }
-                    sendJoin(ws, token)
+                    sendJoin(ws, topic, token)
                     startHeartbeat(ws)
                 }
 
@@ -356,22 +481,32 @@ class FriendsSyncManager(
                     if (!isActiveSocket(ws)) return
                     val obj = runCatching { gson.fromJson(text, JsonObject::class.java) }.getOrNull() ?: return
                     val event = obj.get("event")?.asString.orEmpty()
+                    val msgTopic = obj.get("topic")?.asString.orEmpty()
                     when (event) {
                         "phx_reply" -> {
                             val status = obj.getAsJsonObject("payload")?.get("status")?.asString
-                            val topic = obj.get("topic")?.asString.orEmpty()
-                            if (topic == REALTIME_TOPIC && status == "ok") {
-                                synchronized(wsLock) {
-                                    if (webSocket === ws && isAppInForeground && BrainGuardApp.isMainActivityResumed) {
-                                        realtimeConnected = true
-                                    }
+                            synchronized(wsLock) {
+                                if (webSocket === ws &&
+                                    isAppInForeground &&
+                                    BrainGuardApp.isMainActivityResumed &&
+                                    msgTopic == activeTopic &&
+                                    status == "ok"
+                                ) {
+                                    realtimeConnected = true
+                                    foregroundPollJob?.cancel()
+                                    foregroundPollJob = null
                                 }
                             }
                         }
-                        "postgres_changes" -> {
-                            // Any insert/update/delete on friendships, profiles, or daily_stats_sync refreshes instantly!
+                        "broadcast" -> {
                             synchronized(wsLock) {
-                                if (webSocket !== ws || !isAppInForeground || !BrainGuardApp.isMainActivityResumed) return
+                                if (webSocket !== ws ||
+                                    !isAppInForeground ||
+                                    !BrainGuardApp.isMainActivityResumed ||
+                                    msgTopic != activeTopic
+                                ) {
+                                    return
+                                }
                                 realtimePullJob?.cancel()
                                 realtimePullJob = scope.launch {
                                     delay(250L)
@@ -391,17 +526,20 @@ class FriendsSyncManager(
                 }
             })
         }
+        staleSocketToClose?.close(1000, "Account switched")
     }
 
     private fun onSocketDropped(ws: WebSocket) {
-        synchronized(wsLock) {
-            // Ignore callbacks from sockets already closed or replaced by pause, stop, or reconnect
+        val shouldReconnect = synchronized(wsLock) {
             if (webSocket !== ws) return
             webSocket = null
             realtimeConnected = false
+            activeTopic = null
+            activeJoinRef = null
+            lastSentAccessToken = null
             heartbeatJob?.cancel()
             heartbeatJob = null
-            if (!isAppInForeground || !BrainGuardApp.isMainActivityResumed || app.authStore.getSession() == null) {
+            if (!shouldKeepSocketOpenLocked()) {
                 reconnectJob?.cancel()
                 reconnectJob = null
                 return
@@ -414,28 +552,42 @@ class FriendsSyncManager(
                 delay(backoffMs)
                 connectWebSocket()
             }
+            true
+        }
+        if (shouldReconnect) {
+            ensureForegroundPolling()
         }
     }
 
-    private fun sendJoin(ws: WebSocket, accessToken: String) {
-        val joinJson = """
-            {
-              "topic": "$REALTIME_TOPIC",
-              "event": "phx_join",
-              "payload": {
-                "config": {
-                  "postgres_changes": [
-                    { "event": "*", "schema": "public", "table": "friendships" },
-                    { "event": "*", "schema": "public", "table": "profiles" },
-                    { "event": "*", "schema": "public", "table": "daily_stats_sync" }
-                  ]
-                },
-                "access_token": "$accessToken"
-              },
-              "ref": "${refCounter.getAndIncrement()}"
+    private fun sendJoin(ws: WebSocket, topic: String, accessToken: String) {
+        val joinRef = refCounter.getAndIncrement().toString()
+        val broadcastConfig = JsonObject().apply {
+            addProperty("self", false)
+            addProperty("ack", false)
+        }
+        val configObj = JsonObject().apply {
+            add("broadcast", broadcastConfig)
+            addProperty("private", true)
+        }
+        val payloadObj = JsonObject().apply {
+            add("config", configObj)
+            addProperty("access_token", accessToken)
+        }
+        val joinObj = JsonObject().apply {
+            addProperty("topic", topic)
+            addProperty("event", "phx_join")
+            add("payload", payloadObj)
+            addProperty("ref", joinRef)
+            addProperty("join_ref", joinRef)
+        }
+        synchronized(wsLock) {
+            if (webSocket === ws) {
+                activeTopic = topic
+                activeJoinRef = joinRef
+                lastSentAccessToken = accessToken
             }
-        """.trimIndent()
-        ws.send(joinJson)
+        }
+        ws.send(gson.toJson(joinObj))
     }
 
     private fun startHeartbeat(ws: WebSocket) {
@@ -444,14 +596,42 @@ class FriendsSyncManager(
             heartbeatJob?.cancel()
             heartbeatJob = scope.launch {
                 while (isActiveSocket(ws) && app.authStore.getSession() != null) {
-                    delay(25_000L)
+                    delay(HEARTBEAT_INTERVAL_MS)
                     if (!isActiveSocket(ws) || app.authStore.getSession() == null) break
-                    val hb = """{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"${refCounter.getAndIncrement()}"}"""
-                    if (!ws.send(hb)) break
-                    // Keep Realtime channel JWT fresh after token auto-refreshes
-                    app.authStore.getSession()?.accessToken?.let { fresh ->
-                        val tokenMsg = """{"topic":"$REALTIME_TOPIC","event":"access_token","payload":{"access_token":"$fresh"},"ref":"${refCounter.getAndIncrement()}"}"""
-                        ws.send(tokenMsg)
+                    val hbObj = JsonObject().apply {
+                        addProperty("topic", "phoenix")
+                        addProperty("event", "heartbeat")
+                        add("payload", JsonObject())
+                        addProperty("ref", refCounter.getAndIncrement().toString())
+                    }
+                    if (!ws.send(gson.toJson(hbObj))) break
+
+                    // Send access_token control frame ONLY when the JWT actually changed.
+                    val freshToken = app.authStore.getSession()?.accessToken
+                    val tokenFrame = synchronized(wsLock) {
+                        val topic = activeTopic
+                        val joinRef = activeJoinRef
+                        if (webSocket === ws &&
+                            topic != null &&
+                            !freshToken.isNullOrBlank() &&
+                            freshToken != lastSentAccessToken
+                        ) {
+                            lastSentAccessToken = freshToken
+                            Triple(topic, joinRef, freshToken)
+                        } else {
+                            null
+                        }
+                    }
+                    if (tokenFrame != null) {
+                        val (topic, joinRef, token) = tokenFrame
+                        val tokenObj = JsonObject().apply {
+                            addProperty("topic", topic)
+                            addProperty("event", "access_token")
+                            add("payload", JsonObject().apply { addProperty("access_token", token) })
+                            addProperty("ref", refCounter.getAndIncrement().toString())
+                            if (joinRef != null) addProperty("join_ref", joinRef)
+                        }
+                        ws.send(gson.toJson(tokenObj))
                     }
                 }
             }
@@ -497,6 +677,8 @@ class FriendsSyncManager(
         const val EXTRA_OPEN_FRIENDS = "open_friends_tab"
         private const val FRIENDS_CHANNEL_ID = "monk_friends"
         private const val NOTIF_PREFS = "monk_friends_notif"
-        private const val REALTIME_TOPIC = "realtime:public:friends_sync"
+        private const val HEARTBEAT_INTERVAL_MS = 55_000L
+        private const val FALLBACK_POLL_INTERVAL_MS = 30_000L
+        private const val WS_CLOSE_DEBOUNCE_MS = 5_000L
     }
 }

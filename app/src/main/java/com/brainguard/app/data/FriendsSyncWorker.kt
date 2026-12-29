@@ -11,14 +11,12 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.brainguard.app.BrainGuardApp
-import kotlinx.coroutines.flow.first
-import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 /**
  * Battery-friendly background sync for Friends.
  * Uploads ONLY derived daily reel counts (never screen content or accessibility events)
- * at most once every 15 minutes when connected and signed in.
+ * at most once every 6 hours when connected, battery is not low, and signed in.
  */
 class FriendsSyncWorker(
     appContext: Context,
@@ -27,38 +25,49 @@ class FriendsSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? BrainGuardApp ?: return Result.success()
+        app.authStore.awaitLoaded()
         if (app.authStore.getSession() == null || !app.friendsClient.isConfigured) {
             return Result.success()
         }
-        val pushed = app.friendsSyncManager.pushLocalStatsNow()
-        val pulled = app.friendsSyncManager.pullDashboardNow()
-        return if (pushed && pulled) Result.success() else Result.retry()
+        val pushOutcome = app.friendsSyncManager.pushLocalStatsResult(force = false)
+        val pullOutcome = app.friendsSyncManager.pullDashboardResult()
+        val outcomes = listOf(pushOutcome, pullOutcome)
+
+        return when {
+            outcomes.any { it is SyncOutcome.SignedOut } -> Result.success()
+            outcomes.any { it is SyncOutcome.PermanentFailure } -> Result.failure()
+            outcomes.all { it is SyncOutcome.Success } -> Result.success()
+            else -> Result.retry()
+        }
     }
 
     companion object {
         private const val PERIODIC_WORK_NAME = "monk_friends_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "monk_friends_immediate_sync"
+        private const val PERIODIC_SYNC_INTERVAL_HOURS = 6L
+
+        private fun syncConstraints(): Constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
+            .build()
 
         fun schedulePeriodic(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val req = PeriodicWorkRequestBuilder<FriendsSyncWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(constraints)
+            val req = PeriodicWorkRequestBuilder<FriendsSyncWorker>(
+                PERIODIC_SYNC_INTERVAL_HOURS,
+                TimeUnit.HOURS
+            )
+                .setConstraints(syncConstraints())
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 req
             )
         }
 
         fun triggerImmediate(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
             val req = OneTimeWorkRequestBuilder<FriendsSyncWorker>()
-                .setConstraints(constraints)
+                .setConstraints(syncConstraints())
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 IMMEDIATE_WORK_NAME,
