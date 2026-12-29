@@ -438,18 +438,25 @@ class SupabaseFriendsClient(
         ApiResult.Success(dashboard)
     }
 
-    private fun resolveFriendTodayCount(
+    internal fun resolveFriendTodayCount(
         profile: FriendProfile,
         history: List<FriendDailyStat>,
         localToday: LocalDate,
-        localTodayStr: String
+        localTodayStr: String,
+        nowEpochMillis: Long = System.currentTimeMillis()
     ): Int {
         history.firstOrNull { it.statDate == localTodayStr }?.let { return it.totalReels }
         val reportedDate = profile.todayDate.takeIf { it.isNotBlank() } ?: return 0
         val reportedLocalDate = runCatching { LocalDate.parse(reportedDate) }.getOrNull()
         // Compare against the friend's own reported date so +/-1 day timezone offsets
-        // don't display false 0s, while still zeroing out accounts stale for >1 day.
-        if (reportedLocalDate == null || !reportedLocalDate.isBefore(localToday.minusDays(1))) {
+        // don't display false 0s, while zeroing out multi-day stale or >24h inactive accounts.
+        val yesterday = localToday.minusDays(1)
+        val withinOffsetWindow = when {
+            reportedLocalDate == null -> true
+            reportedLocalDate == yesterday -> !FriendsRules.isLikelyUninstalled(profile.updatedAt, nowEpochMillis)
+            else -> !reportedLocalDate.isBefore(yesterday)
+        }
+        if (withinOffsetWindow) {
             return history.firstOrNull { it.statDate == reportedDate }?.totalReels ?: profile.todayReels
         }
         return 0
@@ -463,6 +470,15 @@ class SupabaseFriendsClient(
             return current
         }
         return refreshToken(attemptedRefreshToken = current.refreshToken, forceRefresh = false)
+    }
+
+    internal suspend fun forceRefreshSession(attemptedRefreshToken: String? = null): AuthSession? {
+        authStore.awaitLoaded()
+        val current = authStore.getSession() ?: return null
+        return refreshToken(
+            attemptedRefreshToken = attemptedRefreshToken ?: current.refreshToken,
+            forceRefresh = true
+        )
     }
 
     private fun isExpiring(session: AuthSession, nowSec: Long): Boolean =
@@ -640,7 +656,7 @@ class SupabaseFriendsClient(
     )
 
     companion object {
-        private const val EXPIRY_SKEW_SECONDS = 60L
+        internal const val EXPIRY_SKEW_SECONDS = 120L
         private const val MAX_REEL_COUNT = 5000
         private const val MAX_STREAK_DAYS = 3650
 

@@ -66,28 +66,35 @@ class AuthSecureStore(context: Context) : SessionStore {
     private val _cachedDashboardFlow = MutableStateFlow<FriendsDashboard?>(null)
     val cachedDashboardFlow: StateFlow<FriendsDashboard?> = _cachedDashboardFlow.asStateFlow()
 
+    private val _isLoadedFlow = MutableStateFlow(false)
+    val isLoadedFlow: StateFlow<Boolean> = _isLoadedFlow.asStateFlow()
+
     private val hydrateJob: Job = ioScope.launch {
-        val loadedLastSync = runCatching { prefs.getLong(KEY_LAST_SYNC, 0L) }.getOrDefault(0L)
-        synchronized(stateLock) {
-            if (!lastSyncMutated) {
-                _lastSyncedAtFlow.value = loadedLastSync
+        try {
+            val loadedLastSync = runCatching { prefs.getLong(KEY_LAST_SYNC, 0L) }.getOrDefault(0L)
+            synchronized(stateLock) {
+                if (!lastSyncMutated) {
+                    _lastSyncedAtFlow.value = loadedLastSync
+                }
             }
-        }
 
-        val sessionVer = synchronized(stateLock) { sessionVersion }
-        val loadedSession = readSession(expectedVersion = sessionVer)
-        synchronized(stateLock) {
-            if (!sessionMutated && sessionVersion == sessionVer) {
-                _sessionFlow.value = loadedSession
+            val sessionVer = synchronized(stateLock) { sessionVersion }
+            val loadedSession = readSession(expectedVersion = sessionVer)
+            synchronized(stateLock) {
+                if (!sessionMutated && sessionVersion == sessionVer) {
+                    _sessionFlow.value = loadedSession
+                }
             }
-        }
 
-        val dashboardVer = synchronized(stateLock) { dashboardVersion }
-        val loadedDashboard = readCachedDashboard(expectedVersion = dashboardVer)
-        synchronized(stateLock) {
-            if (!dashboardMutated && dashboardVersion == dashboardVer) {
-                _cachedDashboardFlow.value = loadedDashboard
+            val dashboardVer = synchronized(stateLock) { dashboardVersion }
+            val loadedDashboard = readCachedDashboard(expectedVersion = dashboardVer)
+            synchronized(stateLock) {
+                if (!dashboardMutated && dashboardVersion == dashboardVer) {
+                    _cachedDashboardFlow.value = loadedDashboard
+                }
             }
+        } finally {
+            _isLoadedFlow.value = true
         }
     }
 

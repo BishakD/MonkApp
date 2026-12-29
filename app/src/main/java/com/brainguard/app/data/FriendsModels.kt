@@ -263,9 +263,10 @@ object FriendsRules {
     }
 
     /**
-     * Android does not send apps an uninstall event. We detect likely uninstalls
-     * via the server-maintained `profiles.updated_at` heartbeat (auto-refreshed every
-     * sync & app open). Zero false positives overnight; flips back live immediately on reopen.
+     * Android does not notify apps about uninstalls. We flag accounts as inactive
+     * via the server-maintained `profiles.updated_at` heartbeat (auto-refreshed on
+     * syncs, app opens, and 12h keep-alive pushes). Zero false positives overnight;
+     * flips back live immediately on reopen.
      */
     const val UNINSTALL_INACTIVE_HOURS = 24L
 

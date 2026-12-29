@@ -139,15 +139,22 @@ class FriendsRulesTest {
     }
 
     @Test
-    fun uninstallDetection_flagsStaleProfilesAndRanksThemLast() {
+    fun inactiveDetection_flags24hStaleProfilesAndRanksThemLast() {
         val nowMillis = java.time.Instant.parse("2026-12-24T12:00:00Z").toEpochMilli()
         val activeTs = "2026-12-24T10:00:00+00:00"     // 2h ago
+        val justUnder24hTs = "2026-12-23T12:00:01Z"    // 23h 59m 59s ago
+        val exact24hTs = "2026-12-23T12:00:00Z"        // 24h ago
         val staleTs = "2026-12-23T08:00:00+00:00"      // 28h ago
+        val twoDaysAgoTs = "2026-12-22T11:00:00Z"      // 49h ago
 
+        assertEquals(24L, FriendsRules.UNINSTALL_INACTIVE_HOURS)
         assertEquals(false, FriendsRules.isLikelyUninstalled(activeTs, nowMillis))
+        assertEquals(false, FriendsRules.isLikelyUninstalled(justUnder24hTs, nowMillis))
+        assertEquals(true, FriendsRules.isLikelyUninstalled(exact24hTs, nowMillis))
         assertEquals(true, FriendsRules.isLikelyUninstalled(staleTs, nowMillis))
         assertEquals(false, FriendsRules.isLikelyUninstalled("", nowMillis))
         assertEquals("1d ago", FriendsRules.formatLastSeen(staleTs, nowMillis))
+        assertEquals("2d ago", FriendsRules.formatLastSeen(twoDaysAgoTs, nowMillis))
 
         val me = FriendProfile(id = "me", username = "bishak", updatedAt = activeTs)
         val ghost = FriendCardData(
@@ -171,11 +178,11 @@ class FriendsRulesTest {
             acceptedFriends = listOf(ghost, activeFriend),
             nowEpochMillis = nowMillis
         )
-        // Active friends ranked first by lowest count; uninstalled friend pushed below with isInactive = true
+        // Active friends ranked first by lowest count; inactive friend pushed below with isInactive = true
         assertEquals(listOf("Satya", "You", "Ghost"), todayBoard.map { it.displayName })
         assertEquals(listOf(false, false, true), todayBoard.map { it.isInactive })
 
-        // Historical dates should NOT flag as Uninstalled
+        // Historical dates should NOT flag as Inactive
         val ydayBoard = FriendsRules.buildLeaderboardForDate(
             targetDate = "2026-12-23",
             todayDate = "2026-12-24",

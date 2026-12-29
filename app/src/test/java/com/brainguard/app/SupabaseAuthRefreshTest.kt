@@ -9,9 +9,11 @@ import com.brainguard.app.data.FriendsDashboard
 import com.brainguard.app.data.SessionStore
 import com.brainguard.app.data.SupabaseFriendsClient
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,6 +29,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -34,11 +37,18 @@ import java.util.concurrent.atomic.AtomicReference
 
 class SupabaseAuthRefreshTest {
 
-    private class FakeSessionStore(initial: AuthSession?) : SessionStore {
+    private class FakeSessionStore(
+        initial: AuthSession?,
+        private val loadGate: CompletableDeferred<Unit>? = null
+    ) : SessionStore {
         private val sessionRef = AtomicReference(initial)
         val clearCount = AtomicInteger(0)
         val saveCount = AtomicInteger(0)
         val lastDashboard = AtomicReference<FriendsDashboard?>(null)
+
+        override suspend fun awaitLoaded() {
+            loadGate?.await()
+        }
 
         override fun getSession(): AuthSession? = sessionRef.get()
 
@@ -244,6 +254,9 @@ class SupabaseAuthRefreshTest {
         val store = FakeSessionStore(
             AuthSession("expired_jwt", "rt_1", nowSec + 3600L, "u-1", testProfile())
         )
+        val activeUpdatedAt = Instant.now().minusSeconds(2L * 3600L).toString()
+        val staleYesterdayUpdatedAt = Instant.now().minusSeconds(26L * 3600L).toString()
+        val staleOldUpdatedAt = Instant.now().minusSeconds(72L * 3600L).toString()
         val seenPaths = Collections.synchronizedList(mutableListOf<String>())
         val rpcAttempts = AtomicInteger(0)
 
@@ -264,14 +277,14 @@ class SupabaseAuthRefreshTest {
                                 "friend_code": "ALICE111", "auto_accept_friends": false,
                                 "share_platform_breakdown": true, "monk_mood": "HEALTHY",
                                 "daily_limit": 20, "current_streak": 3, "today_reels": 4,
-                                "today_date": "$today", "updated_at": "2026-12-29T06:00:00Z"
+                                "today_date": "$today", "updated_at": "$activeUpdatedAt"
                               },
                               "accepted_friends": [
                                 {
                                   "id": "u-2", "username": "bob_west", "display_name": "Bob",
                                   "share_platform_breakdown": false, "monk_mood": "WORRIED",
                                   "daily_limit": 15, "current_streak": 2, "today_reels": 11,
-                                  "today_date": "$yesterdayStr", "updated_at": "2026-12-29T05:30:00Z",
+                                  "today_date": "$yesterdayStr", "updated_at": "$activeUpdatedAt",
                                   "week_history": [
                                     {"user_id":"u-2","stat_date":"$yesterdayStr","total_reels":11,"daily_limit":15}
                                   ]
@@ -280,9 +293,18 @@ class SupabaseAuthRefreshTest {
                                   "id": "u-3", "username": "carol_stale", "display_name": "Carol",
                                   "share_platform_breakdown": false, "monk_mood": "HEALTHY",
                                   "daily_limit": 10, "current_streak": 1, "today_reels": 9,
-                                  "today_date": "$staleDateStr", "updated_at": "2026-12-26T05:30:00Z",
+                                  "today_date": "$staleDateStr", "updated_at": "$staleOldUpdatedAt",
                                   "week_history": [
                                     {"user_id":"u-3","stat_date":"$staleDateStr","total_reels":9,"daily_limit":10}
+                                  ]
+                                },
+                                {
+                                  "id": "u-5", "username": "elena_inactive_yday", "display_name": "Elena",
+                                  "share_platform_breakdown": false, "monk_mood": "HEALTHY",
+                                  "daily_limit": 10, "current_streak": 1, "today_reels": 14,
+                                  "today_date": "$yesterdayStr", "updated_at": "$staleYesterdayUpdatedAt",
+                                  "week_history": [
+                                    {"user_id":"u-5","stat_date":"$yesterdayStr","total_reels":14,"daily_limit":10}
                                   ]
                                 }
                               ],
@@ -310,8 +332,10 @@ class SupabaseAuthRefreshTest {
 
         val bob = dash.acceptedFriends.first { it.profile.id == "u-2" }
         val carol = dash.acceptedFriends.first { it.profile.id == "u-3" }
-        assertEquals("timezone-offset friend keeps reported today count", 11, bob.todayCount)
+        val elena = dash.acceptedFriends.first { it.profile.id == "u-5" }
+        assertEquals("active timezone-offset friend keeps reported today count", 11, bob.todayCount)
         assertEquals("stale >1d friend displays 0", 0, carol.todayCount)
+        assertEquals("inactive >=24h friend on yesterday displays 0", 0, elena.todayCount)
         assertEquals(1, dash.incomingRequests.size)
         assertEquals("", dash.incomingRequests[0].profile.friendCode)
     }
@@ -423,5 +447,164 @@ class SupabaseAuthRefreshTest {
         listOf("ig_reels", "yt_reels", "fb_reels", "snap_reels", "tiktok_reels").forEach { key ->
             assertTrue("$key must be explicit JSON null", json.has(key) && json.get(key).isJsonNull)
         }
+    }
+
+    @Test
+    fun resolveFriendTodayCount_respectsYesterdayTimezoneFallbackOnlyWhenActive() {
+        val store = FakeSessionStore(null)
+        val client = clientWith(store) { req -> jsonResponse(req, 404, "{}") }
+        val localToday = LocalDate.of(2026, 12, 29)
+        val localTodayStr = localToday.toString()
+        val yesterdayStr = localToday.minusDays(1).toString()
+        val twoDaysAgoStr = localToday.minusDays(2).toString()
+        val tomorrowStr = localToday.plusDays(1).toString()
+        val nowMillis = Instant.parse("2026-12-29T12:00:00Z").toEpochMilli()
+        val activeTs = Instant.ofEpochMilli(nowMillis - 3L * 3_600_000L).toString()
+        val exact24hTs = Instant.ofEpochMilli(nowMillis - 24L * 3_600_000L).toString()
+        val stale28hTs = Instant.ofEpochMilli(nowMillis - 28L * 3_600_000L).toString()
+
+        assertEquals(
+            12,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = yesterdayStr).copy(todayReels = 12, updatedAt = activeTs),
+                history = listOf(FriendDailyStat(userId = "u-2", statDate = yesterdayStr, totalReels = 12)),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+        assertEquals(
+            0,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = yesterdayStr).copy(todayReels = 12, updatedAt = exact24hTs),
+                history = listOf(FriendDailyStat(userId = "u-2", statDate = yesterdayStr, totalReels = 12)),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+        assertEquals(
+            0,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = yesterdayStr).copy(todayReels = 12, updatedAt = stale28hTs),
+                history = emptyList(),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+        assertEquals(
+            0,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = twoDaysAgoStr).copy(todayReels = 9, updatedAt = activeTs),
+                history = listOf(FriendDailyStat(userId = "u-2", statDate = twoDaysAgoStr, totalReels = 9)),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+        assertEquals(
+            7,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = tomorrowStr).copy(todayReels = 7, updatedAt = activeTs),
+                history = emptyList(),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+        assertEquals(
+            5,
+            client.resolveFriendTodayCount(
+                profile = testProfile(todayDate = yesterdayStr).copy(todayReels = 12, updatedAt = stale28hTs),
+                history = listOf(FriendDailyStat(userId = "u-2", statDate = localTodayStr, totalReels = 5)),
+                localToday = localToday,
+                localTodayStr = localTodayStr,
+                nowEpochMillis = nowMillis
+            )
+        )
+    }
+
+    @Test
+    fun validSession_refreshesWithin120SecondSkewAndWaitsForHydration() = runBlocking {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeSessionStore(initial = null, loadGate = gate)
+        val refreshCalls = AtomicInteger(0)
+
+        assertEquals(120L, SupabaseFriendsClient.EXPIRY_SKEW_SECONDS)
+
+        val client = clientWith(store) { req ->
+            if (req.url.encodedPath == "/auth/v1/token") {
+                refreshCalls.incrementAndGet()
+                jsonResponse(
+                    req,
+                    200,
+                    """{"access_token":"rotated_access","refresh_token":"rotated_refresh","expires_at":${nowSec + 3600}}"""
+                )
+            } else {
+                jsonResponse(req, 404, "{}")
+            }
+        }
+
+        val deferred = async(Dispatchers.IO) { client.validSession() }
+        delay(40)
+        assertFalse("validSession must stay suspended until hydration completes", deferred.isCompleted)
+        assertEquals(0, refreshCalls.get())
+
+        store.saveSession(
+            AuthSession(
+                accessToken = "soon_expiring",
+                refreshToken = "rt_hydrating",
+                expiresAtSec = nowSec + 110L,
+                userId = "u-1",
+                profile = testProfile()
+            )
+        )
+        gate.complete(Unit)
+
+        val result = deferred.await()
+        assertNotNull(result)
+        assertEquals(1, refreshCalls.get())
+        assertEquals("rotated_access", result?.accessToken)
+        assertEquals("rotated_refresh", result?.refreshToken)
+    }
+
+    @Test
+    fun forceRefreshSession_rotatesEvenWhenTokenIsNotExpired() = runBlocking {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val store = FakeSessionStore(
+            AuthSession(
+                accessToken = "valid_but_rejected",
+                refreshToken = "rt_1",
+                expiresAtSec = nowSec + 3600L,
+                userId = "u-1",
+                profile = testProfile()
+            )
+        )
+        val refreshCalls = AtomicInteger(0)
+
+        val client = clientWith(store) { req ->
+            if (req.url.encodedPath == "/auth/v1/token") {
+                refreshCalls.incrementAndGet()
+                jsonResponse(
+                    req,
+                    200,
+                    """{"access_token":"forced_access","refresh_token":"rt_2","expires_at":${nowSec + 3600}}"""
+                )
+            } else {
+                jsonResponse(req, 404, "{}")
+            }
+        }
+
+        val unchanged = client.validSession()
+        assertEquals("valid_but_rejected", unchanged?.accessToken)
+        assertEquals(0, refreshCalls.get())
+
+        val forced = client.forceRefreshSession(attemptedRefreshToken = "rt_1")
+        assertEquals(1, refreshCalls.get())
+        assertEquals("forced_access", forced?.accessToken)
+        assertEquals("rt_2", forced?.refreshToken)
+        assertEquals("rt_2", store.getSession()?.refreshToken)
     }
 }

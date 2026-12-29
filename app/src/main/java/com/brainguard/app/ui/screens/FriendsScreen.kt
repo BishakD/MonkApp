@@ -118,6 +118,12 @@ private enum class AuthMode(val label: String) {
     LOGIN("Sign in")
 }
 
+private enum class FriendsAuthUiState {
+    LOADING,
+    SIGNED_OUT,
+    SIGNED_IN
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FriendsScreen(
@@ -133,6 +139,7 @@ fun FriendsScreen(
     val scroll = rememberScrollState()
 
     val session by app.authStore.sessionFlow.collectAsState()
+    val isLoaded by app.authStore.isLoadedFlow.collectAsState()
     val cachedDashboard by app.authStore.cachedDashboardFlow.collectAsState()
 
     val isConfigured = app.friendsClient.isConfigured
@@ -208,7 +215,7 @@ fun FriendsScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                } else {
+                } else if (isLoaded) {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -290,42 +297,67 @@ fun FriendsScreen(
 
             Spacer(Modifier.height(14.dp))
 
+            val authUiState = when {
+                session != null -> FriendsAuthUiState.SIGNED_IN
+                !isLoaded -> FriendsAuthUiState.LOADING
+                else -> FriendsAuthUiState.SIGNED_OUT
+            }
+
             AnimatedContent(
-                targetState = session,
+                targetState = authUiState,
                 transitionSpec = {
                     fadeIn(tween(NothingMotion.CROSSFADE_MS, easing = NothingMotion.StandardEase)) togetherWith
                         fadeOut(tween(NothingMotion.CROSSFADE_MS, easing = NothingMotion.StandardEase))
                 },
                 label = "friendsAuthState"
-            ) { activeSession ->
-                if (activeSession == null) {
-                    SignedOutAuthContent(
-                        app = app,
-                        isConfigured = isConfigured,
-                        onRegistered = { recoveryKey ->
-                            recoveryKeyToShow = recoveryKey
-                            app.friendsSyncManager.startIfSignedIn()
-                            app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
-                            showStatus("Welcome to NekoNap Friends! Save your recovery key.")
-                        },
-                        onSignedIn = {
-                            app.friendsSyncManager.startIfSignedIn()
-                            app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
-                            bannerMessage = null
-                        },
-                        onError = { showStatus(it, isError = true) },
-                        onOpenForgotPassword = { showResetSheet = true }
-                    )
-                } else {
-                    LeaderboardFriendsContent(
-                        session = activeSession,
-                        dashboard = cachedDashboard,
-                        selectedDaysAgo = selectedDaysAgo,
-                        todayReels = todayReels,
-                        dailyLimit = dailyLimit,
-                        currentStreak = currentStreak,
-                        allDays = allDays,
-                        today = today,
+            ) { uiState ->
+                when (uiState) {
+                    FriendsAuthUiState.LOADING -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                        ) {
+                            Text(
+                                text = "LOADING…",
+                                fontFamily = NothingFonts.Mono,
+                                color = NothingColors.TextDim,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 1.4.sp
+                            )
+                        }
+                    }
+                    FriendsAuthUiState.SIGNED_OUT -> {
+                        SignedOutAuthContent(
+                            app = app,
+                            isConfigured = isConfigured,
+                            onRegistered = { recoveryKey ->
+                                recoveryKeyToShow = recoveryKey
+                                app.friendsSyncManager.startIfSignedIn()
+                                app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
+                                showStatus("Welcome to NekoNap Friends! Save your recovery key.")
+                            },
+                            onSignedIn = {
+                                app.friendsSyncManager.startIfSignedIn()
+                                app.friendsSyncManager.scheduleAutoPush(delayMs = 300L)
+                                bannerMessage = null
+                            },
+                            onError = { showStatus(it, isError = true) },
+                            onOpenForgotPassword = { showResetSheet = true }
+                        )
+                    }
+                    FriendsAuthUiState.SIGNED_IN -> {
+                        val activeSession = session ?: return@AnimatedContent
+                        LeaderboardFriendsContent(
+                            session = activeSession,
+                            dashboard = cachedDashboard,
+                            selectedDaysAgo = selectedDaysAgo,
+                            todayReels = todayReels,
+                            dailyLimit = dailyLimit,
+                            currentStreak = currentStreak,
+                            allDays = allDays,
+                            today = today,
                         onPrevDay = {
                             if (selectedDaysAgo < 6) {
                                 performCrispHaptic(context)
@@ -362,7 +394,8 @@ fun FriendsScreen(
                                 }
                             }
                         }
-                    )
+                        )
+                    }
                 }
             }
 
@@ -885,7 +918,7 @@ private fun LeaderboardRow(
 
         if (entry.isInactive) {
             Text(
-                text = "UNINSTALLED",
+                text = "INACTIVE",
                 fontFamily = NothingFonts.Mono,
                 color = NothingColors.TextMuted,
                 fontSize = 10.sp,
@@ -1941,8 +1974,8 @@ private fun FriendDetailSheet(
             Text(
                 if (friendInactive) {
                     buildString {
-                        append("UNINSTALLED")
-                        if (lastSeenLabel != null) append(" · LAST ACTIVE ${lastSeenLabel.uppercase()}")
+                        append("INACTIVE")
+                        if (lastSeenLabel != null) append(" · ${lastSeenLabel.uppercase()}")
                     }
                 } else {
                     "@${friend.profile.username} · ${friend.profile.currentStreak}D STREAK · CAP ${friend.profile.dailyLimit}"
@@ -2030,7 +2063,7 @@ private fun FriendDetailSheet(
                     Box(modifier = Modifier.size(7.dp).background(if (friendInactive) NothingColors.TextMuted else NothingColors.Red, RoundedCornerShape(1.5.dp)))
                     Text(
                         if (friendInactive) {
-                            "@${friend.profile.username} (OFF)"
+                            "@${friend.profile.username} (INACTIVE)"
                         } else {
                             "@${friend.profile.username} (${friend.todayCount})"
                         },
