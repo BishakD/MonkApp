@@ -9,9 +9,15 @@ Everything required to power **Friends** (username + password accounts with zero
    - Keep **Email** enabled (used internally with random `<uuid>@accounts.nekonap.invalid` addresses hidden from users).
    - **Turn OFF "Confirm email"** so instant username-only signups work without sending emails.
 
-## 2. Run the SQL Schema
-1. Open **SQL Editor → New Query**.
-2. Paste the entire contents of [`migrations/20261224000000_friends_init.sql`](./migrations/20261224000000_friends_init.sql) and click **Run**.
+## 2. Run the SQL Migrations (in order)
+1. Open **SQL Editor → New Query** (or run `supabase db push`).
+2. Apply all three migrations in timestamp order:
+   - [`migrations/20261224000000_friends_init.sql`](./migrations/20261224000000_friends_init.sql)
+   - [`migrations/20261229055500_security_hardening.sql`](./migrations/20261229055500_security_hardening.sql)
+   - [`migrations/20261229063000_realtime_and_rpc_scaling.sql`](./migrations/20261229063000_realtime_and_rpc_scaling.sql)
+   - Migration 3 replaces unfiltered `postgres_changes` with private per-user Broadcast topics (`user:<uid>:friends`), adds `sync_today_stats` and `get_friends_dashboard` RPCs, locks down direct `profiles` updates to preference columns (`display_name`, `auto_accept_friends`, `share_platform_breakdown`), wraps `auth.uid()` in `(select auth.uid())`, drops redundant `UNIQUE`-duplicate indexes, and adds 35-day retention (`prune_old_daily_stats()`).
+   - Once all clients migrate to `get_friends_dashboard`, optionally run a follow-up migration to `REVOKE SELECT (friend_code, auto_accept_friends) ON public.profiles FROM authenticated;`.
+   - In **Project Settings → Realtime**, you can disable **Allow public access to channels** once clients subscribe with `private: true`.
 
 ## 3. Deploy the Edge Functions
 Using the Supabase CLI on your computer:
@@ -23,9 +29,21 @@ supabase link --project-ref YOUR_PROJECT_REF
 supabase functions deploy auth-check-username auth-register auth-login auth-reset-password auth-delete friend-invite friend-action friend-rotate-code
 ```
 
+## 4. Run Automated Server Tests
+```bash
+# Database pgTAP suite (via local Supabase CLI)
+supabase test db
+
+# Or directly against a bootstrapped Postgres 16 DB with pgTAP installed
+pg_prove -v -d "$DATABASE_URL" supabase/tests/01_db_scaling_and_security.sql
+
+# Edge Function handler tests (Deno)
+deno test --allow-env --allow-net --allow-read supabase/tests/edge_functions_test.ts
+```
+
 *(All functions read `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` automatically inside Supabase Edge Runtime. Never put `service_role` in the Android app!)*
 
-## 4. Connect the Android App & GitHub Releases
+## 5. Connect the Android App & GitHub Releases
 1. In Supabase Dashboard → **Project Settings → API Keys**, copy:
    - **Project URL** (`https://<ref>.supabase.co`)
    - **Anon / Publishable Key** (safe to embed in the app)
