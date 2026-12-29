@@ -33,6 +33,7 @@ class PomodoroStore(context: Context) {
             val defaults = PomodoroSchedule.defaultPresets()
             prefs.edit()
                 .putBoolean(KEY_PRESETS_INITIALIZED, true)
+                .putBoolean(KEY_PRESETS_MIGRATION_V27, true)
                 .putString(KEY_PRESETS_JSON, gson.toJson(defaults))
                 .apply()
             return defaults
@@ -60,10 +61,12 @@ class PomodoroStore(context: Context) {
                         preset
                     }
                 }
-            prefs.edit()
-                .putBoolean(KEY_PRESETS_MIGRATION_V27, true)
-                .putString(KEY_PRESETS_JSON, gson.toJson(migrated))
-                .apply()
+            prefs.edit().apply {
+                putBoolean(KEY_PRESETS_MIGRATION_V27, true)
+                if (migrated != loaded) {
+                    putString(KEY_PRESETS_JSON, gson.toJson(migrated))
+                }
+            }.apply()
             migrated
         } else {
             loaded

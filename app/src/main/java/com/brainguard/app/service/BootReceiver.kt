@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.brainguard.app.BrainGuardApp
+import com.brainguard.app.pomodoro.PomodoroManager
 import com.brainguard.app.widget.BrainGuardWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     runCatching { (appCtx as? BrainGuardApp)?.prefs?.reanchorTimers() }
+                    runCatching { PomodoroManager.getInstance(appCtx).ensureServiceSynced() }
                     runCatching { BrainGuardWidget.refreshAll(appCtx) }
                     runCatching { (appCtx as? BrainGuardApp)?.friendsSyncManager?.startIfSignedIn() }
                 } finally {

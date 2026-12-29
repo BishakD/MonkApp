@@ -55,7 +55,10 @@ data class PomodoroActiveState(
     val segmentEndTimeMillis: Long,
     val ringStartedAtMillis: Long = 0L,
     val ringReason: String = "",
-    val finishSessionAfterRing: Boolean = false
+    val finishSessionAfterRing: Boolean = false,
+    val extraSegmentMillis: Long = 0L,
+    // Tracks cumulative +1 min extensions across segments so completion notifications stay accurate after extraSegmentMillis resets.
+    val totalExtraMillis: Long = 0L
 ) {
     val segments: List<PomodoroSegment>
         get() = PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
@@ -65,6 +68,9 @@ data class PomodoroActiveState(
 
     val nextSegment: PomodoroSegment?
         get() = segments.getOrNull(segmentIndex + 1)
+
+    val effectiveTotalMinutes: Int
+        get() = totalMinutes + (maxOf(totalExtraMillis, extraSegmentMillis).coerceAtLeast(0L) / 60_000L).toInt()
 
     fun segmentRemainingAt(nowMillis: Long): Long {
         return when (status) {
@@ -76,7 +82,7 @@ data class PomodoroActiveState(
 
     fun segmentProgressAt(nowMillis: Long): Float {
         val seg = currentSegment ?: return 1f
-        val dur = seg.durationMillis.coerceAtLeast(1L)
+        val dur = (seg.durationMillis + extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(1L)
         val rem = segmentRemainingAt(nowMillis)
         return ((dur - rem).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
     }

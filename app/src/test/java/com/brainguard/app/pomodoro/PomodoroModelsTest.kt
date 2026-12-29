@@ -1,5 +1,6 @@
 package com.brainguard.app.pomodoro
 
+import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,6 +90,136 @@ class PomodoroModelsTest {
             segmentEndTimeMillis = 0L
         )
         assertEquals(10 * 60_000L, paused.segmentRemainingAt(halfway + 999_999L))
+    }
+
+    @Test
+    fun `addOneMinute near segment start keeps progress non-zero with extraSegmentMillis`() {
+        val start = 1_000_000L
+        val baseDur = 25 * 60_000L
+        val elapsed = 10_000L
+        val now = start + elapsed
+        val remAfterPlusOne = (baseDur - elapsed) + 60_000L
+
+        val extendedOnce = PomodoroActiveState(
+            presetId = "p1",
+            label = "Study",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = remAfterPlusOne,
+            segmentEndTimeMillis = now + remAfterPlusOne,
+            extraSegmentMillis = 60_000L,
+            totalExtraMillis = 60_000L
+        )
+        val expectedOnce = elapsed.toFloat() / (baseDur + 60_000L).toFloat()
+        assertTrue(extendedOnce.segmentProgressAt(now) > 0f)
+        assertEquals(expectedOnce, extendedOnce.segmentProgressAt(now), 0.0001f)
+        assertEquals(180 * 60_000L - elapsed + 60_000L, extendedOnce.totalRemainingAt(now))
+        assertEquals(181, extendedOnce.effectiveTotalMinutes)
+
+        val extendedTwice = extendedOnce.copy(
+            segmentRemainingMillis = remAfterPlusOne + 60_000L,
+            segmentEndTimeMillis = now + remAfterPlusOne + 60_000L,
+            extraSegmentMillis = 120_000L,
+            totalExtraMillis = 120_000L
+        )
+        val expectedTwice = elapsed.toFloat() / (baseDur + 120_000L).toFloat()
+        assertEquals(expectedTwice, extendedTwice.segmentProgressAt(now), 0.0001f)
+        assertEquals(182, extendedTwice.effectiveTotalMinutes)
+    }
+
+    @Test
+    fun `addOneMinute while paused updates progress and effectiveTotalMinutes accurately`() {
+        val baseDur = 25 * 60_000L
+        val elapsed = 10_000L
+        val pausedExtended = PomodoroActiveState(
+            presetId = "p1",
+            label = "Study",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            status = PomodoroStatus.PAUSED,
+            segmentIndex = 0,
+            segmentRemainingMillis = (baseDur - elapsed) + 60_000L,
+            segmentEndTimeMillis = 0L,
+            extraSegmentMillis = 60_000L,
+            totalExtraMillis = 60_000L
+        )
+        val expected = elapsed.toFloat() / (baseDur + 60_000L).toFloat()
+        assertEquals(expected, pausedExtended.segmentProgressAt(9_999_999L), 0.0001f)
+        assertEquals(181, pausedExtended.effectiveTotalMinutes)
+    }
+
+    @Test
+    fun `resetting extraSegmentMillis on next segment preserves totalExtraMillis for completion`() {
+        val start = 5_000_000L
+        val breakDur = 5 * 60_000L
+        val nextSegRunning = PomodoroActiveState(
+            presetId = "p2",
+            label = "Sprint",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 30,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 1,
+            segmentRemainingMillis = breakDur,
+            segmentEndTimeMillis = start + breakDur,
+            extraSegmentMillis = 0L,
+            totalExtraMillis = 120_000L
+        )
+        assertEquals(0.5f, nextSegRunning.segmentProgressAt(start + breakDur / 2), 0.0001f)
+        assertEquals(32, nextSegRunning.effectiveTotalMinutes)
+
+        val completed = nextSegRunning.copy(
+            status = PomodoroStatus.COMPLETED,
+            segmentRemainingMillis = 0L,
+            segmentEndTimeMillis = 0L,
+            extraSegmentMillis = 0L
+        )
+        assertEquals(32, completed.effectiveTotalMinutes)
+        assertEquals("32m", PomodoroSchedule.formatCompactDuration(completed.effectiveTotalMinutes))
+    }
+
+    @Test
+    fun `effectiveTotalMinutes falls back to extraSegmentMillis when totalExtraMillis is zero`() {
+        val state = PomodoroActiveState(
+            presetId = "p1",
+            label = "Study",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 25,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = 25 * 60_000L,
+            segmentEndTimeMillis = 25 * 60_000L,
+            extraSegmentMillis = 60_000L,
+            totalExtraMillis = 0L
+        )
+        assertEquals(26, state.effectiveTotalMinutes)
+    }
+
+    @Test
+    fun `legacy PomodoroActiveState json deserializes with zero extra millis`() {
+        val legacyJson = """
+            {
+              "presetId": "preset_classic_25_5_3h",
+              "label": "Classic",
+              "focusMinutes": 25,
+              "breakMinutes": 5,
+              "totalMinutes": 180,
+              "status": "RUNNING",
+              "segmentIndex": 0,
+              "segmentRemainingMillis": 1500000,
+              "segmentEndTimeMillis": 2500000
+            }
+        """.trimIndent()
+        val state = Gson().fromJson(legacyJson, PomodoroActiveState::class.java)
+        assertEquals(0L, state.extraSegmentMillis)
+        assertEquals(0L, state.totalExtraMillis)
+        assertEquals(180, state.effectiveTotalMinutes)
+        assertEquals(0.5f, state.segmentProgressAt(1_750_000L), 0.0001f)
     }
 
     @Test

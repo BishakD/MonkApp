@@ -157,7 +157,7 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 segmentEndTimeMillis = 0L
             )
         )
-        sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+        sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
     }
 
     fun resume() {
@@ -177,6 +177,8 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun addOneMinute() {
         val cur = store.getActiveState() ?: return
+        val addedExtraSeg = cur.extraSegmentMillis.coerceAtLeast(0L) + 60_000L
+        val addedTotalExtra = cur.totalExtraMillis.coerceAtLeast(0L) + 60_000L
         when (cur.status) {
             PomodoroStatus.RUNNING -> {
                 val now = System.currentTimeMillis()
@@ -184,15 +186,23 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 store.saveActiveState(
                     cur.copy(
                         segmentRemainingMillis = newRem,
-                        segmentEndTimeMillis = now + newRem
+                        segmentEndTimeMillis = now + newRem,
+                        extraSegmentMillis = addedExtraSeg,
+                        totalExtraMillis = addedTotalExtra
                     )
                 )
                 sendServiceAction(PomodoroTimerService.ACTION_SYNC)
             }
             PomodoroStatus.PAUSED -> {
                 val newRem = cur.segmentRemainingMillis + 60_000L
-                store.saveActiveState(cur.copy(segmentRemainingMillis = newRem))
-                sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+                store.saveActiveState(
+                    cur.copy(
+                        segmentRemainingMillis = newRem,
+                        extraSegmentMillis = addedExtraSeg,
+                        totalExtraMillis = addedTotalExtra
+                    )
+                )
+                sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
             }
             PomodoroStatus.RINGING, PomodoroStatus.COMPLETED -> Unit
         }
@@ -216,7 +226,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 segmentEndTimeMillis = now + nextSeg.durationMillis,
                 ringStartedAtMillis = 0L,
                 ringReason = "",
-                finishSessionAfterRing = false
+                finishSessionAfterRing = false,
+                extraSegmentMillis = 0L,
+                totalExtraMillis = (cur.totalExtraMillis - cur.extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(0L)
             )
         )
         sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -233,16 +245,18 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 segmentEndTimeMillis = 0L,
                 ringStartedAtMillis = 0L,
                 ringReason = "",
-                finishSessionAfterRing = false
+                finishSessionAfterRing = false,
+                extraSegmentMillis = 0L,
+                totalExtraMillis = 0L
             )
         )
-        sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+        sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
     }
 
     fun stopRingAndAdvance() {
         val cur = store.getActiveState() ?: return
         if (cur.status != PomodoroStatus.RINGING) {
-            sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+            ensureServiceSynced()
             return
         }
         val segs = cur.segments
@@ -253,10 +267,11 @@ class PomodoroManager private constructor(private val appContext: Context) {
                     status = PomodoroStatus.COMPLETED,
                     segmentRemainingMillis = 0L,
                     segmentEndTimeMillis = 0L,
-                    ringStartedAtMillis = 0L
+                    ringStartedAtMillis = 0L,
+                    extraSegmentMillis = 0L
                 )
             )
-            sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+            sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
         } else {
             val nextSeg = segs[nextIndex]
             val now = System.currentTimeMillis()
@@ -268,7 +283,8 @@ class PomodoroManager private constructor(private val appContext: Context) {
                     segmentEndTimeMillis = now + nextSeg.durationMillis,
                     ringStartedAtMillis = 0L,
                     ringReason = "",
-                    finishSessionAfterRing = false
+                    finishSessionAfterRing = false,
+                    extraSegmentMillis = 0L
                 )
             )
             sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -306,23 +322,29 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun ensureServiceSynced() {
         val state = store.getActiveState() ?: return
-        if (state.status == PomodoroStatus.RUNNING || state.status == PomodoroStatus.PAUSED || state.status == PomodoroStatus.RINGING) {
-            sendServiceAction(PomodoroTimerService.ACTION_SYNC)
+        when (state.status) {
+            PomodoroStatus.RUNNING, PomodoroStatus.RINGING ->
+                sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = true)
+            PomodoroStatus.PAUSED ->
+                sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
+            PomodoroStatus.COMPLETED -> Unit
         }
     }
 
-    private fun sendServiceAction(action: String) {
+    private fun sendServiceAction(action: String, requireForeground: Boolean = true) {
         val intent = Intent(appContext, PomodoroTimerService::class.java).apply {
             this.action = action
         }
         runCatching {
-            if (action == PomodoroTimerService.ACTION_STOP) {
+            if (action == PomodoroTimerService.ACTION_STOP || !requireForeground) {
                 appContext.startService(intent)
             } else {
                 ContextCompat.startForegroundService(appContext, intent)
             }
         }.onFailure {
-            runCatching { appContext.startService(intent) }
+            if (requireForeground && action != PomodoroTimerService.ACTION_STOP) {
+                runCatching { appContext.startService(intent) }
+            }
         }
     }
 
