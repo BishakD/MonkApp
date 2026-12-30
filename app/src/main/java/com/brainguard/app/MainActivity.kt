@@ -101,7 +101,6 @@ import com.brainguard.app.ui.screens.AppPickerSheet
 import com.brainguard.app.ui.screens.BlocksScreen
 import com.brainguard.app.ui.screens.DailyLimitSheet
 import com.brainguard.app.pomodoro.PomodoroPreset
-import com.brainguard.app.ui.screens.FocusDockedMiniPlayerSlot
 import com.brainguard.app.ui.screens.FocusScreen
 import com.brainguard.app.ui.screens.GlobalFocusOverlayHost
 import com.brainguard.app.ui.screens.FocusTimersPanelController
@@ -242,20 +241,14 @@ private fun BrainGuardRoot(
     val focusPanelController = remember(scope) { FocusTimersPanelController(scope) }
     var showFocusAddDialog by remember { mutableStateOf(false) }
     var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
-    var isFocusOverlayOpen by remember { mutableStateOf(false) }
-    var isTimerFullExpanded by remember { mutableStateOf(false) }
-    var isMiniBarDragging by remember { mutableStateOf(false) }
-    val focusPlayerProgress = remember { Animatable(0f) }
+    var isAmbientOverlayOpen by remember { mutableStateOf(false) }
     val focusAmbientProgress = remember { Animatable(0f) }
-    val focusMiniPlayerPresence = remember { Animatable(0f) }
-    var expandFocusTimerTrigger by remember { mutableIntStateOf(0) }
-    var collapseFocusTimerTrigger by remember { mutableIntStateOf(0) }
     var openAmbientTrigger by remember { mutableIntStateOf(0) }
     var closeAmbientTrigger by remember { mutableIntStateOf(0) }
     var isAmbientDraggingFromHome by remember { mutableStateOf(false) }
     var rootWidthPx by remember { mutableIntStateOf(0) }
     var rootHeightPx by remember { mutableIntStateOf(0) }
-    val hasActiveMiniPlayer = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED
+    val hasActiveFocusTimer = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED
 
     LaunchedEffect(bottomNotice) {
         if (bottomNotice != null) {
@@ -293,10 +286,6 @@ private fun BrainGuardRoot(
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
-            val cur = app.pomodoroManager.activeState.value
-            if (cur != null && cur.status != PomodoroStatus.COMPLETED) {
-                expandFocusTimerTrigger += 1
-            }
             onConsumedOpenFocus()
         }
     }
@@ -658,7 +647,6 @@ private fun BrainGuardRoot(
                                         dailyLimit = settings.dailyLimit,
                                         setupEpochDay = settings.setupEpochDay,
                                         storedBestStreak = settings.bestStreak,
-                                        hasActiveMiniPlayer = hasActiveMiniPlayer,
                                         onOpenStreak = { navigateToSub(SubScreen.STREAK) }
                                     )
 
@@ -666,20 +654,15 @@ private fun BrainGuardRoot(
                                         pomodoroManager = app.pomodoroManager,
                                         ambientSoundManager = app.ambientSoundManager,
                                         panelController = focusPanelController,
-                                        onOpenTimersPanel = { focusPanelController.open() },
                                         focusPromptSeed = focusPromptSeed,
                                         ambientExpandProgress = focusAmbientProgress,
-                                        miniPlayerPresence = focusMiniPlayerPresence,
-                                        isFullScreenOverlayOpen = isFocusOverlayOpen,
+                                        isAmbientOverlayOpen = isAmbientOverlayOpen,
                                         isFocusHome = selectedTab == MainTab.FOCUS &&
                                             subScreen == SubScreen.NONE &&
                                             !showRuleEditor &&
                                             !showFocusAddDialog &&
                                             editingFocusPreset == null &&
-                                            !focusPanelController.isTargetOpen &&
-                                            !isTimerFullExpanded &&
-                                            !isMiniBarDragging,
-                                        onExpandTimer = { expandFocusTimerTrigger += 1 },
+                                            !focusPanelController.isTargetOpen,
                                         onOpenAmbientSounds = { openAmbientTrigger += 1 },
                                         onCloseAmbientSounds = { closeAmbientTrigger += 1 },
                                         onAmbientDragStateChanged = { dragging -> isAmbientDraggingFromHome = dragging },
@@ -726,8 +709,7 @@ private fun BrainGuardRoot(
                                         onStartStrictLock = { mins, blockReels ->
                                             val until = System.currentTimeMillis() + mins * 60_000L
                                             scope.launch { app.prefs.startStrictLock(until, blockReels) }
-                                        },
-                                        hasActiveMiniPlayer = hasActiveMiniPlayer
+                                        }
                                     )
 
                                     MainTab.FRIENDS -> FriendsScreenHost(
@@ -735,83 +717,42 @@ private fun BrainGuardRoot(
                                         today = today,
                                         dailyLimit = settings.dailyLimit,
                                         setupEpochDay = settings.setupEpochDay,
-                                        storedBestStreak = settings.bestStreak,
-                                        hasActiveMiniPlayer = hasActiveMiniPlayer
+                                        storedBestStreak = settings.bestStreak
                                     )
                                 }
                             }
                         }
 
-                        // Bottom-anchored dock containing compact mini-player flush above bottom navigation bar
-                        Column(
+                        // Flat docked bottom navigation bar (slides down only when Ambient Sounds overlay opens)
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .zIndex(5f)
+                                .graphicsLayer {
+                                    val hideP = focusAmbientProgress.value.coerceIn(0f, 1f)
+                                    translationY = hideP * size.height
+                                    alpha = (1f - hideP * 1.15f).coerceIn(0f, 1f)
+                                }
                         ) {
-                            FocusDockedMiniPlayerSlot(
-                                pomodoroManager = app.pomodoroManager,
-                                playerExpandProgress = focusPlayerProgress,
-                                miniPlayerPresence = focusMiniPlayerPresence,
-                                isTimerFullExpanded = isTimerFullExpanded,
-                                isDraggingFromMini = isMiniBarDragging,
-                                rootHeightPx = rootHeightPx,
-                                onDragStart = { isMiniBarDragging = true },
-                                onDragEnd = { velocityY, _, currentProgress ->
-                                    isMiniBarDragging = false
-                                    val shouldExpand = when {
-                                        velocityY < -500f -> true
-                                        velocityY > 500f -> false
-                                        else -> currentProgress >= 0.35f
-                                    }
-                                    if (shouldExpand) {
-                                        expandFocusTimerTrigger += 1
-                                    } else {
-                                        collapseFocusTimerTrigger += 1
-                                    }
-                                },
-                                onExpand = { expandFocusTimerTrigger += 1 },
-                                modifier = Modifier.zIndex(0f)
+                            BrainBottomNavBar(
+                                selectedTab = selectedTab,
+                                onSelect = selectTab,
+                                friendsBadgeCount = incomingFriendCount,
+                                focusBadgeActive = hasActiveFocusTimer
                             )
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .zIndex(1f)
-                                    .graphicsLayer {
-                                        val hideP = maxOf(focusPlayerProgress.value, focusAmbientProgress.value).coerceIn(0f, 1f)
-                                        translationY = hideP * size.height
-                                        alpha = (1f - hideP * 1.15f).coerceIn(0f, 1f)
-                                    }
-                            ) {
-                                BrainBottomNavBar(
-                                    selectedTab = selectedTab,
-                                    onSelect = selectTab,
-                                    friendsBadgeCount = incomingFriendCount,
-                                    focusBadgeActive = hasActiveMiniPlayer
-                                )
-                            }
                         }
 
-                        // Global Full-Screen Timer & Ambient Sounds overlay (mounts zero fillMaxSize nodes when collapsed)
+                        // Global Ambient Sounds overlay (mounts zero fillMaxSize nodes when collapsed)
                         GlobalFocusOverlayHost(
-                            pomodoroManager = app.pomodoroManager,
                             ambientSoundManager = app.ambientSoundManager,
-                            playerExpandProgress = focusPlayerProgress,
                             ambientExpandProgress = focusAmbientProgress,
-                            miniPlayerPresence = focusMiniPlayerPresence,
-                            expandTimerRequestCount = expandFocusTimerTrigger,
                             openAmbientRequestCount = openAmbientTrigger,
                             closeAmbientRequestCount = closeAmbientTrigger,
-                            onConsumedExpandTimer = { expandFocusTimerTrigger = 0 },
-                            onConsumedCollapseTimer = { collapseFocusTimerTrigger = 0 },
                             onConsumedOpenAmbient = { openAmbientTrigger = 0 },
                             onConsumedCloseAmbient = { closeAmbientTrigger = 0 },
                             isAmbientDraggingFromHome = isAmbientDraggingFromHome,
-                            onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen },
-                            isDraggingFromMini = isMiniBarDragging,
-                            collapseTimerRequestCount = collapseFocusTimerTrigger,
-                            onTimerExpandedChanged = { expanded -> isTimerFullExpanded = expanded },
+                            onAmbientOverlayChanged = { isOpen -> isAmbientOverlayOpen = isOpen },
                             rootWidthPx = rootWidthPx,
                             rootHeightPx = rootHeightPx,
                             modifier = Modifier.zIndex(10f)
@@ -837,13 +778,7 @@ private fun BrainGuardRoot(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(
-                        bottom = when {
-                            subScreen != SubScreen.NONE -> 20.dp
-                            hasActiveMiniPlayer -> 134.dp
-                            else -> 74.dp
-                        }
-                    )
+                    .padding(bottom = if (subScreen != SubScreen.NONE) 20.dp else 74.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -900,7 +835,7 @@ private fun BrainGuardRoot(
             )
         }
 
-        if (selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE && !isFocusOverlayOpen) {
+        if (selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE && !isAmbientOverlayOpen) {
             FocusTimersSidePanel(
                 controller = focusPanelController,
                 pomodoroManager = app.pomodoroManager,
@@ -924,7 +859,6 @@ private fun BrainGuardRoot(
                     showFocusAddDialog = false
                     if (startNow) {
                         focusPanelController.close()
-                        expandFocusTimerTrigger += 1
                     }
                 }
             )
@@ -947,7 +881,6 @@ private fun BrainGuardRoot(
                     editingFocusPreset = null
                     if (startNow) {
                         focusPanelController.close()
-                        expandFocusTimerTrigger += 1
                     }
                 }
             )
@@ -1107,7 +1040,6 @@ private fun ProgressScreenHost(
     dailyLimit: Int,
     setupEpochDay: Long,
     storedBestStreak: Int,
-    hasActiveMiniPlayer: Boolean,
     onOpenStreak: () -> Unit
 ) {
     val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
@@ -1122,8 +1054,7 @@ private fun ProgressScreenHost(
         todayPlatformCounts = todayPlatformCounts,
         streakSnapshot = history.streakSnapshot,
         onOpenStreak = onOpenStreak,
-        today = today,
-        hasActiveMiniPlayer = hasActiveMiniPlayer
+        today = today
     )
 }
 
@@ -1133,8 +1064,7 @@ private fun FriendsScreenHost(
     today: LocalDate,
     dailyLimit: Int,
     setupEpochDay: Long,
-    storedBestStreak: Int,
-    hasActiveMiniPlayer: Boolean
+    storedBestStreak: Int
 ) {
     val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
     FriendsScreen(
@@ -1143,7 +1073,6 @@ private fun FriendsScreenHost(
         dailyLimit = dailyLimit,
         currentStreak = history.streakSnapshot.currentStreak,
         allDays = history.allDays,
-        today = today,
-        hasActiveMiniPlayer = hasActiveMiniPlayer
+        today = today
     )
 }
