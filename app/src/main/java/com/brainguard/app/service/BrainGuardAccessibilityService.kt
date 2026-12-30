@@ -743,7 +743,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (!useExitOnly) {
             lastBlockedPackage = pkg
             overlayController.showBlockShield(decision, settings.cooldownSeconds)
-        } else if (nowMillis - lastEnforceActionMillis > 700L) {
+        } else if (nowMillis - lastEnforceActionMillis > 500L) {
             lastEnforceActionMillis = nowMillis
             if (decision.isFullApp) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
@@ -1268,7 +1268,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             platform: TrackedPlatform
         ): Long = when {
             eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
-            isVerticalScroll -> 0L
+            isVerticalScroll -> 95L
             eventType == AccessibilityEvent.TYPE_VIEW_CLICKED -> 55L
             !inReelViewerNow && (platform == TrackedPlatform.YOUTUBE || platform == TrackedPlatform.INSTAGRAM) ->
                 IDLE_CONTENT_CHANGE_DEBOUNCE_MS

@@ -983,10 +983,28 @@ class ReelDetectorTest {
         assertEquals(
             0L,
             svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                isVerticalScroll = true,
+                inReelViewerNow = true,
+                platform = com.brainguard.app.data.TrackedPlatform.INSTAGRAM
+            )
+        )
+        assertEquals(
+            95L,
+            svc.computeInspectDelayMs(
                 android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
                 isVerticalScroll = true,
                 inReelViewerNow = false,
                 platform = com.brainguard.app.data.TrackedPlatform.INSTAGRAM
+            )
+        )
+        assertEquals(
+            95L,
+            svc.computeInspectDelayMs(
+                android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                isVerticalScroll = true,
+                inReelViewerNow = true,
+                platform = com.brainguard.app.data.TrackedPlatform.YOUTUBE
             )
         )
 
