@@ -380,7 +380,7 @@ class FocusTimersPanelController(private val scope: CoroutineScope) {
  * - Two equal-height rounded #141414 cards (1.dp hairline border):
  *   - Top Card: 5-line To-Do list preserving inline edit, backspace step-up delete, and tap-outside auto-save.
  *   - Bottom Card: Scrollable timer tile list (zero scrollbars/indicators) expanding smoothly from the
- *     exact tapped tile's bounds into the inline circular timer dial, +1m pill, and hollow session capsule bar.
+ *     exact tapped tile's bounds into the inline circular timer dial and +1m pill.
  * - Fixed bottom control bar directly above the navigation dock with ambient Music button (left),
  *   symmetrically grouped 4-button timer controls (center), and solid Yellow (+) button (right).
  */
@@ -1110,22 +1110,35 @@ fun FocusScreen(
                         bottomCardBoundsInRoot = coords.boundsInRoot()
                     }
             ) {
+                val isOverlayCovering by remember(isCardExpanded, isEditorOpen) {
+                    derivedStateOf {
+                        isCardExpanded || isEditorOpen || cardExpandProgress.value > 0.001f
+                    }
+                }
+                val currentIsOverlayCovering by rememberUpdatedState(isOverlayCovering)
+
                 // Idle / Preset list layer (internally scrollable, strictly zero scrollbars/indicators)
                 FocusTimerPresetListContent(
                     presets = presetsState.value,
                     openSwipePresetId = openSwipePresetId,
-                    onOpenSwipeChange = { openSwipePresetId = it },
+                    interactionEnabled = !isOverlayCovering,
+                    onOpenSwipeChange = { id ->
+                        if (!currentIsOverlayCovering) openSwipePresetId = id
+                    },
                     onTileBoundsChanged = { presetId, bounds ->
                         tileBoundsInRootMap[presetId] = bounds
                     },
                     onTapPreset = { preset ->
+                        if (currentIsOverlayCovering) return@FocusTimerPresetListContent
                         performCrispHaptic(context, strong = true)
                         expandFromTile(preset)
                     },
                     onEditPreset = { preset ->
+                        if (currentIsOverlayCovering) return@FocusTimerPresetListContent
                         openInlineEditor(preset)
                     },
                     onDeletePreset = { preset ->
+                        if (currentIsOverlayCovering) return@FocusTimerPresetListContent
                         if (openSwipePresetId == preset.id) openSwipePresetId = null
                         tileBoundsInRootMap.remove(preset.id)
                         pomodoroManager.deletePreset(preset.id)
@@ -1550,6 +1563,13 @@ private fun FocusInlineTimerEditorPanel(
         modifier = modifier
             .fillMaxSize()
             .background(NothingColors.Surface1)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                    }
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         // Top row: minimal rounded timer name input with conditional clear × button
@@ -2156,6 +2176,7 @@ private fun FocusDockCircleButton(
 private fun FocusTimerPresetListContent(
     presets: List<PomodoroPreset>,
     openSwipePresetId: String?,
+    interactionEnabled: Boolean,
     onOpenSwipeChange: (String?) -> Unit,
     onTileBoundsChanged: (String, Rect) -> Unit,
     onTapPreset: (PomodoroPreset) -> Unit,
@@ -2179,6 +2200,7 @@ private fun FocusTimerPresetListContent(
     } else {
         // Strictly zero scrollbars, zero scroll indicators, zero page capsules; flush to card top/bottom edges
         LazyColumn(
+            userScrollEnabled = interactionEnabled,
             modifier = modifier
         ) {
             itemsIndexed(
@@ -2189,6 +2211,7 @@ private fun FocusTimerPresetListContent(
                 FocusPlainTimerTile(
                     preset = preset,
                     isSwipeOpen = openSwipePresetId == preset.id,
+                    interactionEnabled = interactionEnabled,
                     onSwipeOpenChange = { open ->
                         onOpenSwipeChange(
                             if (open) preset.id
@@ -2217,6 +2240,7 @@ private fun FocusTimerPresetListContent(
 private fun FocusPlainTimerTile(
     preset: PomodoroPreset,
     isSwipeOpen: Boolean,
+    interactionEnabled: Boolean,
     onSwipeOpenChange: (Boolean) -> Unit,
     onBoundsChanged: (Rect) -> Unit,
     onTapStart: () -> Unit,
@@ -2235,6 +2259,7 @@ private fun FocusPlainTimerTile(
     val currentOnDelete by rememberUpdatedState(onDelete)
     val currentOnSwipeOpenChange by rememberUpdatedState(onSwipeOpenChange)
     val currentIsOpen by rememberUpdatedState(isSwipeOpen)
+    val currentInteractionEnabled by rememberUpdatedState(interactionEnabled)
 
     LaunchedEffect(isSwipeOpen) {
         if (!deleted && !isSwipeOpen && offsetX.value < -1f) {
@@ -2286,10 +2311,11 @@ private fun FocusPlainTimerTile(
                         .clipToBounds()
                         .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
                         .clickable(
+                            enabled = interactionEnabled,
                             interactionSource = binInt,
                             indication = null,
                             onClick = {
-                                if (!deleted) {
+                                if (!deleted && currentInteractionEnabled) {
                                     deleted = true
                                     performCrispHaptic(context, strong = true)
                                     val w = rowWidthPx.coerceAtLeast(1f)
@@ -2326,12 +2352,13 @@ private fun FocusPlainTimerTile(
                 .fillMaxWidth()
                 .offset { IntOffset(-shiftPx, 0) }
                 .background(NothingColors.Surface1)
-                .pointerInput(preset.id) {
+                .pointerInput(preset.id, interactionEnabled) {
+                    if (!interactionEnabled) return@pointerInput
                     var dragOffsetPx = 0f
                     detectHorizontalDragGestures(
                         onDragStart = { dragOffsetPx = offsetX.value },
                         onHorizontalDrag = { change, dragAmount ->
-                            if (deleted) return@detectHorizontalDragGestures
+                            if (deleted || !currentInteractionEnabled) return@detectHorizontalDragGestures
                             val width = rowWidthPx.coerceAtLeast(1f)
                             val target = (dragOffsetPx + dragAmount).coerceIn(-width, 0f)
                             if (dragOffsetPx < 0f || dragAmount < 0f) {
@@ -2425,9 +2452,11 @@ private fun FocusPlainTimerTile(
                     )
                 }
                 .clickable(
+                    enabled = interactionEnabled,
                     interactionSource = rowInt,
                     indication = null,
                     onClick = {
+                        if (!currentInteractionEnabled) return@clickable
                         if (isSwipeOpen || abs(offsetX.value) >= revealWidthPx * 0.4f) {
                             performCrispHaptic(context, false)
                             onSwipeOpenChange(false)
@@ -2472,9 +2501,11 @@ private fun FocusPlainTimerTile(
                     .expressivePressScale(editInt, 0.90f)
                     .clip(CircleShape)
                     .clickable(
+                        enabled = interactionEnabled,
                         interactionSource = editInt,
                         indication = null,
                         onClick = {
+                            if (!currentInteractionEnabled) return@clickable
                             performCrispHaptic(context, strong = false)
                             onEdit()
                         }
@@ -2510,7 +2541,17 @@ private fun FocusExpandingTimerCardLayer(
 ) {
     val density = LocalDensity.current
 
-    BoxWithConstraints(modifier = modifier) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                    }
+                }
+            }
+    ) {
         val cardWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val cardHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val p = progressAnim.value.coerceIn(0f, 1f)
