@@ -33,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -299,7 +300,6 @@ private val FOCUS_CORNER_BUTTON_DP: Dp = 48.dp
 private val FOCUS_CENTER_BUTTON_DP: Dp = 44.dp
 private val FOCUS_CENTER_BUTTON_ICON_DP: Dp = 20.dp
 private val FOCUS_CENTER_GROUP_GAP_DP: Dp = 8.dp
-private val FOCUS_CENTER_GROUP_WIDTH_DP: Dp = (FOCUS_CENTER_BUTTON_DP * 4) + (FOCUS_CENTER_GROUP_GAP_DP * 3)
 private const val FOCUS_EXPAND_DURATION_MS = 280
 
 private fun resolveFocusNotepadPhrase(seed: Int, formattedTodayFocus: String): String {
@@ -395,11 +395,12 @@ fun FocusScreen(
     ambientExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     isAmbientOverlayOpen: Boolean = false,
     isFocusHome: Boolean = true,
+    externalAddTimerRequest: Int = 0,
+    externalEditPreset: PomodoroPreset? = null,
+    onConsumedExternalEditorRequest: () -> Unit = {},
     onOpenAmbientSounds: () -> Unit = {},
     onCloseAmbientSounds: () -> Unit = {},
     onAmbientDragStateChanged: (Boolean) -> Unit = {},
-    onAddTimer: () -> Unit = {},
-    onEditTimer: (PomodoroPreset) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -427,6 +428,15 @@ fun FocusScreen(
     val todoFocusRequester = remember { FocusRequester() }
     var rootWidthPx by remember { mutableIntStateOf(0) }
 
+    // Inline slide-up Add/Edit Timer panel state inside Bottom Card
+    var isEditorOpen by remember { mutableStateOf(false) }
+    var editingPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
+    var editorLabel by remember { mutableStateOf("") }
+    var editorFocusMinutes by remember { mutableIntStateOf(25) }
+    var editorBreakMinutes by remember { mutableIntStateOf(5) }
+    var editorTotalMinutes by remember { mutableIntStateOf(180) }
+    var editorSessionKey by remember { mutableIntStateOf(0) }
+
     // Inline bottom-card expansion state (zero-overshoot bounds expansion from tapped tile to card)
     val initialActivePresent = activeStateState.value != null
     val cardExpandProgress = remember { Animatable(if (initialActivePresent) 1f else 0f) }
@@ -435,7 +445,7 @@ fun FocusScreen(
     var expandOriginPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
     var collapsingSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var cardExpandJob by remember { mutableStateOf<Job?>(null) }
-    var tileBoundsInRootMap = remember { mutableStateMapOf<String, Rect>() }
+    val tileBoundsInRootMap = remember { mutableStateMapOf<String, Rect>() }
     var bottomCardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
 
     val currentActive = activeStateState.value
@@ -475,6 +485,114 @@ fun FocusScreen(
 
     LaunchedEffect(activeStatus) {
         pomodoroManager.ensureServiceSynced()
+    }
+
+    fun closeInlineEditor() {
+        isEditorOpen = false
+        editingPreset = null
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    fun openInlineEditor(preset: PomodoroPreset?) {
+        if (isTodoEditing) {
+            val currentTodos = ambientSoundManager.state.value.todos
+            val edits = todoEditDrafts.mapValues { it.value.text }
+            val hadNewDraft = currentTodos.size < AmbientSoundManager.MAX_TODOS && todoDraft.trim().isNotEmpty()
+            ambientSoundManager.commitTodoEdits(edits = edits, newDraft = todoDraft)
+            todoEditDrafts.clear()
+            todoDraft = ""
+            activeTodoFocusKey = null
+            isTodoEditing = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            if (hadNewDraft) {
+                performCrispHaptic(context, strong = false)
+            }
+        }
+        openSwipePresetId = null
+        editingPreset = preset
+        editorLabel = preset?.label ?: ""
+        val initialFocus = (preset?.focusMinutes ?: 25).coerceIn(
+            PomodoroSchedule.MIN_FOCUS_MINUTES,
+            PomodoroSchedule.MAX_FOCUS_MINUTES
+        )
+        val initialBreak = (preset?.breakMinutes ?: 5).coerceIn(
+            PomodoroSchedule.MIN_BREAK_MINUTES,
+            PomodoroSchedule.MAX_BREAK_MINUTES
+        )
+        val initialTotal = (preset?.totalMinutes ?: 180).coerceIn(
+            initialFocus,
+            PomodoroSchedule.MAX_TOTAL_MINUTES
+        )
+        editorFocusMinutes = initialFocus
+        editorBreakMinutes = initialBreak
+        editorTotalMinutes = initialTotal
+        editorSessionKey += 1
+        isEditorOpen = true
+    }
+
+    LaunchedEffect(externalAddTimerRequest, externalEditPreset) {
+        when {
+            externalEditPreset != null -> {
+                openInlineEditor(externalEditPreset)
+                onConsumedExternalEditorRequest()
+            }
+            externalAddTimerRequest > 0 -> {
+                openInlineEditor(null)
+                onConsumedExternalEditorRequest()
+            }
+        }
+    }
+
+    fun saveInlineEditor(startImmediately: Boolean) {
+        val safeFocus = editorFocusMinutes.coerceIn(
+            PomodoroSchedule.MIN_FOCUS_MINUTES,
+            PomodoroSchedule.MAX_FOCUS_MINUTES
+        )
+        val safeBreak = editorBreakMinutes.coerceIn(
+            PomodoroSchedule.MIN_BREAK_MINUTES,
+            PomodoroSchedule.MAX_BREAK_MINUTES
+        )
+        val safeTotal = editorTotalMinutes.coerceIn(safeFocus, PomodoroSchedule.MAX_TOTAL_MINUTES)
+        val target = editingPreset
+        val savedPreset = if (target == null) {
+            pomodoroManager.addPreset(
+                label = editorLabel,
+                focusMinutes = safeFocus,
+                breakMinutes = safeBreak,
+                totalMinutes = safeTotal,
+                startImmediately = false
+            )
+        } else {
+            pomodoroManager.updatePreset(
+                presetId = target.id,
+                label = editorLabel,
+                focusMinutes = safeFocus,
+                breakMinutes = safeBreak,
+                totalMinutes = safeTotal,
+                startImmediately = false
+            ) ?: target
+        }
+        closeInlineEditor()
+        if (startImmediately) {
+            openSwipePresetId = null
+            expandOriginRectInCard = null
+            expandOriginPreset = savedPreset
+            collapsingSnapshot = null
+            cardExpandJob?.cancel()
+            isCardExpanded = true
+            pomodoroManager.startPreset(savedPreset)
+            cardExpandJob = scope.launch {
+                cardExpandProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = FOCUS_EXPAND_DURATION_MS,
+                        easing = NothingMotion.StandardEase
+                    )
+                )
+            }
+        }
     }
 
     fun expandFromTile(preset: PomodoroPreset) {
@@ -556,7 +674,7 @@ fun FocusScreen(
         }
     }
 
-    // Keep the Bottom Card synced when a timer starts/stops externally (e.g., Add Timer dialog, notification, or side panel)
+    // Keep the Bottom Card synced when a timer starts/stops externally (e.g., notification or side panel)
     LaunchedEffect(hasActiveTimer) {
         if (hasActiveTimer) {
             if (!isCardExpanded) {
@@ -737,8 +855,9 @@ fun FocusScreen(
         }
     }
 
-    BackHandler(enabled = isTodoEditing || openSwipePresetId != null) {
+    BackHandler(enabled = isEditorOpen || isTodoEditing || openSwipePresetId != null) {
         when {
+            isEditorOpen -> closeInlineEditor()
             isTodoEditing -> exitTodoEditing(saveDraft = true)
             openSwipePresetId != null -> openSwipePresetId = null
         }
@@ -767,6 +886,7 @@ fun FocusScreen(
         isFocusHome &&
             !isAmbientOverlayOpen &&
             !isTodoEditing &&
+            !isEditorOpen &&
             openSwipePresetId == null &&
             !panelController.isTargetOpen &&
             panelController.progress.value <= 0.002f
@@ -981,7 +1101,7 @@ fun FocusScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Bottom Card (50% height): Scrollable preset tiles (no scrollbar/indicators) <-> Expanded inline timer dial
+            // Bottom Card (50% height): Preset tiles <-> Expanded timer dial <-> Inline slide-up Add/Edit panel
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1008,9 +1128,7 @@ fun FocusScreen(
                         expandFromTile(preset)
                     },
                     onEditPreset = { preset ->
-                        if (isTodoEditing) exitTodoEditing(saveDraft = true)
-                        openSwipePresetId = null
-                        onEditTimer(preset)
+                        openInlineEditor(preset)
                     },
                     onTogglePin = { preset ->
                         when (pomodoroManager.togglePin(preset.id)) {
@@ -1081,16 +1199,67 @@ fun FocusScreen(
                         )
                     }
                 }
+
+                // Inline slide-up Add/Edit Timer panel strictly clipped inside the Bottom Card bounds
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isEditorOpen,
+                    enter = slideInVertically(
+                        animationSpec = tween(
+                            durationMillis = FOCUS_EXPAND_DURATION_MS,
+                            easing = NothingMotion.DecelEase
+                        ),
+                        initialOffsetY = { it }
+                    ) + fadeIn(
+                        animationSpec = tween(
+                            durationMillis = 200,
+                            easing = NothingMotion.DecelEase
+                        )
+                    ),
+                    exit = slideOutVertically(
+                        animationSpec = tween(
+                            durationMillis = NothingMotion.EXPAND_MS,
+                            easing = NothingMotion.StandardEase
+                        ),
+                        targetOffsetY = { it }
+                    ) + fadeOut(
+                        animationSpec = tween(
+                            durationMillis = 160,
+                            easing = NothingMotion.StandardEase
+                        )
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    key(editorSessionKey) {
+                        FocusInlineTimerEditorPanel(
+                            label = editorLabel,
+                            focusMinutes = editorFocusMinutes,
+                            breakMinutes = editorBreakMinutes,
+                            totalMinutes = editorTotalMinutes,
+                            onLabelChange = { if (it.length <= 32) editorLabel = it },
+                            onFocusChange = { newFocus ->
+                                editorFocusMinutes = newFocus
+                                if (editorTotalMinutes < newFocus) {
+                                    editorTotalMinutes = snapTotalAtLeast(newFocus)
+                                }
+                            },
+                            onBreakChange = { editorBreakMinutes = it },
+                            onTotalChange = { editorTotalMinutes = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            // Fixed Bottom Control Bar: Music Note (left), 4 grouped timer buttons (center), Yellow + (right)
+            // Fixed Bottom Control Bar with shared dock morph:
+            // Music (left) + [4 timer controls <-> Save / Save & Start] (center) + Yellow +/× (right)
             FocusBottomControlBar(
                 ambientIsPlaying = ambientState.isPlaying,
                 activeState = currentActive,
                 controlsVisible = isCardExpanded && currentActive != null &&
                     currentActive.status != PomodoroStatus.COMPLETED,
+                isEditorOpen = isEditorOpen,
                 onOpenAmbientSounds = {
                     if (isTodoEditing) exitTodoEditing(saveDraft = true)
                     onOpenAmbientSounds()
@@ -1117,10 +1286,10 @@ fun FocusScreen(
                     performCrispHaptic(context, strong = true)
                     collapseAndDismissTimer()
                 },
-                onAddTimer = {
-                    if (isTodoEditing) exitTodoEditing(saveDraft = true)
-                    openSwipePresetId = null
-                    onAddTimer()
+                onSavePreset = { saveInlineEditor(startImmediately = false) },
+                onSaveAndStartPreset = { saveInlineEditor(startImmediately = true) },
+                onToggleEditor = {
+                    if (isEditorOpen) closeInlineEditor() else openInlineEditor(null)
                 }
             )
         }
@@ -1335,17 +1504,398 @@ private fun CompactExactAlarmChip(
     }
 }
 
+private val FOCUS_WHEEL_MINUTES: List<Int> = (5..120).toList()
+private val BREAK_WHEEL_MINUTES: List<Int> = (0..30).toList()
+private val TOTAL_WHEEL_MINUTES: List<Int> = (30..PomodoroSchedule.MAX_TOTAL_MINUTES step 30).toList()
+
+private fun mergeWheelOption(base: List<Int>, value: Int, minVal: Int, maxVal: Int): List<Int> {
+    val clamped = value.coerceIn(minVal, maxVal)
+    return if (clamped in base) base else (base + clamped).sorted()
+}
+
+private fun snapTotalAtLeast(minMinutes: Int): Int {
+    return TOTAL_WHEEL_MINUTES.firstOrNull { it >= minMinutes }
+        ?: minMinutes.coerceAtMost(PomodoroSchedule.MAX_TOTAL_MINUTES)
+}
+
+private fun formatTotalWheelLabel(minutes: Int): String = when {
+    minutes % 60 == 0 -> "${minutes / 60}h"
+    minutes % 30 == 0 -> "${minutes / 60}.5h"
+    else -> PomodoroSchedule.formatCompactDuration(minutes)
+}
+
+@Composable
+private fun FocusInlineTimerEditorPanel(
+    label: String,
+    focusMinutes: Int,
+    breakMinutes: Int,
+    totalMinutes: Int,
+    onLabelChange: (String) -> Unit,
+    onFocusChange: (Int) -> Unit,
+    onBreakChange: (Int) -> Unit,
+    onTotalChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val focusOptions = remember(focusMinutes) {
+        mergeWheelOption(
+            FOCUS_WHEEL_MINUTES,
+            focusMinutes,
+            PomodoroSchedule.MIN_FOCUS_MINUTES,
+            PomodoroSchedule.MAX_FOCUS_MINUTES
+        )
+    }
+    val breakOptions = remember(breakMinutes) {
+        mergeWheelOption(
+            BREAK_WHEEL_MINUTES,
+            breakMinutes,
+            PomodoroSchedule.MIN_BREAK_MINUTES,
+            PomodoroSchedule.MAX_BREAK_MINUTES
+        )
+    }
+    val totalOptions = remember(focusMinutes, totalMinutes) {
+        val filtered = TOTAL_WHEEL_MINUTES.filter { it >= focusMinutes }
+        val base = if (filtered.isNotEmpty()) filtered else listOf(focusMinutes.coerceIn(PomodoroSchedule.MIN_TOTAL_MINUTES, PomodoroSchedule.MAX_TOTAL_MINUTES))
+        mergeWheelOption(
+            base,
+            totalMinutes.coerceAtLeast(focusMinutes),
+            focusMinutes.coerceAtLeast(PomodoroSchedule.MIN_TOTAL_MINUTES),
+            PomodoroSchedule.MAX_TOTAL_MINUTES
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(NothingColors.Surface1)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        // Top row: minimal rounded timer name input with conditional clear × button
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(CircleShape)
+                .background(NothingColors.Black)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .padding(start = 16.dp, end = if (label.isNotEmpty()) 6.dp else 16.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.weight(1f)
+            ) {
+                if (label.isEmpty()) {
+                    Text(
+                        text = "Timer name",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 14.sp,
+                        color = Color.White.copy(alpha = 0.36f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = label,
+                    onValueChange = onLabelChange,
+                    singleLine = true,
+                    cursorBrush = SolidColor(NothingColors.White),
+                    textStyle = TextStyle(
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NothingColors.White
+                    ),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (label.isNotEmpty()) {
+                val clearInt = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .expressivePressScale(clearInt, 0.88f)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = clearInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                onLabelChange("")
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear timer name",
+                        tint = NothingColors.TextDim,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Main body: 3 side-by-side vertical wheel pickers (Focus / Break / Total)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            FocusWheelColumn(
+                title = "Focus",
+                items = focusOptions,
+                selectedValue = focusMinutes,
+                formatLabel = { value, isSelected -> if (isSelected) "${value}m" else "$value" },
+                onValueSelected = onFocusChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            FocusWheelColumn(
+                title = "Break",
+                items = breakOptions,
+                selectedValue = breakMinutes,
+                formatLabel = { value, isSelected -> if (isSelected) "${value}m" else "$value" },
+                onValueSelected = onBreakChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            FocusWheelColumn(
+                title = "Total",
+                items = totalOptions,
+                selectedValue = totalMinutes.coerceAtLeast(focusMinutes),
+                formatLabel = { value, _ -> formatTotalWheelLabel(value) },
+                onValueSelected = onTotalChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusWheelColumn(
+    title: String,
+    items: List<Int>,
+    selectedValue: Int,
+    formatLabel: (Int, Boolean) -> String,
+    onValueSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+    ) {
+        Text(
+            text = title,
+            fontFamily = NothingFonts.Sans,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            color = NothingColors.TextDim,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(8.dp))
+        FocusWheelPicker(
+            items = items,
+            selectedValue = selectedValue,
+            formatLabel = formatLabel,
+            onValueSelected = onValueSelected,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun FocusWheelPicker(
+    items: List<Int>,
+    selectedValue: Int,
+    formatLabel: (Int, Boolean) -> String,
+    onValueSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val capsuleShape = remember { RoundedCornerShape(20.dp) }
+
+    val safeSelectedIndex = remember(items, selectedValue) {
+        val exact = items.indexOf(selectedValue)
+        if (exact >= 0) exact else 0
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeSelectedIndex)
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+    val currentOnValueSelected by rememberUpdatedState(onValueSelected)
+    val currentItems by rememberUpdatedState(items)
+
+    val centeredIndex by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf safeSelectedIndex
+            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+            visible.minByOrNull { info ->
+                abs((info.offset + info.size / 2f) - viewportCenter)
+            }?.index ?: safeSelectedIndex
+        }
+    }
+
+    var hasInitialized by remember { mutableStateOf(false) }
+    var lastNotifiedValue by remember { mutableIntStateOf(selectedValue) }
+
+    // Scroll cleanly if external clamping changes selectedValue (e.g. Focus pushed above Total)
+    LaunchedEffect(items, selectedValue) {
+        val idx = items.indexOf(selectedValue)
+        if (idx >= 0 && idx != centeredIndex && !listState.isScrollInProgress) {
+            lastNotifiedValue = selectedValue
+            listState.scrollToItem(idx)
+        }
+    }
+
+    LaunchedEffect(centeredIndex) {
+        val snapshotItems = currentItems
+        val value = snapshotItems.getOrNull(centeredIndex) ?: return@LaunchedEffect
+        if (!hasInitialized) {
+            hasInitialized = true
+            lastNotifiedValue = value
+            return@LaunchedEffect
+        }
+        if (value != lastNotifiedValue) {
+            lastNotifiedValue = value
+            performCrispHaptic(context, strong = false)
+            currentOnValueSelected(value)
+        }
+    }
+
+    BoxWithConstraints(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(capsuleShape)
+            .background(NothingColors.Surface2)
+            .border(1.dp, NothingColors.Hairline, capsuleShape)
+    ) {
+        val visibleSlots = 5
+        val itemHeight = (maxHeight / visibleSlots).coerceAtLeast(30.dp)
+        val verticalPad = ((maxHeight - itemHeight) / 2f).coerceAtLeast(0.dp)
+
+        // Subtle center-row selection guides
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(itemHeight)
+                .padding(horizontal = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
+        }
+
+        // Scrollable wheel with zero scrollbars/indicators
+        LazyColumn(
+            state = listState,
+            flingBehavior = flingBehavior,
+            contentPadding = PaddingValues(vertical = verticalPad),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(
+                items = items,
+                key = { _, value -> value }
+            ) { index, value ->
+                val distance = abs(index - centeredIndex)
+                val isSelected = distance == 0
+                val textColor = when (distance) {
+                    0 -> NothingColors.White
+                    1 -> Color.White.copy(alpha = 0.35f)
+                    else -> Color.White.copy(alpha = 0.20f)
+                }
+                val textSize = when (distance) {
+                    0 -> 19.sp
+                    1 -> 14.sp
+                    else -> 12.5.sp
+                }
+                val itemInt = remember(value) { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(itemHeight)
+                        .clickable(
+                            interactionSource = itemInt,
+                            indication = null,
+                            onClick = {
+                                if (!isSelected) {
+                                    scope.launch { listState.animateScrollToItem(index) }
+                                }
+                            }
+                        )
+                ) {
+                    Text(
+                        text = formatLabel(value, isSelected),
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        color = textColor,
+                        style = TextStyle(
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = textSize,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FocusBottomControlBar(
     ambientIsPlaying: Boolean,
     activeState: PomodoroActiveState?,
     controlsVisible: Boolean,
+    isEditorOpen: Boolean,
     onOpenAmbientSounds: () -> Unit,
     onReset: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkip: () -> Unit,
     onStop: () -> Unit,
-    onAddTimer: () -> Unit,
+    onSavePreset: () -> Unit,
+    onSaveAndStartPreset: () -> Unit,
+    onToggleEditor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1357,10 +1907,18 @@ private fun FocusBottomControlBar(
         ),
         label = "focusCenterControlsAlpha"
     )
+    val addIconRotation by animateFloatAsState(
+        targetValue = if (isEditorOpen) 45f else 0f,
+        animationSpec = tween(
+            durationMillis = NothingMotion.EXPAND_MS,
+            easing = NothingMotion.StandardEase
+        ),
+        label = "focusAddButtonRotation"
+    )
     val isRunning = activeState?.status == PomodoroStatus.RUNNING
     val isRinging = activeState?.status == PomodoroStatus.RINGING
 
-    // Symmetrical grouping: SpaceBetween makes outer gaps equal and visibly wider than the 8.dp inner gaps.
+    // Left Music Note and Right Yellow (+ / ×) stay pinned in exact positions; center crossfades cleanly.
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1399,65 +1957,157 @@ private fun FocusBottomControlBar(
             )
         }
 
-        // Center group: 4 circular timer control buttons spaced tightly by 8.dp; preserves width when idle
-        Box(
+        // Shared center slot: crossfades (200ms) between 4 timer controls (or idle space) and Save / Save & Start pills
+        AnimatedContent(
+            targetState = isEditorOpen,
+            transitionSpec = {
+                fadeIn(
+                    animationSpec = tween(
+                        durationMillis = NothingMotion.CROSSFADE_MS,
+                        easing = NothingMotion.StandardEase
+                    )
+                ) togetherWith fadeOut(
+                    animationSpec = tween(
+                        durationMillis = NothingMotion.CROSSFADE_MS,
+                        easing = NothingMotion.StandardEase
+                    )
+                )
+            },
             contentAlignment = Alignment.Center,
+            label = "focusDockCenterMorph",
             modifier = Modifier
-                .width(FOCUS_CENTER_GROUP_WIDTH_DP)
+                .weight(1f)
+                .padding(horizontal = 10.dp)
                 .height(FOCUS_CENTER_BUTTON_DP)
-        ) {
-            if (controlsVisible || controlsAlpha > 0.01f) {
-                val interactive = controlsVisible && controlsAlpha >= 0.4f
+        ) { editorMode ->
+            if (editorMode) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(FOCUS_CENTER_GROUP_GAP_DP),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.graphicsLayer { alpha = controlsAlpha }
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    FocusDockCircleButton(
-                        icon = Icons.Rounded.Replay,
-                        contentDescription = "Reset session",
-                        containerColor = NothingColors.Surface2,
-                        borderColor = NothingColors.HairlineStrong,
-                        iconTint = NothingColors.White,
-                        enabled = interactive,
-                        onClick = onReset
-                    )
-                    FocusDockCircleButton(
-                        icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = when {
-                            isRunning -> "Pause"
-                            isRinging -> "Stop alarm and continue"
-                            else -> "Resume"
-                        },
-                        containerColor = if (isRinging) NothingColors.Red else NothingColors.White,
-                        borderColor = if (isRinging) NothingColors.Red else NothingColors.White,
-                        iconTint = if (isRinging) NothingColors.White else NothingColors.Black,
-                        enabled = interactive,
-                        onClick = onTogglePlayPause
-                    )
-                    FocusDockCircleButton(
-                        icon = Icons.Rounded.SkipNext,
-                        contentDescription = "Skip segment",
-                        containerColor = NothingColors.Surface2,
-                        borderColor = NothingColors.HairlineStrong,
-                        iconTint = NothingColors.White,
-                        enabled = interactive,
-                        onClick = onSkip
-                    )
-                    FocusDockCircleButton(
-                        icon = Icons.Rounded.Stop,
-                        contentDescription = "Stop session",
-                        containerColor = NothingColors.Surface2,
-                        borderColor = NothingColors.Red.copy(alpha = 0.65f),
-                        iconTint = NothingColors.Red,
-                        enabled = interactive,
-                        onClick = onStop
-                    )
+                    val saveInt = remember { MutableInteractionSource() }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .height(FOCUS_CENTER_BUTTON_DP)
+                            .expressivePressScale(saveInt, 0.94f)
+                            .clip(CircleShape)
+                            .background(NothingColors.Surface2)
+                            .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                            .clickable(
+                                interactionSource = saveInt,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context, strong = false)
+                                    onSavePreset()
+                                }
+                            )
+                            .padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = "Save",
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NothingColors.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val saveStartInt = remember { MutableInteractionSource() }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(0.58f)
+                            .height(FOCUS_CENTER_BUTTON_DP)
+                            .expressivePressScale(saveStartInt, 0.94f)
+                            .clip(CircleShape)
+                            .background(NothingColors.White)
+                            .clickable(
+                                interactionSource = saveStartInt,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context, strong = true)
+                                    onSaveAndStartPreset()
+                                }
+                            )
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = "Save & Start",
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NothingColors.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(FOCUS_CENTER_BUTTON_DP)
+                ) {
+                    if (controlsVisible || controlsAlpha > 0.01f) {
+                        val interactive = controlsVisible && controlsAlpha >= 0.4f
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(FOCUS_CENTER_GROUP_GAP_DP),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.graphicsLayer { alpha = controlsAlpha }
+                        ) {
+                            FocusDockCircleButton(
+                                icon = Icons.Rounded.Replay,
+                                contentDescription = "Reset session",
+                                containerColor = NothingColors.Surface2,
+                                borderColor = NothingColors.HairlineStrong,
+                                iconTint = NothingColors.White,
+                                enabled = interactive,
+                                onClick = onReset
+                            )
+                            FocusDockCircleButton(
+                                icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = when {
+                                    isRunning -> "Pause"
+                                    isRinging -> "Stop alarm and continue"
+                                    else -> "Resume"
+                                },
+                                containerColor = if (isRinging) NothingColors.Red else NothingColors.White,
+                                borderColor = if (isRinging) NothingColors.Red else NothingColors.White,
+                                iconTint = if (isRinging) NothingColors.White else NothingColors.Black,
+                                enabled = interactive,
+                                onClick = onTogglePlayPause
+                            )
+                            FocusDockCircleButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = "Skip segment",
+                                containerColor = NothingColors.Surface2,
+                                borderColor = NothingColors.HairlineStrong,
+                                iconTint = NothingColors.White,
+                                enabled = interactive,
+                                onClick = onSkip
+                            )
+                            FocusDockCircleButton(
+                                icon = Icons.Rounded.Stop,
+                                contentDescription = "Stop session",
+                                containerColor = NothingColors.Surface2,
+                                borderColor = NothingColors.Red.copy(alpha = 0.65f),
+                                iconTint = NothingColors.Red,
+                                enabled = interactive,
+                                onClick = onStop
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Far right: Solid Yellow (+) button with Black + icon (pressed #E5B300)
+        // Far right: Solid Yellow (+ / ×) button with rotating black + icon (pressed #E5B300)
         val addInt = remember { MutableInteractionSource() }
         val addPressed by addInt.collectIsPressedAsState()
         Box(
@@ -1472,15 +2122,17 @@ private fun FocusBottomControlBar(
                     indication = null,
                     onClick = {
                         performCrispHaptic(context, strong = true)
-                        onAddTimer()
+                        onToggleEditor()
                     }
                 )
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "Add timer",
+                contentDescription = if (isEditorOpen) "Close timer editor" else "Add timer",
                 tint = NothingColors.Black,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer { rotationZ = addIconRotation }
             )
         }
     }
@@ -4979,387 +5631,5 @@ private fun SwipeableMinimalTimerTile(
                 )
             }
         }
-    }
-}
-
-/**
- * Simplified create/configure dialog for Focus timers matching the user's minimal layout:
- * - Name pill input
- * - Single grouped card with Focus / Break / Total rows (pill value chip + vertical ^/v stepper)
- * - Clean single-line [ NR · XH TOTAL ] summary
- * - Save & Save & Start / Start buttons with generous spacing
- */
-@Composable
-fun NothingTimerEditorDialog(
-    editingPreset: PomodoroPreset?,
-    onDismiss: () -> Unit,
-    onSave: (label: String, focusMinutes: Int, breakMinutes: Int, totalMinutes: Int, startNow: Boolean) -> Unit
-) {
-    val context = LocalContext.current
-    var label by remember(editingPreset?.id) { mutableStateOf(editingPreset?.label ?: "") }
-    var focusMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.focusMinutes ?: 25) }
-    var breakMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.breakMinutes ?: 5) }
-    var totalMinutes by remember(editingPreset?.id) { mutableStateOf(editingPreset?.totalMinutes ?: 180) }
-
-    if (totalMinutes < focusMinutes) totalMinutes = focusMinutes
-
-    val previewSegments = remember(focusMinutes, breakMinutes, totalMinutes) {
-        PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
-    }
-    val previewRounds = previewSegments.count { it.phase == PomodoroPhase.FOCUS }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = NothingColors.Surface1,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 24.dp)
-                .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(28.dp))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 24.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (editingPreset == null) "New Timer" else "Edit Timer",
-                        fontFamily = NothingFonts.Heading,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = 0.sp,
-                        color = NothingColors.White
-                    )
-                    val closeInt = remember { MutableInteractionSource() }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .expressivePressScale(closeInt, 0.9f)
-                            .clip(CircleShape)
-                            .background(NothingColors.Surface2)
-                            .border(1.dp, NothingColors.Hairline, CircleShape)
-                            .clickable(interactionSource = closeInt, indication = null) {
-                                performCrispHaptic(context, false)
-                                onDismiss()
-                            }
-                    ) {
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = NothingColors.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Rounded pill Name input
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { if (it.length <= 28) label = it },
-                    placeholder = {
-                        Text(
-                            "Name",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 15.sp,
-                            color = NothingColors.TextDim
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = NothingColors.White,
-                        unfocusedBorderColor = NothingColors.HairlineStrong,
-                        focusedContainerColor = NothingColors.Black,
-                        unfocusedContainerColor = NothingColors.Black,
-                        focusedTextColor = NothingColors.White,
-                        unfocusedTextColor = NothingColors.White,
-                        cursorColor = NothingColors.White
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(22.dp))
-
-                // Single grouped container with Focus / Break / Total rows
-                val groupShape = RoundedCornerShape(22.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(groupShape)
-                        .background(NothingColors.Black)
-                        .border(1.dp, NothingColors.HairlineStrong, groupShape)
-                ) {
-                    SimplifiedTimerStepperRow(
-                        label = "Focus",
-                        valueText = "${focusMinutes}M",
-                        onInc = {
-                            val next = (focusMinutes + 5).coerceAtMost(PomodoroSchedule.MAX_FOCUS_MINUTES)
-                            if (next != focusMinutes) {
-                                focusMinutes = next
-                                if (totalMinutes < next) totalMinutes = next
-                                true
-                            } else false
-                        },
-                        onDec = {
-                            val next = (focusMinutes - 5).coerceAtLeast(PomodoroSchedule.MIN_FOCUS_MINUTES)
-                            if (next != focusMinutes) {
-                                focusMinutes = next
-                                true
-                            } else false
-                        }
-                    )
-
-                    androidx.compose.material3.HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = NothingColors.Hairline
-                    )
-
-                    SimplifiedTimerStepperRow(
-                        label = "Break",
-                        valueText = if (breakMinutes == 0) "OFF" else "${breakMinutes}M",
-                        onInc = {
-                            val next = (breakMinutes + 1).coerceAtMost(PomodoroSchedule.MAX_BREAK_MINUTES)
-                            if (next != breakMinutes) {
-                                breakMinutes = next
-                                true
-                            } else false
-                        },
-                        onDec = {
-                            val next = (breakMinutes - 1).coerceAtLeast(PomodoroSchedule.MIN_BREAK_MINUTES)
-                            if (next != breakMinutes) {
-                                breakMinutes = next
-                                true
-                            } else false
-                        }
-                    )
-
-                    androidx.compose.material3.HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = NothingColors.Hairline
-                    )
-
-                    SimplifiedTimerStepperRow(
-                        label = "Total",
-                        valueText = PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase(),
-                        onInc = {
-                            val next = (totalMinutes + 30).coerceAtMost(PomodoroSchedule.MAX_TOTAL_MINUTES)
-                            if (next != totalMinutes) {
-                                totalMinutes = next
-                                true
-                            } else false
-                        },
-                        onDec = {
-                            val minTotal = focusMinutes.coerceAtLeast(PomodoroSchedule.MIN_TOTAL_MINUTES)
-                            val next = (totalMinutes - 30).coerceAtLeast(minTotal)
-                            if (next != totalMinutes) {
-                                totalMinutes = next
-                                true
-                            } else false
-                        }
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Clean single-line summary
-                Text(
-                    text = "[ ${previewRounds}R  ·  ${PomodoroSchedule.formatCompactDuration(totalMinutes).uppercase()} TOTAL ]",
-                    color = NothingColors.GreyDim,
-                    textAlign = TextAlign.Center,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.0.sp,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    NothingPillButton(
-                        text = "Save",
-                        onClick = { onSave(label, focusMinutes, breakMinutes, totalMinutes, false) },
-                        style = NothingButtonStyle.GHOST_HAIRLINE,
-                        height = 50.dp,
-                        modifier = Modifier.weight(0.40f)
-                    )
-                    NothingPillButton(
-                        text = if (editingPreset == null) "Save & Start" else "Start",
-                        onClick = { onSave(label, focusMinutes, breakMinutes, totalMinutes, true) },
-                        style = NothingButtonStyle.PRIMARY_INVERTED,
-                        height = 50.dp,
-                        modifier = Modifier.weight(0.60f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SimplifiedTimerStepperRow(
-    label: String,
-    valueText: String,
-    onInc: () -> Boolean,
-    onDec: () -> Boolean
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            fontFamily = NothingFonts.Sans,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            color = NothingColors.White,
-            modifier = Modifier.weight(1f)
-        )
-
-        // Centered pill value badge
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .width(74.dp)
-                .height(38.dp)
-                .clip(CircleShape)
-                .background(NothingColors.Surface1)
-                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-        ) {
-            Text(
-                text = valueText,
-                color = NothingColors.White,
-                maxLines = 1,
-                style = TextStyle(
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum"
-                )
-            )
-        }
-
-        Spacer(Modifier.width(14.dp))
-
-        // Vertical up/down chevron stepper pill with tap + hold-to-accelerate & haptics
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .width(38.dp)
-                .clip(RoundedCornerShape(19.dp))
-                .background(NothingColors.Surface2)
-                .border(1.dp, NothingColors.Hairline, RoundedCornerShape(19.dp))
-        ) {
-            RepeatHoldChevronButton(
-                icon = Icons.Rounded.KeyboardArrowUp,
-                contentDescription = "Increase $label",
-                onStep = onInc
-            )
-            RepeatHoldChevronButton(
-                icon = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Decrease $label",
-                onStep = onDec
-            )
-        }
-    }
-}
-
-/**
- * Tactile chevron button supporting:
- * - Single tap -> 1 step + crisp haptic.
- * - Press & hold -> waits 340ms, then smoothly accelerates (170ms -> 105ms -> 58ms)
- *   with crisp haptic ticks on each step until released or hitting the min/max clamp.
- */
-@Composable
-private fun RepeatHoldChevronButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onStep: () -> Boolean
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val currentOnStep by rememberUpdatedState(onStep)
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.80f else 1f,
-        animationSpec = tween(durationMillis = 90, easing = NothingMotion.DecelEase),
-        label = "chevronPress"
-    )
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .scale(scale)
-            .pointerInput(contentDescription) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-
-                    // Immediate first step on press
-                    if (currentOnStep()) {
-                        performCrispHaptic(context, strong = false)
-                    }
-
-                    val repeatJob = scope.launch {
-                        delay(340L)
-                        var tick = 0
-                        while (true) {
-                            tick += 1
-                            val changed = currentOnStep()
-                            if (changed) {
-                                // Subtle stronger tick every 8 fast steps to emphasize speed milestones
-                                val milestone = tick >= 12 && tick % 8 == 0
-                                performCrispHaptic(context, strong = milestone)
-                            } else {
-                                break
-                            }
-                            val intervalMs = when {
-                                tick <= 4 -> 170L
-                                tick <= 10 -> 105L
-                                else -> 58L
-                            }
-                            delay(intervalMs)
-                        }
-                    }
-
-                    try {
-                        waitForUpOrCancellation()
-                    } finally {
-                        repeatJob.cancel()
-                        pressed = false
-                    }
-                }
-            }
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = NothingColors.White,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }

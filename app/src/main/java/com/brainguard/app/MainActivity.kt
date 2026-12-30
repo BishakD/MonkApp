@@ -106,7 +106,6 @@ import com.brainguard.app.ui.screens.GlobalFocusOverlayHost
 import com.brainguard.app.ui.screens.FocusTimersPanelController
 import com.brainguard.app.ui.screens.FocusTimersSidePanel
 import com.brainguard.app.ui.screens.FriendsScreen
-import com.brainguard.app.ui.screens.NothingTimerEditorDialog
 import com.brainguard.app.ui.screens.OnboardingScreen
 import com.brainguard.app.ui.screens.ProgressScreen
 import com.brainguard.app.ui.screens.RuleEditorSheet
@@ -239,8 +238,8 @@ private fun BrainGuardRoot(
     var subScreenBackStack by remember { mutableStateOf(listOf<SubScreen>()) }
     var bottomNotice by remember { mutableStateOf<String?>(null) }
     val focusPanelController = remember(scope) { FocusTimersPanelController(scope) }
-    var showFocusAddDialog by remember { mutableStateOf(false) }
-    var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
+    var externalAddTimerRequest by remember { mutableIntStateOf(0) }
+    var externalEditPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
     var isAmbientOverlayOpen by remember { mutableStateOf(false) }
     val focusAmbientProgress = remember { Animatable(0f) }
     var openAmbientTrigger by remember { mutableIntStateOf(0) }
@@ -342,10 +341,6 @@ private fun BrainGuardRoot(
     }
     val navigateBack: () -> Unit = {
         when {
-            showFocusAddDialog || editingFocusPreset != null -> {
-                showFocusAddDialog = false
-                editingFocusPreset = null
-            }
             focusPanelController.isTargetOpen -> {
                 focusPanelController.close()
             }
@@ -660,14 +655,16 @@ private fun BrainGuardRoot(
                                         isFocusHome = selectedTab == MainTab.FOCUS &&
                                             subScreen == SubScreen.NONE &&
                                             !showRuleEditor &&
-                                            !showFocusAddDialog &&
-                                            editingFocusPreset == null &&
                                             !focusPanelController.isTargetOpen,
+                                        externalAddTimerRequest = externalAddTimerRequest,
+                                        externalEditPreset = externalEditPreset,
+                                        onConsumedExternalEditorRequest = {
+                                            externalAddTimerRequest = 0
+                                            externalEditPreset = null
+                                        },
                                         onOpenAmbientSounds = { openAmbientTrigger += 1 },
                                         onCloseAmbientSounds = { closeAmbientTrigger += 1 },
-                                        onAmbientDragStateChanged = { dragging -> isAmbientDraggingFromHome = dragging },
-                                        onAddTimer = { showFocusAddDialog = true },
-                                        onEditTimer = { preset -> editingFocusPreset = preset }
+                                        onAmbientDragStateChanged = { dragging -> isAmbientDraggingFromHome = dragging }
                                     )
 
                                     MainTab.BLOCKS -> BlocksScreen(
@@ -839,49 +836,13 @@ private fun BrainGuardRoot(
             FocusTimersSidePanel(
                 controller = focusPanelController,
                 pomodoroManager = app.pomodoroManager,
-                onAddTimer = { showFocusAddDialog = true },
-                onEditTimer = { preset -> editingFocusPreset = preset }
-            )
-        }
-
-        if (showFocusAddDialog) {
-            NothingTimerEditorDialog(
-                editingPreset = null,
-                onDismiss = { showFocusAddDialog = false },
-                onSave = { label, focus, brk, total, startNow ->
-                    app.pomodoroManager.addPreset(
-                        label = label,
-                        focusMinutes = focus,
-                        breakMinutes = brk,
-                        totalMinutes = total,
-                        startImmediately = startNow
-                    )
-                    showFocusAddDialog = false
-                    if (startNow) {
-                        focusPanelController.close()
-                    }
-                }
-            )
-        }
-
-        val targetFocusEdit = editingFocusPreset
-        if (targetFocusEdit != null) {
-            NothingTimerEditorDialog(
-                editingPreset = targetFocusEdit,
-                onDismiss = { editingFocusPreset = null },
-                onSave = { label, focus, brk, total, startNow ->
-                    app.pomodoroManager.updatePreset(
-                        presetId = targetFocusEdit.id,
-                        label = label,
-                        focusMinutes = focus,
-                        breakMinutes = brk,
-                        totalMinutes = total,
-                        startImmediately = startNow
-                    )
-                    editingFocusPreset = null
-                    if (startNow) {
-                        focusPanelController.close()
-                    }
+                onAddTimer = {
+                    focusPanelController.close()
+                    externalAddTimerRequest += 1
+                },
+                onEditTimer = { preset ->
+                    focusPanelController.close()
+                    externalEditPreset = preset
                 }
             )
         }
