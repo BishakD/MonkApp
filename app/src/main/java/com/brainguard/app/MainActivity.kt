@@ -274,6 +274,9 @@ private fun BrainGuardRoot(
     LaunchedEffect(openFriendsTrigger) {
         if (openFriendsTrigger) {
             focusPanelController.closeImmediate()
+            isAmbientDraggingFromHome = false
+            openAmbientTrigger = 0
+            closeAmbientTrigger = 0
             selectedTab = MainTab.FRIENDS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
@@ -284,6 +287,9 @@ private fun BrainGuardRoot(
     LaunchedEffect(openFocusTrigger) {
         if (openFocusTrigger) {
             focusPanelController.closeImmediate()
+            isAmbientDraggingFromHome = false
+            openAmbientTrigger = 0
+            closeAmbientTrigger = 0
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
@@ -292,6 +298,15 @@ private fun BrainGuardRoot(
                 expandFocusTimerTrigger += 1
             }
             onConsumedOpenFocus()
+        }
+    }
+
+    LaunchedEffect(subScreen) {
+        if (subScreen != SubScreen.NONE) {
+            isAmbientDraggingFromHome = false
+            openAmbientTrigger = 0
+            closeAmbientTrigger = 0
+            focusAmbientProgress.snapTo(0f)
         }
     }
 
@@ -328,6 +343,10 @@ private fun BrainGuardRoot(
 
     val navigateToSub: (SubScreen) -> Unit = { target ->
         if (target != subScreen) {
+            focusPanelController.closeImmediate()
+            isAmbientDraggingFromHome = false
+            openAmbientTrigger = 0
+            closeAmbientTrigger = 0
             subScreenBackStack = subScreenBackStack + subScreen
             subScreen = target
         }
@@ -652,6 +671,14 @@ private fun BrainGuardRoot(
                                         ambientExpandProgress = focusAmbientProgress,
                                         miniPlayerPresence = focusMiniPlayerPresence,
                                         isFullScreenOverlayOpen = isFocusOverlayOpen,
+                                        isFocusHome = selectedTab == MainTab.FOCUS &&
+                                            subScreen == SubScreen.NONE &&
+                                            !showRuleEditor &&
+                                            !showFocusAddDialog &&
+                                            editingFocusPreset == null &&
+                                            !focusPanelController.isTargetOpen &&
+                                            !isTimerFullExpanded &&
+                                            !isMiniBarDragging,
                                         onExpandTimer = { expandFocusTimerTrigger += 1 },
                                         onOpenAmbientSounds = { openAmbientTrigger += 1 },
                                         onCloseAmbientSounds = { closeAmbientTrigger += 1 },
@@ -776,6 +803,10 @@ private fun BrainGuardRoot(
                             expandTimerRequestCount = expandFocusTimerTrigger,
                             openAmbientRequestCount = openAmbientTrigger,
                             closeAmbientRequestCount = closeAmbientTrigger,
+                            onConsumedExpandTimer = { expandFocusTimerTrigger = 0 },
+                            onConsumedCollapseTimer = { collapseFocusTimerTrigger = 0 },
+                            onConsumedOpenAmbient = { openAmbientTrigger = 0 },
+                            onConsumedCloseAmbient = { closeAmbientTrigger = 0 },
                             isAmbientDraggingFromHome = isAmbientDraggingFromHome,
                             onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen },
                             isDraggingFromMini = isMiniBarDragging,

@@ -387,6 +387,7 @@ fun FocusScreen(
     ambientExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     miniPlayerPresence: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     isFullScreenOverlayOpen: Boolean = false,
+    isFocusHome: Boolean = true,
     onExpandTimer: () -> Unit = {},
     onOpenAmbientSounds: () -> Unit = {},
     onCloseAmbientSounds: () -> Unit = {},
@@ -524,9 +525,12 @@ fun FocusScreen(
     val ambientState = ambientStateState.value
 
     val canSwipeOpenAmbient by rememberUpdatedState(
-        !isFullScreenOverlayOpen &&
+        isFocusHome &&
+            !isFullScreenOverlayOpen &&
             !isTodoEditing &&
-            openSwipePresetId == null
+            openSwipePresetId == null &&
+            !panelController.isTargetOpen &&
+            panelController.progress.value <= 0.002f
     )
     val currentScreenWidthPx by rememberUpdatedState(screenWidthPx)
     val currentOnOpenAmbient by rememberUpdatedState(onOpenAmbientSounds)
@@ -543,12 +547,19 @@ fun FocusScreen(
             }
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
+                val edgeIgnoreXPx = 36.dp.toPx()
+                val topIgnoreYPx = 88.dp.toPx()
+                val minSwipeDxPx = 56.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!canSwipeOpenAmbient) return@awaitEachGesture
+                    if (down.position.x < edgeIgnoreXPx || down.position.y < topIgnoreYPx) {
+                        return@awaitEachGesture
+                    }
                     var totalX = 0f
                     var totalY = 0f
                     var draggingAmbient = false
+                    var released = false
                     var velocityTracker: VelocityTracker? = null
                     var dragChannel: Channel<Float>? = null
                     var snapJob: Job? = null
@@ -566,6 +577,7 @@ fun FocusScreen(
                             }
                             if (change == null) break
                             if (!change.pressed) {
+                                released = true
                                 if (draggingAmbient) {
                                     val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
                                     dragChannel?.close()
@@ -581,6 +593,9 @@ fun FocusScreen(
                                 }
                                 break
                             }
+                            if (!canSwipeOpenAmbient && !draggingAmbient) {
+                                break
+                            }
                             if (change.isConsumed && !draggingAmbient) {
                                 break
                             }
@@ -593,7 +608,7 @@ fun FocusScreen(
                                 if ((abs(totalY) > slop && abs(totalY) > abs(totalX)) || totalX < -slop) {
                                     break
                                 }
-                                if (totalX > slop && totalX > abs(totalY) * 1.25f) {
+                                if (totalX >= minSwipeDxPx && abs(totalX) > abs(totalY) * 1.5f) {
                                     draggingAmbient = true
                                     currentOnAmbientDrag(true)
                                     change.consume()
@@ -621,6 +636,9 @@ fun FocusScreen(
                         snapJob?.cancel()
                         if (draggingAmbient) {
                             currentOnAmbientDrag(false)
+                            if (!released) {
+                                currentOnCloseAmbient()
+                            }
                         }
                     }
                 }
@@ -710,7 +728,6 @@ fun FocusScreen(
                         }
                         cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.PAUSED -> {
                             pomodoroManager.resume()
-                            onExpandTimer()
                         }
                         cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RINGING -> {
                             onExpandTimer()
@@ -825,6 +842,10 @@ fun GlobalFocusOverlayHost(
     modifier: Modifier = Modifier,
     isDraggingFromMini: Boolean = false,
     collapseTimerRequestCount: Int = 0,
+    onConsumedExpandTimer: () -> Unit = {},
+    onConsumedCollapseTimer: () -> Unit = {},
+    onConsumedOpenAmbient: () -> Unit = {},
+    onConsumedCloseAmbient: () -> Unit = {},
     onTimerExpandedChanged: (Boolean) -> Unit = {},
     rootWidthPx: Int = 0,
     rootHeightPx: Int = 0
@@ -840,10 +861,6 @@ fun GlobalFocusOverlayHost(
     var isTimerExpanded by rememberSaveable { mutableStateOf(false) }
     var isTimerDragging by remember { mutableStateOf(false) }
     var isAmbientOverlayOpen by rememberSaveable { mutableStateOf(false) }
-    var lastHandledExpandTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var lastHandledCollapseTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var lastHandledOpenAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var lastHandledCloseAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
     var showPresetsDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
@@ -1027,8 +1044,8 @@ fun GlobalFocusOverlayHost(
     }
 
     LaunchedEffect(expandTimerRequestCount) {
-        if (expandTimerRequestCount > lastHandledExpandTrigger) {
-            lastHandledExpandTrigger = expandTimerRequestCount
+        if (expandTimerRequestCount > 0) {
+            onConsumedExpandTimer()
             val cur = pomodoroManager.activeState.value
             if (cur != null && cur.status != PomodoroStatus.COMPLETED) {
                 expandFullPlayer()
@@ -1037,22 +1054,22 @@ fun GlobalFocusOverlayHost(
     }
 
     LaunchedEffect(collapseTimerRequestCount) {
-        if (collapseTimerRequestCount > lastHandledCollapseTrigger) {
-            lastHandledCollapseTrigger = collapseTimerRequestCount
+        if (collapseTimerRequestCount > 0) {
+            onConsumedCollapseTimer()
             collapseFullPlayer()
         }
     }
 
     LaunchedEffect(openAmbientRequestCount) {
-        if (openAmbientRequestCount > lastHandledOpenAmbientTrigger) {
-            lastHandledOpenAmbientTrigger = openAmbientRequestCount
+        if (openAmbientRequestCount > 0) {
+            onConsumedOpenAmbient()
             openAmbientOverlay()
         }
     }
 
     LaunchedEffect(closeAmbientRequestCount) {
-        if (closeAmbientRequestCount > lastHandledCloseAmbientTrigger) {
-            lastHandledCloseAmbientTrigger = closeAmbientRequestCount
+        if (closeAmbientRequestCount > 0) {
+            onConsumedCloseAmbient()
             closeAmbientOverlay()
         }
     }
@@ -1647,8 +1664,8 @@ private fun FocusBottomRightStack(
  * Yellow 5-line To-Do Notepad Card:
  * - Solid Nothing Yellow (#FFC700), rounded 22.dp, #000000 high-contrast ink.
  * - 5 equal horizontal sections separated by 4 dotted horizontal lines (remembered PathEffect).
- * - Tapping the top-right pencil icon or any empty dotted line enters inline typing directly on
- *   the first empty row with a blinking black cursor; pressing Enter/Next saves and auto-advances.
+ * - Tapping the top-right pencil icon enters inline typing directly on the first empty row with
+ *   a blinking black cursor; pressing Enter/Next saves and auto-advances.
  * - Active todos render chronologically (top-to-bottom); tapping toggles done with haptics.
  *   When the last remaining unchecked item is checked off, fades and clears after ~350ms
  *   so the rotating empty-state phrase returns automatically in section 3 of 5.
@@ -1720,27 +1737,12 @@ private fun FocusYellowNotepadCard(
         }
     }
 
-    val cardConsumeInt = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(cardHeight)
             .clip(cardShape)
             .background(NothingColors.Yellow)
-            .then(
-                if (isEditing) {
-                    Modifier.clickable(
-                        interactionSource = cardConsumeInt,
-                        indication = null,
-                        onClick = {
-                            runCatching { focusRequester.requestFocus() }
-                            keyboardController?.show()
-                        }
-                    )
-                } else {
-                    Modifier
-                }
-            )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val step = size.height / 5f
@@ -1871,19 +1873,9 @@ private fun FocusYellowNotepadCard(
                         }
 
                         showEmptyPrompt -> {
-                            val promptInt = remember { MutableInteractionSource() }
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = promptInt,
-                                        indication = null,
-                                        onClick = {
-                                            performCrispHaptic(context, strong = false)
-                                            onStartEditing()
-                                        }
-                                    )
+                                modifier = Modifier.fillMaxSize()
                             ) {
                                 Text(
                                     text = promptPhrase,
@@ -1903,25 +1895,7 @@ private fun FocusYellowNotepadCard(
                         }
 
                         else -> {
-                            val emptyRowInt = remember(slot) { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = emptyRowInt,
-                                        indication = null,
-                                        enabled = orderedTodos.size < AmbientSoundManager.MAX_TODOS,
-                                        onClick = {
-                                            if (isEditing) {
-                                                runCatching { focusRequester.requestFocus() }
-                                                keyboardController?.show()
-                                            } else {
-                                                performCrispHaptic(context, strong = false)
-                                                onStartEditing()
-                                            }
-                                        }
-                                    )
-                            )
+                            Box(modifier = Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -2968,10 +2942,10 @@ private fun FocusFullScreenTimerContent(
 
         Spacer(Modifier.height(6.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 26.dp)
         ) {
             Text(
                 text = PomodoroSchedule.formatFocusDuration(sessionElapsed),
@@ -2979,8 +2953,14 @@ private fun FocusFullScreenTimerContent(
                 style = TextStyle(
                     fontFamily = NothingFonts.Mono,
                     fontSize = 10.5.sp,
-                    fontFeatureSettings = "tnum"
-                )
+                    fontFeatureSettings = "tnum",
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                ),
+                modifier = Modifier.align(Alignment.CenterStart)
             )
 
             if (!isRinging && !isCompleted) {
@@ -2988,6 +2968,7 @@ private fun FocusFullScreenTimerContent(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .align(Alignment.Center)
                         .height(26.dp)
                         .expressivePressScale(plusInt, 0.94f)
                         .clip(CircleShape)
@@ -3007,11 +2988,19 @@ private fun FocusFullScreenTimerContent(
                     Text(
                         text = "+1m",
                         color = NothingColors.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
                         style = TextStyle(
                             fontFamily = NothingFonts.Mono,
                             fontSize = 10.5.sp,
+                            lineHeight = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both
+                            )
                         )
                     )
                 }
@@ -3023,8 +3012,14 @@ private fun FocusFullScreenTimerContent(
                 style = TextStyle(
                     fontFamily = NothingFonts.Mono,
                     fontSize = 10.5.sp,
-                    fontFeatureSettings = "tnum"
-                )
+                    fontFeatureSettings = "tnum",
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                ),
+                modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
 
@@ -3312,6 +3307,7 @@ private fun FocusAmbientSoundsOverlay(
                     var totalX = 0f
                     var totalY = 0f
                     var draggingClose = false
+                    var released = false
                     var startProgress = progressAnim.value
                     var velocityTracker: VelocityTracker? = null
                     var dragChannel: Channel<Float>? = null
@@ -3330,6 +3326,7 @@ private fun FocusAmbientSoundsOverlay(
                             }
                             if (change == null) break
                             if (!change.pressed) {
+                                released = true
                                 if (draggingClose) {
                                     val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
                                     dragChannel?.close()
@@ -3382,6 +3379,13 @@ private fun FocusAmbientSoundsOverlay(
                     } finally {
                         dragChannel?.close()
                         snapJob?.cancel()
+                        if (draggingClose && !released) {
+                            if (progressAnim.value <= 0.75f) {
+                                currentOnDismiss()
+                            } else {
+                                currentOnKeepOpen()
+                            }
+                        }
                     }
                 }
             }
