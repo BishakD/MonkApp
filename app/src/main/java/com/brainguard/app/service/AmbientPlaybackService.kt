@@ -158,7 +158,6 @@ class AmbientPlaybackService : Service() {
             .putLong(MediaMetadata.METADATA_KEY_DURATION, -1L)
         artworkBitmap?.let { bmp ->
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp)
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, bmp)
         }
         session.setMetadata(metaBuilder.build())
 
@@ -347,7 +346,7 @@ class AmbientPlaybackService : Service() {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeResource(resources, R.drawable.focus_hero_bg, boundsOpts)
-            val targetSize = 512
+            val targetSize = 256
             var sampleSize = 1
             val minDim = minOf(boundsOpts.outWidth, boundsOpts.outHeight)
             while (minDim / (sampleSize * 2) >= targetSize) {
@@ -385,7 +384,6 @@ class AmbientPlaybackService : Service() {
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
-        artworkBitmap?.recycle()
         artworkBitmap = null
         scope.cancel()
         super.onDestroy()

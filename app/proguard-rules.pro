@@ -33,6 +33,11 @@
     public static ** valueOf(java.lang.String);
 }
 
+# Preserve enum constant fields under R8 full mode for Gson serialization
+-keepclassmembers enum com.brainguard.app.** {
+    <fields>;
+}
+
 # Keep Android entry points referenced by manifest, system binds, or class.java.name
 -keep class com.brainguard.app.service.BrainGuardAccessibilityService { *; }
 -keep class com.brainguard.app.service.MonkDeviceAdminReceiver { *; }
