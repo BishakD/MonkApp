@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,7 +22,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -64,7 +64,6 @@ import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
@@ -88,7 +87,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -124,6 +122,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -147,6 +146,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -202,7 +202,6 @@ import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroPreset
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
-import com.brainguard.app.pomodoro.PomodoroStore
 import com.brainguard.app.pomodoro.liveTodayFocusMillis
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
@@ -274,11 +273,14 @@ private val SOUNDWAVE_BAR_HEIGHTS = floatArrayOf(0.28f, 0.52f, 0.80f, 1.0f, 0.72
 private val PopoverShape = AmbientSharpShape
 private val EmptyStringSet: Set<String> = emptySet()
 
+private val FOCUS_NAV_BAR_HEIGHT_DP: Dp = 59.dp
 private val FOCUS_HOME_NAV_CLEARANCE_DP: Dp = 74.dp
 private val FOCUS_MINI_PLAYER_HEIGHT_DP: Dp = 60.dp
-private val FOCUS_MINI_PLAYER_BOTTOM_DP: Dp = 69.dp
-private val FOCUS_CORNER_LIFT_DELTA_DP: Dp = 67.dp
+private val FOCUS_CORNER_LIFT_DELTA_DP: Dp = 59.dp
 private val FULL_PLAYER_DIAL_DIAMETER_DP: Dp = 220.dp
+private val FULL_PLAYER_CONTROL_DIAMETER_DP: Dp = 56.dp
+private val FULL_PLAYER_CONTROL_ICON_DP: Dp = 24.dp
+private val MINI_PLAYER_HAIRLINE_COLOR: Color = Color.White.copy(alpha = 0.12f)
 
 private fun resolveFocusNotepadPhrase(seed: Int, formattedTodayFocus: String): String {
     val idx = ((seed % 8) + 8) % 8
@@ -382,6 +384,8 @@ fun FocusScreen(
     onOpenTimersPanel: () -> Unit,
     focusPromptSeed: Int = 0,
     expandTimerRequestCount: Int = 0,
+    playerExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
+    ambientExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     onFullScreenOverlayChanged: (Boolean) -> Unit = {},
     onAddTimer: () -> Unit = {},
     onEditTimer: (PomodoroPreset) -> Unit = {},
@@ -397,9 +401,9 @@ fun FocusScreen(
     val todayFocusMillisState = pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
     val ambientStateState = ambientSoundManager.state.collectAsStateWithLifecycle()
     val presetsState = pomodoroManager.presets.collectAsStateWithLifecycle()
-    val pinnedIdsState = pomodoroManager.pinnedPresetIds.collectAsStateWithLifecycle()
 
     var isTimerExpanded by rememberSaveable { mutableStateOf(false) }
+    var isTimerDragging by remember { mutableStateOf(false) }
     var isAmbientOverlayOpen by rememberSaveable { mutableStateOf(false) }
     var lastHandledExpandTrigger by rememberSaveable { mutableIntStateOf(0) }
     var showPresetsDialog by remember { mutableStateOf(false) }
@@ -410,8 +414,8 @@ fun FocusScreen(
     var rootWidthPx by remember { mutableIntStateOf(0) }
     var rootHeightPx by remember { mutableIntStateOf(0) }
 
-    val fullPlayerProgress = remember { Animatable(0f) }
-    val ambientOverlayProgress = remember { Animatable(0f) }
+    val fullPlayerProgress = playerExpandProgress
+    val ambientOverlayProgress = ambientExpandProgress
     var isAmbientOverlayDragging by remember { mutableStateOf(false) }
     var ambientTransitionJob by remember { mutableStateOf<Job?>(null) }
     val miniPlayerPresence = remember { Animatable(0f) }
@@ -424,8 +428,8 @@ fun FocusScreen(
     var prevActiveStatus by remember { mutableStateOf(activeStateState.value?.status) }
     var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
 
-    // Keep MainActivity's bottom dock hidden whenever either full-screen Focus overlay is open or dragging in
-    val isAnyFullScreenOverlay = isTimerExpanded || isAmbientOverlayOpen || isAmbientOverlayDragging
+    // Keep side panel disabled whenever either full-screen Focus overlay is open or actively dragging
+    val isAnyFullScreenOverlay = isTimerExpanded || isTimerDragging || isAmbientOverlayOpen || isAmbientOverlayDragging
     LaunchedEffect(isAnyFullScreenOverlay) {
         onFullScreenOverlayChanged(isAnyFullScreenOverlay)
     }
@@ -445,9 +449,14 @@ fun FocusScreen(
         } else if (hasActiveUncompleted) {
             miniPlayerPresence.snapTo(1f)
             fullPlayerProgress.snapTo(0f)
+        } else {
+            miniPlayerPresence.snapTo(0f)
+            fullPlayerProgress.snapTo(0f)
         }
         if (isAmbientOverlayOpen) {
             ambientOverlayProgress.snapTo(1f)
+        } else {
+            ambientOverlayProgress.snapTo(0f)
         }
     }
 
@@ -518,6 +527,7 @@ fun FocusScreen(
         openSwipePresetId = null
         miniPlayerExitSnapshot = null
         exitingFullPlayerSnapshot = null
+        isTimerDragging = false
         isAmbientOverlayDragging = false
         isAmbientOverlayOpen = false
         isTimerExpanded = true
@@ -533,6 +543,7 @@ fun FocusScreen(
 
     fun collapseFullPlayer() {
         playerTransitionJob?.cancel()
+        isTimerDragging = false
         val cur = activeStateState.value
         val shouldClearCompleted = cur?.status == PomodoroStatus.COMPLETED
         playerTransitionJob = scope.launch {
@@ -543,15 +554,31 @@ fun FocusScreen(
             }
             fullPlayerProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 260, easing = NothingMotion.StandardEase)
+                animationSpec = tween(durationMillis = 280, easing = NothingMotion.StandardEase)
             )
             isTimerExpanded = false
             exitingFullPlayerSnapshot = null
         }
     }
 
+    fun settlePlayerAfterDrag(velocityY: Float, startProgress: Float, currentProgress: Float) {
+        isTimerDragging = false
+        val shouldExpand = when {
+            velocityY < -500f -> true
+            velocityY > 500f -> false
+            startProgress < 0.5f -> currentProgress >= 0.35f
+            else -> currentProgress > 0.65f
+        }
+        if (shouldExpand) {
+            expandFullPlayer()
+        } else {
+            collapseFullPlayer()
+        }
+    }
+
     fun stopAndCollapseFullPlayer() {
         playerTransitionJob?.cancel()
+        isTimerDragging = false
         val cur = activeStateState.value
         playerTransitionJob = scope.launch {
             // Precision rule: NO downward corner-button animation on manual stop inside full screen
@@ -561,7 +588,7 @@ fun FocusScreen(
             pomodoroManager.stopAndDismiss()
             fullPlayerProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 240, easing = NothingMotion.StandardEase)
+                animationSpec = tween(durationMillis = 280, easing = NothingMotion.StandardEase)
             )
             isTimerExpanded = false
             exitingFullPlayerSnapshot = null
@@ -646,9 +673,12 @@ fun FocusScreen(
     val screenWidthPx = (if (rootWidthPx > 0) rootWidthPx.toFloat() else with(density) { maxWidthDp.toPx() }).coerceAtLeast(1f)
     val screenHeightPx = if (rootHeightPx > 0) rootHeightPx.toFloat() else with(density) { maxHeightDp.toPx() }
     val cornerLiftPx = remember(density) { with(density) { FOCUS_CORNER_LIFT_DELTA_DP.toPx() } }
-    val miniSlideDistancePx = remember(density) {
-        with(density) { (FOCUS_MINI_PLAYER_HEIGHT_DP + FOCUS_MINI_PLAYER_BOTTOM_DP + 16.dp).toPx() }
-    }
+    val navBarContentPx = remember(density) { with(density) { FOCUS_NAV_BAR_HEIGHT_DP.toPx() } }
+    val navOverlapPx = remember(density) { with(density) { 1.dp.toPx() } }
+    val miniHeightPx = remember(density) { with(density) { FOCUS_MINI_PLAYER_HEIGHT_DP.toPx() } }
+    val navInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val navBarTotalPx = navBarContentPx + navInsetPx
+    val miniRestTopPx = (screenHeightPx - navBarTotalPx - miniHeightPx + navOverlapPx).coerceAtLeast(0f)
 
     val notepadHeightDp = (maxHeightDp * 0.40f).coerceIn(270.dp, 360.dp)
     val formattedTodayFocus by remember(todayFocusMillisState, activeStateState, sharedNowMillisState) {
@@ -665,13 +695,22 @@ fun FocusScreen(
     val promptPhrase = remember(focusPromptSeed, formattedTodayFocus) {
         resolveFocusNotepadPhrase(focusPromptSeed, formattedTodayFocus)
     }
-    val pinnedIdSet = remember(pinnedIdsState.value) { pinnedIdsState.value.toSet() }
     val ambientState = ambientStateState.value
-    val miniPlayerState = if (hasActiveUncompleted) currentActive else miniPlayerExitSnapshot
-    val showMiniPlayerLayer = !isTimerExpanded && !isAmbientOverlayOpen && miniPlayerState != null && miniPlayerPresence.value > 0.005f
+    val activePlayerState = when {
+        hasActiveUncompleted -> currentActive
+        isTimerExpanded && currentActive != null -> currentActive
+        exitingFullPlayerSnapshot != null -> exitingFullPlayerSnapshot
+        else -> miniPlayerExitSnapshot
+    }
+    val shouldRenderExpandablePlayer by remember {
+        derivedStateOf {
+            isTimerExpanded || isTimerDragging || fullPlayerProgress.value > 0.002f || miniPlayerPresence.value > 0.005f
+        }
+    }
 
     val canSwipeOpenAmbient by rememberUpdatedState(
         !isTimerExpanded &&
+            !isTimerDragging &&
             !isAmbientOverlayOpen &&
             openSwipePresetId == null &&
             !showPresetsDialog &&
@@ -808,39 +847,29 @@ fun FocusScreen(
 
             FocusTimersCard(
                 presets = presetsState.value,
-                pinnedPresetIds = pinnedIdSet,
                 activeState = currentActive,
                 openSwipePresetId = openSwipePresetId,
                 onOpenSwipeChange = { openSwipePresetId = it },
                 onEditPreset = { preset -> onEditTimer(preset) },
-                onTogglePin = { preset ->
-                    when (pomodoroManager.togglePin(preset.id)) {
-                        PomodoroManager.PinToggleResult.PINNED,
-                        PomodoroManager.PinToggleResult.UNPINNED -> Unit
-                        PomodoroManager.PinToggleResult.LIMIT_REACHED -> {
-                            Toast.makeText(
-                                context,
-                                "Up to ${PomodoroStore.MAX_PINNED_TIMERS} pinned timers",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                },
                 onPlayPreset = { preset ->
                     openSwipePresetId = null
                     val cur = pomodoroManager.activeState.value
                     when {
+                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RUNNING -> {
+                            pomodoroManager.pause()
+                        }
                         cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.PAUSED -> {
                             pomodoroManager.resume()
+                            expandFullPlayer()
                         }
-                        cur != null && cur.presetId == preset.id && (cur.status == PomodoroStatus.RUNNING || cur.status == PomodoroStatus.RINGING) -> {
-                            // Already active: expand directly into full-screen timer player
+                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RINGING -> {
+                            expandFullPlayer()
                         }
                         else -> {
                             pomodoroManager.startPreset(preset)
+                            expandFullPlayer()
                         }
                     }
-                    expandFullPlayer()
                 },
                 onDeletePreset = { preset ->
                     if (openSwipePresetId == preset.id) openSwipePresetId = null
@@ -919,68 +948,59 @@ fun FocusScreen(
             )
         }
 
-        // 3. Collapsed Spotify-style bottom Mini-Player directly above the bottom nav dock
-        if (showMiniPlayerLayer) {
-            miniPlayerState?.let { safeMiniState ->
-            FocusCollapsedMiniPlayer(
-                state = safeMiniState,
-                nowMillisProvider = sharedNowMillisProvider,
-                onExpand = { expandFullPlayer() },
-                onTogglePlayPause = {
-                    val cur = pomodoroManager.activeState.value ?: return@FocusCollapsedMiniPlayer
-                    if (cur.status == PomodoroStatus.RUNNING) pomodoroManager.pause()
-                    else if (cur.status == PomodoroStatus.PAUSED) pomodoroManager.resume()
-                },
-                onSkip = { pomodoroManager.skipSegment() },
-                onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = FOCUS_MINI_PLAYER_BOTTOM_DP)
-                    .graphicsLayer {
-                        val p = miniPlayerPresence.value.coerceIn(0f, 1f)
-                        translationY = (1f - p) * miniSlideDistancePx
-                        alpha = (p * 1.15f).coerceIn(0f, 1f)
-                    }
-            )
-            }
-        }
-
-        // 4. Expanding Full-Screen Active Timer Player (covers full screen, hides bottom nav)
-        val fullPlayerState = currentActive ?: exitingFullPlayerSnapshot
-        val shouldRenderFullPlayer = fullPlayerState != null && (isTimerExpanded || fullPlayerProgress.value > 0.002f)
-        if (shouldRenderFullPlayer) {
-            fullPlayerState?.let { safeFullState ->
-            FocusFullScreenTimerOverlay(
-                state = safeFullState,
-                ambientIsPlaying = ambientState.isPlaying,
-                nowMillisProvider = sharedNowMillisProvider,
-                progressAnim = fullPlayerProgress,
-                screenHeightPx = screenHeightPx,
-                onCollapse = { collapseFullPlayer() },
-                onOpenAmbientSounds = { openAmbientOverlay() },
-                onReset = { pomodoroManager.reset() },
-                onPause = { pomodoroManager.pause() },
-                onResume = { pomodoroManager.resume() },
-                onSkip = { pomodoroManager.skipSegment() },
-                onAddOneMinute = { pomodoroManager.addOneMinute() },
-                onStop = { stopAndCollapseFullPlayer() },
-                onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() },
-                onRestart = {
-                    pomodoroManager.startPreset(
-                        PomodoroPreset(
-                            id = safeFullState.presetId,
-                            label = safeFullState.label,
-                            focusMinutes = safeFullState.focusMinutes,
-                            breakMinutes = safeFullState.breakMinutes,
-                            totalMinutes = safeFullState.totalMinutes
+        // 3. Unified flush-docked square Mini-Player <-> Full-Screen Active Timer Sheet
+        if (shouldRenderExpandablePlayer) {
+            activePlayerState?.let { safePlayerState ->
+                FocusExpandableTimerSheet(
+                    state = safePlayerState,
+                    ambientIsPlaying = ambientState.isPlaying,
+                    nowMillisProvider = sharedNowMillisProvider,
+                    progressAnim = fullPlayerProgress,
+                    miniPresenceAnim = miniPlayerPresence,
+                    screenHeightPx = screenHeightPx,
+                    miniRestTopPx = miniRestTopPx,
+                    miniHeightPx = miniHeightPx,
+                    canInteract = !isAmbientOverlayOpen && !isAmbientOverlayDragging,
+                    onDragStart = {
+                        playerTransitionJob?.cancel()
+                        isTimerDragging = true
+                    },
+                    onDragEnd = { velocityY, startProgress, currentProgress ->
+                        settlePlayerAfterDrag(velocityY, startProgress, currentProgress)
+                    },
+                    onExpand = {
+                        if (safePlayerState.status != PomodoroStatus.COMPLETED) {
+                            expandFullPlayer()
+                        }
+                    },
+                    onCollapse = { collapseFullPlayer() },
+                    onTogglePlayPause = {
+                        val cur = pomodoroManager.activeState.value ?: return@FocusExpandableTimerSheet
+                        if (cur.status == PomodoroStatus.RUNNING) pomodoroManager.pause()
+                        else if (cur.status == PomodoroStatus.PAUSED) pomodoroManager.resume()
+                    },
+                    onOpenAmbientSounds = { openAmbientOverlay() },
+                    onReset = { pomodoroManager.reset() },
+                    onPause = { pomodoroManager.pause() },
+                    onResume = { pomodoroManager.resume() },
+                    onSkip = { pomodoroManager.skipSegment() },
+                    onAddOneMinute = { pomodoroManager.addOneMinute() },
+                    onStop = { stopAndCollapseFullPlayer() },
+                    onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() },
+                    onRestart = {
+                        pomodoroManager.startPreset(
+                            PomodoroPreset(
+                                id = safePlayerState.presetId,
+                                label = safePlayerState.label,
+                                focusMinutes = safePlayerState.focusMinutes,
+                                breakMinutes = safePlayerState.breakMinutes,
+                                totalMinutes = safePlayerState.totalMinutes
+                            )
                         )
-                    )
-                },
-                onDoneCompleted = { collapseFullPlayer() },
-                modifier = Modifier.zIndex(10f)
-            )
+                    },
+                    onDoneCompleted = { collapseFullPlayer() },
+                    modifier = Modifier.zIndex(10f)
+                )
             }
         }
 
@@ -1436,12 +1456,10 @@ private fun FocusYellowNotepadCard(
 @Composable
 private fun FocusTimersCard(
     presets: List<PomodoroPreset>,
-    pinnedPresetIds: Set<String>,
     activeState: PomodoroActiveState?,
     openSwipePresetId: String?,
     onOpenSwipeChange: (String?) -> Unit,
     onEditPreset: (PomodoroPreset) -> Unit,
-    onTogglePin: (PomodoroPreset) -> Unit,
     onPlayPreset: (PomodoroPreset) -> Unit,
     onDeletePreset: (PomodoroPreset) -> Unit,
     modifier: Modifier = Modifier
@@ -1478,11 +1496,12 @@ private fun FocusTimersCard(
                 key(preset.id) {
                     val isActivePreset = activeUncompletedId == preset.id
                     val isRunningPreset = isActivePreset && activeState?.status == PomodoroStatus.RUNNING
+                    val isPausedPreset = isActivePreset && activeState?.status == PomodoroStatus.PAUSED
                     FocusHomeTimerRow(
                         preset = preset,
                         isActive = isActivePreset,
                         isRunning = isRunningPreset,
-                        isPinned = preset.id in pinnedPresetIds,
+                        isPaused = isPausedPreset,
                         isSwipeOpen = openSwipePresetId == preset.id,
                         onSwipeOpenChange = { open ->
                             onOpenSwipeChange(
@@ -1492,7 +1511,6 @@ private fun FocusTimersCard(
                             )
                         },
                         onEdit = { onEditPreset(preset) },
-                        onTogglePin = { onTogglePin(preset) },
                         onPlay = { onPlayPreset(preset) },
                         onDelete = { onDeletePreset(preset) }
                     )
@@ -1514,11 +1532,10 @@ private fun FocusHomeTimerRow(
     preset: PomodoroPreset,
     isActive: Boolean,
     isRunning: Boolean,
-    isPinned: Boolean,
+    isPaused: Boolean,
     isSwipeOpen: Boolean,
     onSwipeOpenChange: (Boolean) -> Unit,
     onEdit: () -> Unit,
-    onTogglePin: () -> Unit,
     onPlay: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1733,25 +1750,15 @@ private fun FocusHomeTimerRow(
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = preset.label,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = NothingColors.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isActive) {
-                        Spacer(Modifier.width(8.dp))
-                        NothingSteppedDot(
-                            color = NothingColors.Red,
-                            size = 6.dp,
-                            pulsing = isRunning
-                        )
-                    }
-                }
+                Text(
+                    text = preset.label,
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = NothingColors.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = subtitle,
@@ -1767,31 +1774,6 @@ private fun FocusHomeTimerRow(
             }
 
             Spacer(Modifier.width(8.dp))
-
-            val pinInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .expressivePressScale(pinInt, 0.90f)
-                    .clickable(
-                        interactionSource = pinInt,
-                        indication = null,
-                        onClick = {
-                            performCrispHaptic(context, false)
-                            onTogglePin()
-                        }
-                    )
-            ) {
-                Icon(
-                    imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                    contentDescription = if (isPinned) "Unpin timer" else "Pin timer",
-                    tint = if (isPinned) NothingColors.White.copy(alpha = 0.85f) else NothingColors.TextDim,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            Spacer(Modifier.width(6.dp))
 
             val playInt = remember { MutableInteractionSource() }
             Box(
@@ -1810,8 +1792,12 @@ private fun FocusHomeTimerRow(
                     )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Start ${preset.label}",
+                    imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = when {
+                        isRunning -> "Pause ${preset.label}"
+                        isPaused -> "Resume ${preset.label}"
+                        else -> "Start ${preset.label}"
+                    },
                     tint = NothingColors.White,
                     modifier = Modifier.size(24.dp)
                 )
@@ -1821,9 +1807,282 @@ private fun FocusHomeTimerRow(
 }
 
 @Composable
+private fun FocusExpandableTimerSheet(
+    state: PomodoroActiveState,
+    ambientIsPlaying: Boolean,
+    nowMillisProvider: () -> Long,
+    progressAnim: Animatable<Float, AnimationVector1D>,
+    miniPresenceAnim: Animatable<Float, AnimationVector1D>,
+    screenHeightPx: Float,
+    miniRestTopPx: Float,
+    miniHeightPx: Float,
+    canInteract: Boolean,
+    onDragStart: () -> Unit,
+    onDragEnd: (velocityY: Float, startProgress: Float, currentProgress: Float) -> Unit,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onOpenAmbientSounds: () -> Unit,
+    onReset: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onSkip: () -> Unit,
+    onAddOneMinute: () -> Unit,
+    onStop: () -> Unit,
+    onStopRingAdvance: () -> Unit,
+    onRestart: () -> Unit,
+    onDoneCompleted: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val safeHeightPx = screenHeightPx.coerceAtLeast(1f)
+    val miniLiftPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val fullParallaxPx = remember(density) { with(density) { 28.dp.toPx() } }
+
+    val currentCanInteract by rememberUpdatedState(canInteract)
+    val currentMiniRestTopPx by rememberUpdatedState(miniRestTopPx)
+    val currentMiniHeightPx by rememberUpdatedState(miniHeightPx)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    val isInteractiveFullPlayer by remember(progressAnim) {
+        derivedStateOf { progressAnim.value >= 0.5f }
+    }
+
+    val isRinging = state.status == PomodoroStatus.RINGING
+    val isCompleted = state.status == PomodoroStatus.COMPLETED
+    val miniInteractive = canInteract && !isInteractiveFullPlayer && !isCompleted
+    val fullInteractive = canInteract && isInteractiveFullPlayer
+
+    // Stationary screen-space gesture host so VelocityTracker & 1:1 finger tracking never fight moving graphicsLayer coords
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentCanInteract) return@awaitEachGesture
+                    val pNow = progressAnim.value
+                    val miniBottomPx = currentMiniRestTopPx + currentMiniHeightPx
+                    if (pNow < 0.05f && (
+                            miniPresenceAnim.value < 0.5f ||
+                                down.position.y < currentMiniRestTopPx ||
+                                down.position.y > miniBottomPx
+                            )
+                    ) {
+                        return@awaitEachGesture
+                    }
+
+                    var totalX = 0f
+                    var totalY = 0f
+                    var dragging = false
+                    var startProgress = pNow.coerceIn(0f, 1f)
+                    var dragProgress = startProgress
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
+                    var released = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
+                            }
+                            if (change == null) break
+                            if (!change.pressed) {
+                                released = true
+                                if (dragging) {
+                                    val vy = velocityTracker?.calculateVelocity()?.y ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    currentOnDragEnd(vy, startProgress, dragProgress)
+                                }
+                                break
+                            }
+                            if (change.isConsumed && !dragging) {
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!dragging) {
+                                if (abs(totalX) > slop && abs(totalX) > abs(totalY)) {
+                                    break
+                                }
+                                if (abs(totalY) > slop && abs(totalY) > abs(totalX) * 1.15f) {
+                                    if (pNow <= 0.001f && totalY > 0f) break
+                                    if (pNow >= 0.999f && totalY < 0f) break
+                                    dragging = true
+                                    startProgress = progressAnim.value.coerceIn(0f, 1f)
+                                    val travel = currentMiniRestTopPx.coerceAtLeast(1f)
+                                    dragProgress = (startProgress - (change.position.y - down.position.y) / travel)
+                                        .coerceIn(0f, 1f)
+                                    currentOnDragStart()
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            progressAnim.snapTo(target)
+                                        }
+                                    }
+                                    ch.trySend(dragProgress)
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                val travel = currentMiniRestTopPx.coerceAtLeast(1f)
+                                dragProgress = (startProgress - (change.position.y - down.position.y) / travel)
+                                    .coerceIn(0f, 1f)
+                                dragChannel?.trySend(dragProgress)
+                            }
+                        }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
+                        if (dragging && !released) {
+                            currentOnDragEnd(0f, startProgress, dragProgress)
+                        }
+                    }
+                }
+            }
+    ) {
+        // Unified GPU-composited square-cornered sheet (0.dp radius, zero drop shadow)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = progressAnim.value.coerceIn(0f, 1f)
+                    val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
+                    val collapsedTopPx = if (miniP > 0.001f) {
+                        currentMiniRestTopPx + (1f - miniP) * currentMiniHeightPx
+                    } else {
+                        safeHeightPx
+                    }
+                    translationY = (1f - p) * collapsedTopPx
+                    shape = RectangleShape
+                    clip = true
+                }
+                .clipToBounds()
+                .drawBehind {
+                    val p = progressAnim.value.coerceIn(0f, 1f)
+                    drawRect(NothingColors.Black)
+                    val surfaceAlpha = (1f - p).coerceIn(0f, 1f)
+                    if (surfaceAlpha > 0.004f) {
+                        drawRect(NothingColors.Surface1, alpha = surfaceAlpha)
+                    }
+                }
+        ) {
+            // Full-screen timer content revealed smoothly as expandProgress climbs 0f -> 1f
+            FocusFullScreenTimerContent(
+                state = state,
+                ambientIsPlaying = ambientIsPlaying,
+                nowMillisProvider = nowMillisProvider,
+                interactive = fullInteractive,
+                onCollapse = onCollapse,
+                onOpenAmbientSounds = onOpenAmbientSounds,
+                onReset = onReset,
+                onPause = onPause,
+                onResume = onResume,
+                onSkip = onSkip,
+                onAddOneMinute = onAddOneMinute,
+                onStop = onStop,
+                onStopRingAdvance = onStopRingAdvance,
+                onRestart = onRestart,
+                onDoneCompleted = onDoneCompleted,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = progressAnim.value.coerceIn(0f, 1f)
+                        val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
+                        alpha = if (miniP < 0.01f) {
+                            (p * 1.15f).coerceIn(0f, 1f)
+                        } else {
+                            ((p - 0.12f) / 0.65f).coerceIn(0f, 1f)
+                        }
+                        translationY = (1f - p) * fullParallaxPx
+                    }
+            )
+
+            // Flush single-line Mini-Player row lifting and crossfading out as expandProgress rises
+            FocusCollapsedMiniPlayer(
+                state = state,
+                nowMillisProvider = nowMillisProvider,
+                interactive = miniInteractive,
+                onExpand = {
+                    performCrispHaptic(context, false)
+                    onExpand()
+                },
+                onTogglePlayPause = onTogglePlayPause,
+                onSkip = onSkip,
+                onStopRingAdvance = onStopRingAdvance,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 1.dp)
+                    .graphicsLayer {
+                        val p = progressAnim.value.coerceIn(0f, 1f)
+                        val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
+                        alpha = ((1f - p / 0.28f).coerceIn(0f, 1f)) * miniP
+                        translationY = -p * miniLiftPx
+                    }
+            )
+
+            // Crisp 1.dp top horizontal hairline (0.12f white, or signal red while ringing)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .graphicsLayer {
+                        val p = progressAnim.value.coerceIn(0f, 1f)
+                        val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
+                        alpha = ((1f - p * 3f).coerceIn(0f, 1f)) * miniP
+                    }
+                    .background(
+                        if (isRinging) NothingColors.Red.copy(alpha = 0.70f)
+                        else MINI_PLAYER_HAIRLINE_COLOR
+                    )
+            )
+
+            // Crisp 1.dp bottom seam hairline meeting the bottom navigation bar
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = FOCUS_MINI_PLAYER_HEIGHT_DP - 1.dp)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .graphicsLayer {
+                        val p = progressAnim.value.coerceIn(0f, 1f)
+                        val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
+                        alpha = ((1f - p * 3f).coerceIn(0f, 1f)) * miniP
+                    }
+                    .background(MINI_PLAYER_HAIRLINE_COLOR)
+            )
+        }
+    }
+}
+
+@Composable
 private fun FocusCollapsedMiniPlayer(
     state: PomodoroActiveState,
     nowMillisProvider: () -> Long,
+    interactive: Boolean,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkip: () -> Unit,
@@ -1832,10 +2091,8 @@ private fun FocusCollapsedMiniPlayer(
 ) {
     val context = LocalContext.current
     val now = nowMillisProvider()
-    val isBreak = state.currentSegment?.phase == PomodoroPhase.BREAK
     val isRinging = state.status == PomodoroStatus.RINGING
     val isRunning = state.status == PomodoroStatus.RUNNING
-    val isPaused = state.status == PomodoroStatus.PAUSED
     val isCompleted = state.status == PomodoroStatus.COMPLETED
 
     val clockText = if (isRinging || isCompleted) {
@@ -1843,128 +2100,46 @@ private fun FocusCollapsedMiniPlayer(
     } else {
         PomodoroSchedule.formatClock(state.segmentRemainingAt(now))
     }
-    val progress = if (isRinging || isCompleted) 1f else state.segmentProgressAt(now)
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(220, easing = NothingMotion.StandardEase),
-        label = "miniPlayerSweep"
-    )
-    val accentColor = when {
-        isRinging -> NothingColors.Red
-        isBreak -> NothingColors.Yellow
-        else -> NothingColors.White
-    }
-    val subStatus = when {
-        isRinging -> "TIME'S UP"
-        isCompleted -> "COMPLETE"
-        isPaused -> "PAUSED"
-        isBreak -> "BREAK"
-        else -> null
-    }
-    val borderColor = if (isRinging) NothingColors.Red.copy(alpha = 0.65f) else NothingColors.HairlineStrong
-    val barShape = remember { RoundedCornerShape(18.dp) }
     val barInt = remember { MutableInteractionSource() }
-    var dragAccumulator by remember { mutableFloatStateOf(0f) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(FOCUS_MINI_PLAYER_HEIGHT_DP)
-            .clip(barShape)
-            .background(NothingColors.Surface2)
-            .border(1.dp, borderColor, barShape)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragAccumulator = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        dragAccumulator += dragAmount
-                        if (dragAccumulator < -44f) {
-                            dragAccumulator = 0f
-                            onExpand()
-                        }
-                    }
-                )
-            }
+            .height(FOCUS_MINI_PLAYER_HEIGHT_DP - 1.dp)
             .clickable(
+                enabled = interactive,
                 interactionSource = barInt,
                 indication = null,
-                onClick = {
-                    performCrispHaptic(context, false)
-                    onExpand()
-                }
+                onClick = onExpand
             )
-            .padding(start = 14.dp, end = 8.dp)
+            .padding(start = 18.dp, end = 8.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(26.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f - 2.dp.toPx()
-                val c = Offset(size.width / 2f, size.height / 2f)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.16f),
-                    radius = r,
-                    center = c,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-                val remainingSweep = (1f - animatedProgress).coerceIn(0f, 1f) * 360f
-                if (remainingSweep > 0.5f && !isRinging) {
-                    drawArc(
-                        color = accentColor,
-                        startAngle = -90f,
-                        sweepAngle = remainingSweep,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-            NothingSteppedDot(
-                color = accentColor,
-                size = 6.dp,
-                pulsing = isRunning || isRinging
+            Text(
+                text = state.label,
+                fontFamily = NothingFonts.Sans,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NothingColors.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
-        }
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = state.label,
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = NothingColors.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Text(
-                    text = " · $clockText",
-                    color = if (isRinging) NothingColors.Red else NothingColors.GreyDim,
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    )
-                )
-            }
-            if (subStatus != null) {
-                Text(
-                    text = subStatus,
+            Text(
+                text = " · $clockText",
+                color = if (isRinging) NothingColors.Red else NothingColors.GreyDim,
+                maxLines = 1,
+                style = TextStyle(
                     fontFamily = NothingFonts.Mono,
-                    fontSize = 9.sp,
-                    letterSpacing = 1.0.sp,
-                    color = if (isRinging) NothingColors.Red else NothingColors.TextDim,
-                    maxLines = 1
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
                 )
-            }
+            )
         }
 
         if (isRinging) {
@@ -1977,6 +2152,7 @@ private fun FocusCollapsedMiniPlayer(
                     .clip(CircleShape)
                     .background(NothingColors.Red)
                     .clickable(
+                        enabled = interactive,
                         interactionSource = stopAlarmInt,
                         indication = null,
                         onClick = {
@@ -2003,6 +2179,7 @@ private fun FocusCollapsedMiniPlayer(
                     .expressivePressScale(playPauseInt, 0.90f)
                     .clip(CircleShape)
                     .clickable(
+                        enabled = interactive,
                         interactionSource = playPauseInt,
                         indication = null,
                         onClick = {
@@ -2026,6 +2203,7 @@ private fun FocusCollapsedMiniPlayer(
                     .expressivePressScale(skipInt, 0.90f)
                     .clip(CircleShape)
                     .clickable(
+                        enabled = interactive,
                         interactionSource = skipInt,
                         indication = null,
                         onClick = {
@@ -2046,12 +2224,11 @@ private fun FocusCollapsedMiniPlayer(
 }
 
 @Composable
-private fun FocusFullScreenTimerOverlay(
+private fun FocusFullScreenTimerContent(
     state: PomodoroActiveState,
     ambientIsPlaying: Boolean,
     nowMillisProvider: () -> Long,
-    progressAnim: Animatable<Float, *>,
-    screenHeightPx: Float,
+    interactive: Boolean,
     onCollapse: () -> Unit,
     onOpenAmbientSounds: () -> Unit,
     onReset: () -> Unit,
@@ -2066,8 +2243,6 @@ private fun FocusFullScreenTimerOverlay(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val safeHeightPx = screenHeightPx.coerceAtLeast(1f)
     val now = nowMillisProvider()
 
     val currentSeg = state.currentSegment
@@ -2117,444 +2292,402 @@ private fun FocusFullScreenTimerOverlay(
         label = "fullSessionBar"
     )
 
-    val currentOnCollapse by rememberUpdatedState(onCollapse)
-
-    Box(
+    Column(
         modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                val p = progressAnim.value.coerceIn(0f, 1f)
-                translationY = (1f - p) * safeHeightPx
-                alpha = (p * 1.15f).coerceIn(0f, 1f)
-            }
-            .background(NothingColors.Black)
-            .pointerInput(safeHeightPx) {
-                val velocityTracker = VelocityTracker()
-                detectVerticalDragGestures(
-                    onDragStart = { velocityTracker.resetTracking() },
-                    onVerticalDrag = { change, dragAmount ->
-                        val next = (progressAnim.value - dragAmount / safeHeightPx).coerceIn(0f, 1f)
-                        if (dragAmount > 0f || progressAnim.value < 0.999f) {
-                            change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            scope.launch { progressAnim.snapTo(next) }
-                        }
-                    },
-                    onDragEnd = {
-                        val vy = velocityTracker.calculateVelocity().y
-                        if (vy > 600f || progressAnim.value < 0.78f) {
-                            currentOnCollapse()
-                        } else {
-                            scope.launch {
-                                progressAnim.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(220, easing = NothingMotion.DecelEase)
-                                )
-                            }
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            progressAnim.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(220, easing = NothingMotion.DecelEase)
-                            )
-                        }
-                    }
-                )
-            }
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp)
+            .padding(top = 12.dp, bottom = 32.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .padding(top = 12.dp, bottom = 32.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
-            ) {
-                val collapseInt = remember { MutableInteractionSource() }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .expressivePressScale(collapseInt, 0.92f)
-                        .clip(CircleShape)
-                        .background(NothingColors.Surface2)
-                        .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-                        .clickable(
-                            interactionSource = collapseInt,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onCollapse()
-                            }
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Collapse timer",
-                        tint = NothingColors.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-
+            val collapseInt = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(FULL_PLAYER_DIAL_DIAMETER_DP)
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val radius = size.minDimension / 2f - 5.dp.toPx()
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.16f),
-                            radius = radius,
-                            center = center,
-                            style = Stroke(width = 2.5.dp.toPx())
-                        )
-                        val remainingSweep = (1f - animatedSegProgress).coerceIn(0f, 1f) * 360f
-                        if (remainingSweep > 0.5f && !isCompleted) {
-                            drawArc(
-                                color = if (isRinging) NothingColors.Red else ringColor,
-                                startAngle = -90f,
-                                sweepAngle = if (isRinging) 360f else remainingSweep,
-                                useCenter = false,
-                                topLeft = Offset(center.x - radius, center.y - radius),
-                                size = Size(radius * 2f, radius * 2f),
-                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                            )
+                    .size(42.dp)
+                    .expressivePressScale(collapseInt, 0.92f)
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface2)
+                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                    .clickable(
+                        enabled = interactive,
+                        interactionSource = collapseInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, false)
+                            onCollapse()
                         }
-                    }
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Collapse timer",
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = clockText,
-                            color = if (isRinging) NothingColors.Red else NothingColors.White,
-                            maxLines = 1,
-                            style = TextStyle(
-                                fontFamily = NothingFonts.DotMatrix,
-                                fontSize = clockFontSize,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = roundText,
-                            color = when {
-                                isRinging -> NothingColors.Red
-                                isBreak -> NothingColors.Yellow
-                                else -> NothingColors.GreyDim
-                            },
-                            maxLines = 1,
-                            style = TextStyle(
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 12.sp,
-                                letterSpacing = 1.1.sp,
-                                fontFeatureSettings = "tnum"
-                            )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(FULL_PLAYER_DIAL_DIAMETER_DP)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = size.minDimension / 2f - 5.dp.toPx()
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.16f),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 2.5.dp.toPx())
+                    )
+                    val remainingSweep = (1f - animatedSegProgress).coerceIn(0f, 1f) * 360f
+                    if (remainingSweep > 0.5f && !isCompleted) {
+                        drawArc(
+                            color = if (isRinging) NothingColors.Red else ringColor,
+                            startAngle = -90f,
+                            sweepAngle = if (isRinging) 360f else remainingSweep,
+                            useCenter = false,
+                            topLeft = Offset(center.x - radius, center.y - radius),
+                            size = Size(radius * 2f, radius * 2f),
+                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
                 }
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = state.label,
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = NothingColors.White,
+                        text = clockText,
+                        color = if (isRinging) NothingColors.Red else NothingColors.White,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        style = TextStyle(
+                            fontFamily = NothingFonts.DotMatrix,
+                            fontSize = clockFontSize,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = formatActiveSubtitle(state),
-                        color = NothingColors.TextDim,
+                        text = roundText,
+                        color = when {
+                            isRinging -> NothingColors.Red
+                            isBreak -> NothingColors.Yellow
+                            else -> NothingColors.GreyDim
+                        },
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = TextStyle(
                             fontFamily = NothingFonts.Mono,
                             fontSize = 12.sp,
+                            letterSpacing = 1.1.sp,
                             fontFeatureSettings = "tnum"
                         )
                     )
                 }
+            }
+        }
 
-                Spacer(Modifier.width(14.dp))
-
-                val musicInt = remember { MutableInteractionSource() }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .expressivePressScale(musicInt, 0.92f)
-                        .clip(CircleShape)
-                        .background(if (ambientIsPlaying) NothingColors.White else NothingColors.Surface2)
-                        .border(
-                            1.dp,
-                            if (ambientIsPlaying) NothingColors.White else NothingColors.HairlineStrong,
-                            CircleShape
-                        )
-                        .clickable(
-                            interactionSource = musicInt,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onOpenAmbientSounds()
-                            }
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = "Ambient sounds",
-                        tint = if (ambientIsPlaying) NothingColors.Black else NothingColors.White,
-                        modifier = Modifier.size(22.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.label,
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NothingColors.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = formatActiveSubtitle(state),
+                    color = NothingColors.TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum"
                     )
-                }
+                )
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.width(14.dp))
 
-            Canvas(
+            val musicInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(20.dp)
+                    .size(46.dp)
+                    .expressivePressScale(musicInt, 0.92f)
+                    .clip(CircleShape)
+                    .background(if (ambientIsPlaying) NothingColors.White else NothingColors.Surface2)
+                    .border(
+                        1.dp,
+                        if (ambientIsPlaying) NothingColors.White else NothingColors.HairlineStrong,
+                        CircleShape
+                    )
+                    .clickable(
+                        enabled = interactive,
+                        interactionSource = musicInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, false)
+                            onOpenAmbientSounds()
+                        }
+                    )
             ) {
-                val trackH = 3.5.dp.toPx()
-                val knobR = 6.dp.toPx()
-                val cy = size.height / 2f
-                val usableW = (size.width - knobR * 2f).coerceAtLeast(1f)
-                val fillX = knobR + usableW * animatedSessionProgress
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = "Ambient sounds",
+                    tint = if (ambientIsPlaying) NothingColors.Black else NothingColors.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
 
+        Spacer(Modifier.height(22.dp))
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp)
+        ) {
+            val trackH = 3.5.dp.toPx()
+            val knobR = 6.dp.toPx()
+            val cy = size.height / 2f
+            val usableW = (size.width - knobR * 2f).coerceAtLeast(1f)
+            val fillX = knobR + usableW * animatedSessionProgress
+
+            drawLine(
+                color = Color.White.copy(alpha = 0.18f),
+                start = Offset(knobR, cy),
+                end = Offset(size.width - knobR, cy),
+                strokeWidth = trackH,
+                cap = StrokeCap.Round
+            )
+            if (fillX > knobR) {
                 drawLine(
-                    color = Color.White.copy(alpha = 0.18f),
+                    color = ringColor,
                     start = Offset(knobR, cy),
-                    end = Offset(size.width - knobR, cy),
+                    end = Offset(fillX, cy),
                     strokeWidth = trackH,
                     cap = StrokeCap.Round
                 )
-                if (fillX > knobR) {
-                    drawLine(
-                        color = ringColor,
-                        start = Offset(knobR, cy),
-                        end = Offset(fillX, cy),
-                        strokeWidth = trackH,
-                        cap = StrokeCap.Round
-                    )
-                }
-                drawCircle(
-                    color = ringColor,
-                    radius = knobR,
-                    center = Offset(fillX, cy)
-                )
             }
+            drawCircle(
+                color = ringColor,
+                radius = knobR,
+                center = Offset(fillX, cy)
+            )
+        }
 
-            Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(6.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = PomodoroSchedule.formatFocusDuration(sessionElapsed),
-                    color = NothingColors.TextDim,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 10.5.sp,
-                        fontFeatureSettings = "tnum"
-                    )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = PomodoroSchedule.formatFocusDuration(sessionElapsed),
+                color = NothingColors.TextDim,
+                style = TextStyle(
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum"
                 )
+            )
 
-                if (!isRinging && !isCompleted) {
-                    val plusInt = remember { MutableInteractionSource() }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .height(26.dp)
-                            .expressivePressScale(plusInt, 0.94f)
-                            .clip(CircleShape)
-                            .background(NothingColors.Surface1)
-                            .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-                            .clickable(
-                                interactionSource = plusInt,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context, false)
-                                    onAddOneMinute()
-                                }
-                            )
-                            .padding(horizontal = 12.dp)
-                    ) {
-                        Text(
-                            text = "+1m",
-                            color = NothingColors.White,
-                            style = TextStyle(
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            )
+            if (!isRinging && !isCompleted) {
+                val plusInt = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .height(26.dp)
+                        .expressivePressScale(plusInt, 0.94f)
+                        .clip(CircleShape)
+                        .background(NothingColors.Surface1)
+                        .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                        .clickable(
+                            enabled = interactive,
+                            interactionSource = plusInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, false)
+                                onAddOneMinute()
+                            }
                         )
-                    }
-                }
-
-                Text(
-                    text = if (isCompleted) "0m" else "-${PomodoroSchedule.formatRemainingMillisCompact(totalRemaining)}",
-                    color = NothingColors.TextDim,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 10.5.sp,
-                        fontFeatureSettings = "tnum"
-                    )
-                )
-            }
-
-            Spacer(Modifier.height(28.dp))
-
-            when {
-                isRinging -> {
-                    if (state.ringReason.isNotBlank()) {
-                        Text(
-                            text = state.ringReason,
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 13.5.sp,
-                            color = NothingColors.GreyDim,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 16.dp)
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        NothingPillButton(
-                            text = "End",
-                            style = NothingButtonStyle.GHOST_HAIRLINE,
-                            height = 50.dp,
-                            onClick = onStop,
-                            modifier = Modifier.weight(0.36f)
-                        )
-                        NothingPillButton(
-                            text = if (state.finishSessionAfterRing) "Stop alarm" else "Stop alarm & continue",
-                            style = NothingButtonStyle.DESTRUCTIVE_RED,
-                            height = 50.dp,
-                            strongHaptic = true,
-                            onClick = onStopRingAdvance,
-                            modifier = Modifier.weight(0.64f)
-                        )
-                    }
-                }
-                isCompleted -> {
+                        .padding(horizontal = 12.dp)
+                ) {
                     Text(
-                        text = "${PomodoroSchedule.formatCompactDuration(state.effectiveTotalMinutes)} session complete",
+                        text = "+1m",
+                        color = NothingColors.White,
+                        style = TextStyle(
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        )
+                    )
+                }
+            }
+
+            Text(
+                text = if (isCompleted) "0m" else "-${PomodoroSchedule.formatRemainingMillisCompact(totalRemaining)}",
+                color = NothingColors.TextDim,
+                style = TextStyle(
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum"
+                )
+            )
+        }
+
+        Spacer(Modifier.height(28.dp))
+
+        when {
+            isRinging -> {
+                if (state.ringReason.isNotBlank()) {
+                    Text(
+                        text = state.ringReason,
                         fontFamily = NothingFonts.Sans,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         color = NothingColors.GreyDim,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 16.dp)
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        NothingPillButton(
-                            text = "Done",
-                            style = NothingButtonStyle.GHOST_HAIRLINE,
-                            height = 50.dp,
-                            onClick = onDoneCompleted,
-                            modifier = Modifier.weight(0.45f)
-                        )
-                        NothingPillButton(
-                            text = "Restart",
-                            style = NothingButtonStyle.PRIMARY_INVERTED,
-                            height = 50.dp,
-                            strongHaptic = true,
-                            onClick = onRestart,
-                            modifier = Modifier.weight(0.55f)
-                        )
-                    }
                 }
-                else -> {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        FullPlayerCircleButton(
-                            icon = Icons.Rounded.Replay,
-                            contentDescription = "Reset session",
-                            diameter = 54.dp,
-                            iconSize = 23.dp,
-                            containerColor = NothingColors.Surface2,
-                            borderColor = NothingColors.HairlineStrong,
-                            iconTint = NothingColors.White,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onReset()
-                            }
-                        )
-                        FullPlayerCircleButton(
-                            icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isRunning) "Pause" else "Resume",
-                            diameter = 68.dp,
-                            iconSize = 32.dp,
-                            containerColor = NothingColors.White,
-                            borderColor = NothingColors.White,
-                            iconTint = NothingColors.Black,
-                            onClick = {
-                                performCrispHaptic(context, strong = true)
-                                if (isRunning) onPause() else onResume()
-                            }
-                        )
-                        FullPlayerCircleButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = "Skip segment",
-                            diameter = 54.dp,
-                            iconSize = 25.dp,
-                            containerColor = NothingColors.Surface2,
-                            borderColor = NothingColors.HairlineStrong,
-                            iconTint = NothingColors.White,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onSkip()
-                            }
-                        )
-                        FullPlayerCircleButton(
-                            icon = Icons.Rounded.Stop,
-                            contentDescription = "Stop session",
-                            diameter = 54.dp,
-                            iconSize = 23.dp,
-                            containerColor = NothingColors.Surface2,
-                            borderColor = NothingColors.Red.copy(alpha = 0.65f),
-                            iconTint = NothingColors.Red,
-                            onClick = {
-                                performCrispHaptic(context, strong = true)
-                                onStop()
-                            }
-                        )
-                    }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    NothingPillButton(
+                        text = "End",
+                        style = NothingButtonStyle.GHOST_HAIRLINE,
+                        height = 50.dp,
+                        onClick = { if (interactive) onStop() },
+                        modifier = Modifier.weight(0.36f)
+                    )
+                    NothingPillButton(
+                        text = if (state.finishSessionAfterRing) "Stop alarm" else "Stop alarm & continue",
+                        style = NothingButtonStyle.DESTRUCTIVE_RED,
+                        height = 50.dp,
+                        strongHaptic = true,
+                        onClick = { if (interactive) onStopRingAdvance() },
+                        modifier = Modifier.weight(0.64f)
+                    )
+                }
+            }
+            isCompleted -> {
+                Text(
+                    text = "${PomodoroSchedule.formatCompactDuration(state.effectiveTotalMinutes)} session complete",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 14.sp,
+                    color = NothingColors.GreyDim,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    NothingPillButton(
+                        text = "Done",
+                        style = NothingButtonStyle.GHOST_HAIRLINE,
+                        height = 50.dp,
+                        onClick = { if (interactive) onDoneCompleted() },
+                        modifier = Modifier.weight(0.45f)
+                    )
+                    NothingPillButton(
+                        text = "Restart",
+                        style = NothingButtonStyle.PRIMARY_INVERTED,
+                        height = 50.dp,
+                        strongHaptic = true,
+                        onClick = { if (interactive) onRestart() },
+                        modifier = Modifier.weight(0.55f)
+                    )
+                }
+            }
+            else -> {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FullPlayerCircleButton(
+                        icon = Icons.Rounded.Replay,
+                        contentDescription = "Reset session",
+                        diameter = FULL_PLAYER_CONTROL_DIAMETER_DP,
+                        iconSize = FULL_PLAYER_CONTROL_ICON_DP,
+                        containerColor = NothingColors.Surface2,
+                        borderColor = NothingColors.HairlineStrong,
+                        iconTint = NothingColors.White,
+                        enabled = interactive,
+                        onClick = {
+                            performCrispHaptic(context, false)
+                            onReset()
+                        }
+                    )
+                    FullPlayerCircleButton(
+                        icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isRunning) "Pause" else "Resume",
+                        diameter = FULL_PLAYER_CONTROL_DIAMETER_DP,
+                        iconSize = FULL_PLAYER_CONTROL_ICON_DP,
+                        containerColor = NothingColors.White,
+                        borderColor = NothingColors.White,
+                        iconTint = NothingColors.Black,
+                        enabled = interactive,
+                        onClick = {
+                            performCrispHaptic(context, strong = true)
+                            if (isRunning) onPause() else onResume()
+                        }
+                    )
+                    FullPlayerCircleButton(
+                        icon = Icons.Rounded.SkipNext,
+                        contentDescription = "Skip segment",
+                        diameter = FULL_PLAYER_CONTROL_DIAMETER_DP,
+                        iconSize = FULL_PLAYER_CONTROL_ICON_DP,
+                        containerColor = NothingColors.Surface2,
+                        borderColor = NothingColors.HairlineStrong,
+                        iconTint = NothingColors.White,
+                        enabled = interactive,
+                        onClick = {
+                            performCrispHaptic(context, false)
+                            onSkip()
+                        }
+                    )
+                    FullPlayerCircleButton(
+                        icon = Icons.Rounded.Stop,
+                        contentDescription = "Stop session",
+                        diameter = FULL_PLAYER_CONTROL_DIAMETER_DP,
+                        iconSize = FULL_PLAYER_CONTROL_ICON_DP,
+                        containerColor = NothingColors.Surface2,
+                        borderColor = NothingColors.Red.copy(alpha = 0.65f),
+                        iconTint = NothingColors.Red,
+                        enabled = interactive,
+                        onClick = {
+                            performCrispHaptic(context, strong = true)
+                            onStop()
+                        }
+                    )
                 }
             }
         }
@@ -2570,6 +2703,7 @@ private fun FullPlayerCircleButton(
     containerColor: Color,
     borderColor: Color,
     iconTint: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val intSrc = remember { MutableInteractionSource() }
@@ -2582,6 +2716,7 @@ private fun FullPlayerCircleButton(
             .background(containerColor)
             .border(1.dp, borderColor, CircleShape)
             .clickable(
+                enabled = enabled,
                 interactionSource = intSrc,
                 indication = null,
                 onClick = onClick
@@ -3933,7 +4068,6 @@ fun FocusTimersSidePanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val presets by pomodoroManager.presets.collectAsStateWithLifecycle()
-    val pinnedPresetIds by pomodoroManager.pinnedPresetIds.collectAsStateWithLifecycle()
     val activeState by pomodoroManager.activeState.collectAsStateWithLifecycle()
     var openPresetId by remember { mutableStateOf<String?>(null) }
 
@@ -4221,7 +4355,6 @@ fun FocusTimersSidePanel(
                                         preset = preset,
                                         isActive = isActive,
                                         isRunning = isRunning,
-                                        isPinned = preset.id in pinnedPresetIds,
                                         isOpen = openPresetId == preset.id,
                                         onOpenChange = { open ->
                                             openPresetId = if (open) preset.id
@@ -4236,23 +4369,6 @@ fun FocusTimersSidePanel(
                                             } else {
                                                 performCrispHaptic(context, false)
                                                 onEditTimer(preset)
-                                            }
-                                        },
-                                        onTogglePin = {
-                                            openPresetId = null
-                                            when (pomodoroManager.togglePin(preset.id)) {
-                                                PomodoroManager.PinToggleResult.PINNED,
-                                                PomodoroManager.PinToggleResult.UNPINNED -> {
-                                                    performCrispHaptic(context, strong = false)
-                                                }
-                                                PomodoroManager.PinToggleResult.LIMIT_REACHED -> {
-                                                    performCrispHaptic(context, strong = true)
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Max 3 timers pinned — hold one on Focus to unpin",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
                                             }
                                         },
                                         onTogglePlayPause = {
@@ -4334,13 +4450,11 @@ private fun SwipeableMinimalTimerTile(
     preset: PomodoroPreset,
     isActive: Boolean,
     isRunning: Boolean,
-    isPinned: Boolean,
     isOpen: Boolean,
     onOpenChange: (Boolean) -> Unit,
     topCorner: Dp,
     bottomCorner: Dp,
     onEdit: () -> Unit,
-    onTogglePin: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -4634,29 +4748,6 @@ private fun SwipeableMinimalTimerTile(
             }
 
             Spacer(Modifier.width(10.dp))
-
-            // Pin/Unpin standalone icon toggle right beside Play/Pause (filled when pinned, outlined when unpinned)
-            val pinInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(38.dp)
-                    .expressivePressScale(pinInt, 0.90f)
-                    .clickable(
-                        interactionSource = pinInt,
-                        indication = null,
-                        onClick = onTogglePin
-                    )
-            ) {
-                Icon(
-                    imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                    contentDescription = if (isPinned) "Unpin from Focus" else "Pin to Focus",
-                    tint = if (isPinned) NothingColors.White else NothingColors.TextDim,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Spacer(Modifier.width(8.dp))
 
             // Circular Play/Pause control on the right
             val playInt = remember { MutableInteractionSource() }

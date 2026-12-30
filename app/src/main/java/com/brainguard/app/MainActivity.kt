@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +60,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -236,6 +238,8 @@ private fun BrainGuardRoot(
     var showFocusAddDialog by remember { mutableStateOf(false) }
     var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
     var isFocusOverlayOpen by remember { mutableStateOf(false) }
+    val focusPlayerProgress = remember { Animatable(0f) }
+    val focusAmbientProgress = remember { Animatable(0f) }
     var expandFocusTimerTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(bottomNotice) {
@@ -625,6 +629,8 @@ private fun BrainGuardRoot(
                                         onOpenTimersPanel = { focusPanelController.open() },
                                         focusPromptSeed = focusPromptSeed,
                                         expandTimerRequestCount = expandFocusTimerTrigger,
+                                        playerExpandProgress = focusPlayerProgress,
+                                        ambientExpandProgress = focusAmbientProgress,
                                         onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen },
                                         onAddTimer = { showFocusAddDialog = true },
                                         onEditTimer = { preset -> editingFocusPreset = preset }
@@ -683,35 +689,19 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Clean flat docked AMOLED bottom navigation bar (hidden cleanly behind full-screen Focus overlays)
-                        val showBottomDock = !(selectedTab == MainTab.FOCUS && isFocusOverlayOpen)
-                        AnimatedVisibility(
-                            visible = showBottomDock,
-                            enter = slideInVertically(
-                                animationSpec = tween(
-                                    durationMillis = NothingMotion.EXPAND_MS,
-                                    easing = NothingMotion.DecelEase
-                                ),
-                                initialOffsetY = { it }
-                            ) + fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = NothingMotion.FAST_MS,
-                                    easing = NothingMotion.DecelEase
-                                )
-                            ),
-                            exit = slideOutVertically(
-                                animationSpec = tween(
-                                    durationMillis = NothingMotion.CROSSFADE_MS,
-                                    easing = NothingMotion.StandardEase
-                                ),
-                                targetOffsetY = { it }
-                            ) + fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = NothingMotion.FAST_MS,
-                                    easing = NothingMotion.StandardEase
-                                )
-                            ),
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                        // Clean flat docked AMOLED bottom navigation bar synced smoothly to Focus player expansion
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .graphicsLayer {
+                                    val hideP = if (selectedTab == MainTab.FOCUS) {
+                                        maxOf(focusPlayerProgress.value, focusAmbientProgress.value).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    translationY = hideP * size.height
+                                    alpha = (1f - hideP * 1.15f).coerceIn(0f, 1f)
+                                }
                         ) {
                             BrainBottomNavBar(
                                 selectedTab = selectedTab,
