@@ -1,6 +1,7 @@
 package com.brainguard.app.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "daily_stats")
@@ -38,7 +39,11 @@ data class BlockRuleEntity(
  * Bucketed app selection — replaces the old "alwaysBlock" table.
  * Each app belongs to either STRICT_MODE or SLEEP_WINDOW (or both independently).
  */
-@Entity(tableName = "bucketed_blocked_apps", primaryKeys = ["packageName", "bucket"])
+@Entity(
+    tableName = "bucketed_blocked_apps",
+    primaryKeys = ["packageName", "bucket"],
+    indices = [Index(value = ["bucket", "appLabel"])]
+)
 data class BlockedAppEntity(
     val packageName: String,
     val bucket: AppBucket,

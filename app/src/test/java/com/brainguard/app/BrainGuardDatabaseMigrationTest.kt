@@ -255,4 +255,221 @@ class BrainGuardDatabaseMigrationTest {
             }
         }
     }
+
+    private fun createV2SchemaAndSeed(conn: Connection) {
+        conn.createStatement().use { st ->
+            st.execute(
+                """
+                CREATE TABLE `daily_stats` (
+                    `epochDay` INTEGER NOT NULL,
+                    `totalReels` INTEGER NOT NULL,
+                    `dailyLimitSnapshot` INTEGER NOT NULL,
+                    `usedFreeze` INTEGER NOT NULL,
+                    PRIMARY KEY(`epochDay`)
+                )
+                """.trimIndent()
+            )
+            st.execute(
+                """
+                CREATE TABLE `platform_counts` (
+                    `epochDay` INTEGER NOT NULL,
+                    `platformKey` TEXT NOT NULL,
+                    `count` INTEGER NOT NULL,
+                    PRIMARY KEY(`epochDay`, `platformKey`)
+                )
+                """.trimIndent()
+            )
+            st.execute(
+                """
+                CREATE TABLE `block_rules` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `label` TEXT NOT NULL,
+                    `type` TEXT NOT NULL,
+                    `scope` TEXT NOT NULL,
+                    `enabled` INTEGER NOT NULL,
+                    `startMinute` INTEGER NOT NULL,
+                    `endMinute` INTEGER NOT NULL,
+                    `daysMask` INTEGER NOT NULL,
+                    `reelLimit` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            st.execute(
+                """
+                CREATE TABLE `bucketed_blocked_apps` (
+                    `packageName` TEXT NOT NULL,
+                    `bucket` TEXT NOT NULL,
+                    `appLabel` TEXT NOT NULL,
+                    PRIMARY KEY(`packageName`, `bucket`)
+                )
+                """.trimIndent()
+            )
+
+            st.execute("INSERT INTO `daily_stats` VALUES (20001, 7, 10, 0)")
+            st.execute("INSERT INTO `daily_stats` VALUES (20002, 12, 10, 1)")
+            st.execute("INSERT INTO `platform_counts` VALUES (20001, 'instagram', 4)")
+            st.execute("INSERT INTO `platform_counts` VALUES (20001, 'youtube', 3)")
+            st.execute("INSERT INTO `block_rules` VALUES (1, 'Daily reel limit', 'REEL_CAP', 'REELS_ONLY', 1, 0, 390, 127, 10)")
+            st.execute("INSERT INTO `block_rules` VALUES (2, 'Study block', 'SCHEDULE', 'FULL_APPS', 1, 600, 720, 31, 10)")
+            st.execute("INSERT INTO `bucketed_blocked_apps` VALUES ('com.instagram.android', 'STRICT_MODE', 'Instagram')")
+            st.execute("INSERT INTO `bucketed_blocked_apps` VALUES ('com.instagram.android', 'SLEEP_WINDOW', 'Instagram')")
+            st.execute("INSERT INTO `bucketed_blocked_apps` VALUES ('com.google.android.youtube', 'STRICT_MODE', 'YouTube')")
+        }
+    }
+
+    @Test
+    fun migration2To3_preservesAllRowsAndCreatesCompositeIndex() {
+        assertEquals(2, BrainGuardDatabase.MIGRATION_2_3.startVersion)
+        assertEquals(3, BrainGuardDatabase.MIGRATION_2_3.endVersion)
+
+        withInMemoryDb { conn, supportDb ->
+            createV2SchemaAndSeed(conn)
+
+            BrainGuardDatabase.MIGRATION_2_3.migrate(supportDb)
+            // Also verify idempotency on repeat invocation
+            BrainGuardDatabase.MIGRATION_2_3.migrate(supportDb)
+
+            conn.createStatement().use { st ->
+                // 1. daily_stats preserved verbatim
+                val dailyRows = mutableListOf<String>()
+                st.executeQuery(
+                    "SELECT epochDay, totalReels, dailyLimitSnapshot, usedFreeze FROM daily_stats ORDER BY epochDay"
+                ).use { rs ->
+                    while (rs.next()) {
+                        dailyRows += "${rs.getLong(1)}:${rs.getInt(2)}:${rs.getInt(3)}:${rs.getInt(4)}"
+                    }
+                }
+                assertEquals(listOf("20001:7:10:0", "20002:12:10:1"), dailyRows)
+
+                // 2. platform_counts preserved verbatim
+                val platformRows = mutableListOf<String>()
+                st.executeQuery(
+                    "SELECT epochDay, platformKey, count FROM platform_counts ORDER BY epochDay, platformKey"
+                ).use { rs ->
+                    while (rs.next()) {
+                        platformRows += "${rs.getLong(1)}:${rs.getString(2)}:${rs.getInt(3)}"
+                    }
+                }
+                assertEquals(listOf("20001:instagram:4", "20001:youtube:3"), platformRows)
+
+                // 3. block_rules preserved verbatim
+                val ruleRows = mutableListOf<String>()
+                st.executeQuery(
+                    "SELECT id, label, type, scope, enabled, startMinute, endMinute, daysMask, reelLimit FROM block_rules ORDER BY id"
+                ).use { rs ->
+                    while (rs.next()) {
+                        ruleRows += "${rs.getLong(1)}:${rs.getString(2)}:${rs.getString(3)}:${rs.getString(4)}:${rs.getInt(5)}:${rs.getInt(6)}:${rs.getInt(7)}:${rs.getInt(8)}:${rs.getInt(9)}"
+                    }
+                }
+                assertEquals(
+                    listOf(
+                        "1:Daily reel limit:REEL_CAP:REELS_ONLY:1:0:390:127:10",
+                        "2:Study block:SCHEDULE:FULL_APPS:1:600:720:31:10"
+                    ),
+                    ruleRows
+                )
+
+                // 4. bucketed_blocked_apps preserved verbatim
+                val appRows = mutableListOf<String>()
+                st.executeQuery(
+                    "SELECT packageName, bucket, appLabel FROM bucketed_blocked_apps ORDER BY bucket, appLabel"
+                ).use { rs ->
+                    while (rs.next()) {
+                        appRows += "${rs.getString(1)}:${rs.getString(2)}:${rs.getString(3)}"
+                    }
+                }
+                assertEquals(
+                    listOf(
+                        "com.instagram.android:SLEEP_WINDOW:Instagram",
+                        "com.instagram.android:STRICT_MODE:Instagram",
+                        "com.google.android.youtube:STRICT_MODE:YouTube"
+                    ),
+                    appRows
+                )
+
+                // 5. Composite index exists on (bucket, appLabel) and is non-unique
+                var foundIndex = false
+                var indexUnique = -1
+                st.executeQuery("PRAGMA index_list(`bucketed_blocked_apps`)").use { rs ->
+                    while (rs.next()) {
+                        if (rs.getString("name") == "index_bucketed_blocked_apps_bucket_appLabel") {
+                            foundIndex = true
+                            indexUnique = rs.getInt("unique")
+                        }
+                    }
+                }
+                assertTrue("Expected index_bucketed_blocked_apps_bucket_appLabel to exist", foundIndex)
+                assertEquals(0, indexUnique)
+
+                val indexColumns = mutableListOf<Pair<Int, String>>()
+                st.executeQuery("PRAGMA index_info(`index_bucketed_blocked_apps_bucket_appLabel`)").use { rs ->
+                    while (rs.next()) {
+                        indexColumns += rs.getInt("seqno") to rs.getString("name")
+                    }
+                }
+                assertEquals(
+                    listOf("bucket", "appLabel"),
+                    indexColumns.sortedBy { it.first }.map { it.second }
+                )
+            }
+        }
+    }
+
+    @Test
+    fun exportedSchemaV3_matchesMigratedTablesAndIndices() {
+        val schemaFile = listOf(
+            File("schemas/com.brainguard.app.data.BrainGuardDatabase/3.json"),
+            File("app/schemas/com.brainguard.app.data.BrainGuardDatabase/3.json")
+        ).firstOrNull { it.exists() }
+        assertTrue(
+            "Expected exported Room schema at app/schemas/com.brainguard.app.data.BrainGuardDatabase/3.json",
+            schemaFile != null
+        )
+
+        val root = JsonParser.parseString(schemaFile!!.readText()).asJsonObject
+        val dbObj = root.getAsJsonObject("database")
+        assertEquals(3, dbObj.get("version").asInt)
+
+        val entitiesByTable = dbObj.getAsJsonArray("entities").associate { el ->
+            val obj = el.asJsonObject
+            obj.get("tableName").asString to obj
+        }
+
+        withInMemoryDb { conn, supportDb ->
+            createV2SchemaAndSeed(conn)
+            BrainGuardDatabase.MIGRATION_2_3.migrate(supportDb)
+
+            for ((tableName, entityObj) in entitiesByTable) {
+                val expectedIndices = entityObj.getAsJsonArray("indices").associate { idxEl ->
+                    val idx = idxEl.asJsonObject
+                    val name = idx.get("name").asString
+                    val unique = idx.get("unique").asBoolean
+                    val cols = idx.getAsJsonArray("columnNames").map { it.asString }
+                    name to (unique to cols)
+                }
+
+                val actualIndices = mutableMapOf<String, Pair<Boolean, List<String>>>()
+                conn.createStatement().use { st ->
+                    val found = mutableListOf<Pair<String, Boolean>>()
+                    st.executeQuery("PRAGMA index_list(`$tableName`)").use { rs ->
+                        while (rs.next()) {
+                            if (rs.getString("origin") == "c") {
+                                found += rs.getString("name") to (rs.getInt("unique") == 1)
+                            }
+                        }
+                    }
+                    for ((idxName, isUnique) in found) {
+                        val cols = mutableListOf<Pair<Int, String>>()
+                        st.executeQuery("PRAGMA index_info(`$idxName`)").use { rs ->
+                            while (rs.next()) {
+                                cols += rs.getInt("seqno") to rs.getString("name")
+                            }
+                        }
+                        actualIndices[idxName] = isUnique to cols.sortedBy { it.first }.map { it.second }
+                    }
+                }
+                assertEquals("Indices mismatch for table $tableName", expectedIndices, actualIndices)
+            }
+        }
+    }
 }

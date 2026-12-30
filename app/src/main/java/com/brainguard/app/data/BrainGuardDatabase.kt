@@ -36,7 +36,7 @@ class Converters {
         BlockRuleEntity::class,
         BlockedAppEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -72,6 +72,18 @@ abstract class BrainGuardDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless v2 -> v3 migration:
+         * - Adds composite index on bucketed_blocked_apps(bucket, appLabel) to cover observeAppsForBucket
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bucketed_blocked_apps_bucket_appLabel` ON `bucketed_blocked_apps` (`bucket`, `appLabel`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): BrainGuardDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -79,7 +91,7 @@ abstract class BrainGuardDatabase : RoomDatabase() {
                     BrainGuardDatabase::class.java,
                     "brainguard.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
