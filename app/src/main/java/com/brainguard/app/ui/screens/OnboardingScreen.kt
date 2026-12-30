@@ -177,15 +177,6 @@ fun OnboardingScreen(
                     color = NothingColors.White,
                     textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Quiet attention. Count Reels & Shorts, lock distractions, and focus cleanly.",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 13.5.sp,
-                    color = NothingColors.GreyDim,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
 
                 Spacer(Modifier.height(16.dp))
 

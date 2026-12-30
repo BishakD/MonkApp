@@ -38,8 +38,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,9 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
@@ -58,18 +59,29 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brainguard.app.data.DailyStatEntity
 import com.brainguard.app.data.PlatformCountEntity
 import com.brainguard.app.data.StreakSnapshot
 import com.brainguard.app.data.TrackedPlatform
+import com.brainguard.app.pomodoro.PomodoroManager
+import com.brainguard.app.pomodoro.PomodoroPhase
+import com.brainguard.app.pomodoro.PomodoroSchedule
+import com.brainguard.app.pomodoro.PomodoroStatus
+import com.brainguard.app.pomodoro.liveTodayFocusMillis
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingDotSubstrate
 import com.brainguard.app.ui.components.NothingKicker
+import com.brainguard.app.ui.components.NothingSteppedDot
 import com.brainguard.app.ui.components.expressivePressScale
 import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
+import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -392,7 +404,7 @@ fun ProgressScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Bento Row 1: Giant Inverted Solid White CIRCLE (Today) + Daily Average Line Chart
+            // Bento Row 1: Giant Inverted Solid White CIRCLE (Today) + Today's Focus Time Tile
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -444,27 +456,13 @@ fun ProgressScreen(
                     }
                 }
 
-                // Daily avg card with matching average-line-over-7-days chart
-                BentoShapeCard(
-                    title = "Daily avg",
-                    subtitle = "$weekDailyAvg / day",
+                // Today's Focus Time tile matching the exact Daily avg geometry, surface, and hairline border
+                TodayFocusTimeTile(
                     shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1f)
-                ) {
-                    DailyAverageLineChart(
-                        values = weekCounts,
-                        isFutureFlags = weekFutureFlags,
-                        average = weekDailyAvg,
-                        limit = dailyLimit,
-                        maxScale = maxScale,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(top = 12.dp, bottom = 2.dp)
-                    )
-                }
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -747,115 +745,165 @@ private fun BentoShapeCard(
 }
 
 /**
- * Clean Nothing OS Daily Average chart:
- * 7 vertical hairline day bars with a solid horizontal line marking the daily average
- * (and a subtle solid red cap line for context).
+ * Minimal Nothing OS Today's Focus Time bento tile:
+ * Same geometry, #141414 surface, 26.dp radius, and 1.dp hairline border as the former Daily avg tile.
+ * Collects PomodoroManager flows locally so minute ticks while a FOCUS segment runs only recompose this tile.
  */
 @Composable
-private fun DailyAverageLineChart(
-    values: List<Int>,
-    isFutureFlags: List<Boolean>,
-    average: Int,
-    limit: Int,
-    maxScale: Int,
+private fun TodayFocusTimeTile(
+    shape: RoundedCornerShape,
     modifier: Modifier = Modifier
 ) {
-    androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier) {
-        val safeMax = maxScale.coerceAtLeast(1).toFloat()
-        val padTop = 6.dp
-        val padBottom = 6.dp
-        val plotH = (maxHeight - padTop - padBottom).coerceAtLeast(1.dp)
-        val baseYDp = padTop + plotH
-        val limitFrac = (limit.toFloat() / safeMax).coerceIn(0f, 1f)
-        val limitYDp = baseYDp - plotH * limitFrac
-        val labelHeightDp = 12.dp
-        val labelOffsetY = if (limitYDp >= labelHeightDp + 1.dp) {
-            limitYDp - labelHeightDp - 1.dp
-        } else {
-            limitYDp + 2.dp
+    val context = LocalContext.current
+    val pomodoroManager = remember(context) { PomodoroManager.getInstance(context) }
+    val storedTodayMillis by pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
+    val activeState by pomodoroManager.activeState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    DisposableEffect(lifecycleOwner, pomodoroManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pomodoroManager.refreshTodayFocusDay()
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isRunningFocus = activeState?.status == PomodoroStatus.RUNNING &&
+        activeState?.currentSegment?.phase == PomodoroPhase.FOCUS
+
+    LaunchedEffect(
+        storedTodayMillis,
+        activeState?.status,
+        activeState?.segmentIndex,
+        activeState?.focusRunStartedAtMillis,
+        activeState?.extraSegmentMillis
+    ) {
+        nowMillis = System.currentTimeMillis()
+        if (!isRunningFocus) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            val live = liveTodayFocusMillis(storedTodayMillis, activeState, now)
+            val remainder = live % 60_000L
+            // Sleep right until the next whole-minute boundary to avoid needless recomposition.
+            val waitMs = (60_000L - remainder).coerceIn(1_000L, 60_000L) + 100L
+            delay(waitMs)
+        }
+    }
+
+    val displayMillis = liveTodayFocusMillis(storedTodayMillis, activeState, nowMillis)
+    val formatted = PomodoroSchedule.formatFocusDuration(displayMillis)
+    val heroFontSize = when {
+        formatted.length >= 7 -> 26.sp
+        formatted.length >= 6 -> 30.sp
+        formatted.length >= 4 -> 35.sp
+        else -> 42.sp
+    }
+    val focusedMinutes = (displayMillis.coerceAtLeast(0L) / 60_000L).toInt()
+    val totalDots = 8
+    // Subtle monochrome rhythm bar: 1 lit dot per 15 minutes focused (max 2h = 8 dots).
+    val litDots = (focusedMinutes / 15).coerceIn(0, totalDots)
+
+    Column(
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier
+            .clip(shape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.Hairline, shape)
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Focus time",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = NothingColors.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (isRunningFocus) {
+                NothingSteppedDot(
+                    color = NothingColors.White,
+                    size = 5.dp,
+                    pulsing = true
+                )
+            }
         }
 
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cols = values.size.coerceAtLeast(1)
-            val padTopPx = padTop.toPx()
-            val padBottomPx = padBottom.toPx()
-            val plotHPx = (size.height - padTopPx - padBottomPx).coerceAtLeast(1f)
-            val colW = size.width / cols
-            val barW = (colW * 0.28f).coerceIn(3.dp.toPx(), 7.dp.toPx())
-
-            // Baseline
-            val baseY = padTopPx + plotHPx
-            drawLine(
-                color = NothingColors.White.copy(alpha = 0.14f),
-                start = Offset(0f, baseY),
-                end = Offset(size.width, baseY),
-                strokeWidth = 1.dp.toPx()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = formatted,
+                fontFamily = NothingFonts.DotMatrix,
+                fontSize = heroFontSize,
+                lineHeight = heroFontSize,
+                fontWeight = FontWeight.Medium,
+                color = NothingColors.White,
+                maxLines = 1,
+                softWrap = false,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
 
-            // Subtle solid red daily cap reference line
-            val limitY = baseY - limitFrac * plotHPx
-            drawLine(
-                color = NothingColors.Red.copy(alpha = 0.65f),
-                start = Offset(0f, limitY),
-                end = Offset(size.width, limitY),
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
+            Spacer(Modifier.height(10.dp))
 
-            // 7 subtle vertical day bars
-            for (i in 0 until cols) {
-                val isFuture = isFutureFlags.getOrElse(i) { false }
-                val v = if (isFuture) 0 else values[i]
-                val h = (v.toFloat() / safeMax).coerceIn(0f, 1f) * plotHPx
-                val left = i * colW + (colW - barW) / 2f
-                if (h > 1.dp.toPx()) {
-                    drawRoundRect(
-                        color = NothingColors.White.copy(alpha = 0.24f),
-                        topLeft = Offset(left, baseY - h),
-                        size = Size(barW, h),
-                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-                    )
-                } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+            ) {
+                val cy = size.height / 2f
+                val r = 2.dp.toPx()
+                val usableW = (size.width - r * 2f).coerceAtLeast(1f)
+                val step = usableW / (totalDots - 1).coerceAtLeast(1)
+                for (i in 0 until totalDots) {
+                    val lit = i < litDots
                     drawCircle(
-                        color = NothingColors.White.copy(alpha = if (isFuture) 0.06f else 0.18f),
-                        radius = barW * 0.42f,
-                        center = Offset(left + barW / 2f, baseY - barW * 0.7f)
+                        color = if (lit) NothingColors.White else NothingColors.White.copy(alpha = 0.14f),
+                        radius = if (lit) r else r * 0.85f,
+                        center = Offset(r + i * step, cy)
                     )
                 }
             }
 
-            // Bold white solid horizontal average line across the week + endpoint dot
-            val avgY = baseY - (average.toFloat() / safeMax).coerceIn(0f, 1f) * plotHPx
-            drawLine(
-                color = NothingColors.White,
-                start = Offset(0f, avgY),
-                end = Offset(size.width - 5.dp.toPx(), avgY),
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawCircle(
-                color = NothingColors.White,
-                radius = 3.5.dp.toPx(),
-                center = Offset(size.width - 3.5.dp.toPx(), avgY)
-            )
-        }
+            Spacer(Modifier.height(8.dp))
 
-        // Crisp monospace cap threshold label right-aligned beside the red reference line
-        Text(
-            text = "CAP $limit",
-            fontFamily = NothingFonts.Mono,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
-            color = NothingColors.Red.copy(alpha = 0.90f),
-            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-            maxLines = 1,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = labelOffsetY.coerceAtLeast(0.dp))
-                .background(NothingColors.Surface1.copy(alpha = 0.80f), RoundedCornerShape(3.dp))
-                .padding(horizontal = 3.dp)
-        )
+            HorizontalDivider(thickness = 0.5.dp, color = NothingColors.Hairline)
+
+            Spacer(Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "TODAY",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    color = NothingColors.TextDim
+                )
+                if (isRunningFocus) {
+                    Text(
+                        text = "LIVE",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 9.sp,
+                        letterSpacing = 1.2.sp,
+                        color = NothingColors.White.copy(alpha = 0.72f)
+                    )
+                }
+            }
+        }
     }
 }
 

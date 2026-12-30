@@ -1087,14 +1087,6 @@ private fun InviteFriendSheet(
                 fontSize = 23.sp,
                 fontWeight = FontWeight.Normal
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Share your code or enter a friend's 8-character code — requests sync automatically in real time.",
-                fontFamily = NothingFonts.Sans,
-                color = NothingColors.GreyDim,
-                fontSize = 13.sp,
-                lineHeight = 18.sp
-            )
 
             Spacer(Modifier.height(16.dp))
 
@@ -1451,16 +1443,6 @@ private fun SignedOutAuthContent(
             color = NothingColors.White,
             fontSize = 23.sp,
             fontWeight = FontWeight.Normal
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "No email, phone, or Google login. Just a unique username and a strong password.",
-            fontFamily = NothingFonts.Sans,
-            color = NothingColors.GreyDim,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 10.dp)
         )
 
         Spacer(Modifier.height(16.dp))
@@ -1841,13 +1823,6 @@ private fun ResetPasswordSheet(
                 color = NothingColors.White,
                 fontSize = 23.sp,
                 fontWeight = FontWeight.Normal
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Enter your username and one-time recovery key to set a new password.",
-                fontFamily = NothingFonts.Sans,
-                color = NothingColors.GreyDim,
-                fontSize = 13.sp
             )
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(

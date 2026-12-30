@@ -145,14 +145,6 @@ fun DailyLimitSheet(
             fontWeight = FontWeight.Normal,
             letterSpacing = 0.sp
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (weeklyLocked) "Locked until $nextAllowedDateText." else "Starts today · Once per week.",
-            fontFamily = NothingFonts.Mono,
-            color = if (weeklyLocked) NothingColors.Red else NothingColors.TextDim,
-            fontSize = 11.sp,
-            letterSpacing = 0.8.sp
-        )
 
         if (strictModeActive && !weeklyLocked) {
             Spacer(Modifier.height(14.dp))
