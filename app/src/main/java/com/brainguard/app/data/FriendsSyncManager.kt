@@ -5,6 +5,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.core.app.NotificationCompat
 import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.BuildConfig
@@ -92,6 +95,32 @@ class FriendsSyncManager(
     private var autoPushJob: Job? = null
     private var realtimePullJob: Job? = null
     private var reconnectAttempt = 0
+
+    private val connectivityManager: ConnectivityManager? by lazy {
+        context.getSystemService(ConnectivityManager::class.java)
+    }
+
+    @Volatile
+    private var hasValidatedNetwork = true
+
+    // Guarded by wsLock to prevent double-unregister crashes
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onNetworkValidatedChanged(checkCapabilitiesValidated(network))
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            onNetworkValidatedChanged(validated)
+        }
+
+        override fun onLost(network: Network) {
+            onNetworkValidatedChanged(checkCurrentValidatedNetwork())
+        }
+    }
 
     @Volatile
     private var isAppInForeground = false
@@ -250,6 +279,7 @@ class FriendsSyncManager(
 
     private fun resetSocketStateLocked(cancelConnectJob: Boolean = true): WebSocket? {
         reconnectAttempt = 0
+        unregisterNetworkCallbackLocked()
         if (cancelConnectJob) {
             wsConnectJob?.cancel()
             wsConnectJob = null
@@ -271,6 +301,77 @@ class FriendsSyncManager(
         val current = webSocket
         webSocket = null
         return current
+    }
+
+    private fun checkCurrentValidatedNetwork(): Boolean {
+        val cm = connectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        return checkCapabilitiesValidated(network)
+    }
+
+    private fun checkCapabilitiesValidated(network: Network): Boolean {
+        val cm = connectivityManager ?: return true
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun registerNetworkCallbackLocked() {
+        if (networkCallbackRegistered) return
+        val cm = connectivityManager ?: return
+        hasValidatedNetwork = checkCurrentValidatedNetwork()
+        runCatching {
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }.onFailure { err ->
+            android.util.Log.w("FriendsSync", "Failed to register network callback: ${err.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallbackLocked() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        val cm = connectivityManager ?: return
+        runCatching {
+            cm.unregisterNetworkCallback(networkCallback)
+        }.onFailure { err ->
+            android.util.Log.w("FriendsSync", "Failed to unregister network callback: ${err.message}")
+        }
+    }
+
+    private fun onNetworkValidatedChanged(validated: Boolean) {
+        val shouldReconnectNow = synchronized(wsLock) {
+            val wasValidated = hasValidatedNetwork
+            hasValidatedNetwork = validated
+            val activeOnFriends = isAppInForeground &&
+                BrainGuardApp.isMainActivityResumed &&
+                onFriendsScreen &&
+                app.authStore.getSession() != null &&
+                app.friendsClient.isConfigured
+            if (validated) {
+                if (!wasValidated && activeOnFriends) {
+                    reconnectAttempt = 0
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    true
+                } else {
+                    false
+                }
+            } else {
+                reconnectJob?.cancel()
+                reconnectJob = null
+                foregroundPollJob?.cancel()
+                foregroundPollJob = null
+                false
+            }
+        }
+        if (shouldReconnectNow) {
+            connectWebSocket()
+            ensureForegroundPolling()
+            scope.launch {
+                pullDashboardNow()
+            }
+        }
     }
 
     fun clearError() {
@@ -573,7 +674,12 @@ class FriendsSyncManager(
                 while (shouldPollFallback()) {
                     delay(FALLBACK_POLL_INTERVAL_MS)
                     if (shouldPollFallback()) {
-                        pullDashboardNow()
+                        val online = checkCurrentValidatedNetwork()
+                        if (online) {
+                            pullDashboardNow()
+                        } else {
+                            onNetworkValidatedChanged(false)
+                        }
                     }
                 }
             }
@@ -586,6 +692,7 @@ class FriendsSyncManager(
         isAppInForeground &&
             BrainGuardApp.isMainActivityResumed &&
             onFriendsScreen &&
+            hasValidatedNetwork &&
             !realtimeConnected &&
             app.authStore.getSession() != null
 
@@ -610,6 +717,8 @@ class FriendsSyncManager(
 
         synchronized(wsLock) {
             if (!shouldKeepSocketOpenLocked()) return
+            registerNetworkCallbackLocked()
+            if (!hasValidatedNetwork) return
             if (webSocket != null || wsConnectJob?.isActive == true) return
             wsConnectJob = scope.launch {
                 val selfJob = kotlin.coroutines.coroutineContext[Job]
@@ -629,6 +738,8 @@ class FriendsSyncManager(
                         } else {
                             null
                         }
+                        registerNetworkCallbackLocked()
+                        if (!hasValidatedNetwork) return@launch
                         activeTopic = topic
 
                         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
@@ -720,9 +831,12 @@ class FriendsSyncManager(
     }
 
     private fun onChannelAuthError(ws: WebSocket) {
-        val shouldHandle = synchronized(wsLock) {
+        val networkOnline = checkCurrentValidatedNetwork()
+        var shouldClose = false
+        var shouldPoll = false
+        synchronized(wsLock) {
             if (webSocket !== ws || !isAppInForeground || !BrainGuardApp.isMainActivityResumed) {
-                return@synchronized false
+                return
             }
             val usedRefresh = app.authStore.getSession()?.refreshToken
             webSocket = null
@@ -732,30 +846,38 @@ class FriendsSyncManager(
             lastSentAccessToken = null
             heartbeatJob?.cancel()
             heartbeatJob = null
-            if (!shouldKeepSocketOpenLocked()) {
+            shouldClose = true
+            hasValidatedNetwork = networkOnline
+            if (!shouldKeepSocketOpenLocked() || !networkOnline) {
                 reconnectJob?.cancel()
                 reconnectJob = null
-                return@synchronized false
+                if (!networkOnline) {
+                    foregroundPollJob?.cancel()
+                    foregroundPollJob = null
+                }
+            } else {
+                reconnectJob?.cancel()
+                val backoffMs = (3_000L * (1L shl reconnectAttempt.coerceAtMost(4))).coerceAtMost(30_000L)
+                reconnectAttempt++
+                reconnectJob = scope.launch {
+                    delay(backoffMs)
+                    app.friendsClient.forceRefreshSession(usedRefresh)
+                    connectWebSocket()
+                }
+                shouldPoll = true
             }
-
-            reconnectJob?.cancel()
-            val backoffMs = (3_000L * (1L shl reconnectAttempt.coerceAtMost(4))).coerceAtMost(30_000L)
-            reconnectAttempt++
-            reconnectJob = scope.launch {
-                delay(backoffMs)
-                app.friendsClient.forceRefreshSession(usedRefresh)
-                connectWebSocket()
-            }
-            true
         }
-        if (shouldHandle) {
+        if (shouldClose) {
             ws.close(1000, "Channel auth error")
+        }
+        if (shouldPoll) {
             ensureForegroundPolling()
         }
     }
 
     private fun onSocketDropped(ws: WebSocket) {
-        val shouldReconnect = synchronized(wsLock) {
+        val networkOnline = checkCurrentValidatedNetwork()
+        val shouldPoll = synchronized(wsLock) {
             if (webSocket !== ws) return
             webSocket = null
             realtimeConnected = false
@@ -764,9 +886,14 @@ class FriendsSyncManager(
             lastSentAccessToken = null
             heartbeatJob?.cancel()
             heartbeatJob = null
-            if (!shouldKeepSocketOpenLocked()) {
+            hasValidatedNetwork = networkOnline
+            if (!shouldKeepSocketOpenLocked() || !networkOnline) {
                 reconnectJob?.cancel()
                 reconnectJob = null
+                if (!networkOnline) {
+                    foregroundPollJob?.cancel()
+                    foregroundPollJob = null
+                }
                 return
             }
 
@@ -779,7 +906,7 @@ class FriendsSyncManager(
             }
             true
         }
-        if (shouldReconnect) {
+        if (shouldPoll) {
             ensureForegroundPolling()
         }
     }
