@@ -22,7 +22,11 @@ class BootReceiver : BroadcastReceiver() {
             val appCtx = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    runCatching { PomodoroManager.getInstance(appCtx).ensureServiceSynced() }
+                    runCatching {
+                        val pm = PomodoroManager.getInstance(appCtx)
+                        pm.store.awaitLoaded()
+                        pm.ensureServiceSynced()
+                    }
                 } finally {
                     pending.finish()
                 }
@@ -39,7 +43,11 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     runCatching { (appCtx as? BrainGuardApp)?.prefs?.reanchorTimers() }
-                    runCatching { PomodoroManager.getInstance(appCtx).ensureServiceSynced() }
+                    runCatching {
+                        val pm = PomodoroManager.getInstance(appCtx)
+                        pm.store.awaitLoaded()
+                        pm.ensureServiceSynced()
+                    }
                     runCatching { BrainGuardWidget.refreshAll(appCtx) }
                     runCatching { (appCtx as? BrainGuardApp)?.friendsSyncManager?.startIfSignedIn() }
                 } finally {

@@ -240,6 +240,26 @@ class PomodoroModelsTest {
     }
 
     @Test
+    fun `monotonic target elapsed millis converts remaining wall time and clamps past end times`() {
+        assertEquals(
+            1_500_000L,
+            com.brainguard.app.service.PomodoroTimerService.computeTargetElapsedMillis(
+                nowElapsedMillis = 1_000_000L,
+                segmentEndTimeMillis = 2_500_000L,
+                nowWallMillis = 2_000_000L
+            )
+        )
+        assertEquals(
+            1_000_000L,
+            com.brainguard.app.service.PomodoroTimerService.computeTargetElapsedMillis(
+                nowElapsedMillis = 1_000_000L,
+                segmentEndTimeMillis = 1_900_000L,
+                nowWallMillis = 2_000_000L
+            )
+        )
+    }
+
+    @Test
     fun `foreground satisfaction guard covers EXTRA_STARTED_AS_FG and phase alarms`() {
         assertTrue(
             com.brainguard.app.service.PomodoroTimerService.requiresForegroundSatisfaction(

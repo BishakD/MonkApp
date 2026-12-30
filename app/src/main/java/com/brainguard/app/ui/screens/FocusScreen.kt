@@ -1,5 +1,11 @@
 package com.brainguard.app.ui.screens
 
+import android.app.AlarmManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -423,11 +429,14 @@ fun FocusScreen(
 
     // Lightweight minute-aligned tick while RUNNING so "You Focused for X today!!!" stays fresh
     val sharedNowMillisState = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var exactAlarmAllowed by remember { mutableStateOf(canScheduleExactAlarmsCompat(context)) }
+    var exactAlarmBannerDismissed by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 pomodoroManager.refreshTodayFocusDay()
                 sharedNowMillisState.longValue = System.currentTimeMillis()
+                exactAlarmAllowed = canScheduleExactAlarmsCompat(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -677,6 +686,29 @@ fun FocusScreen(
                 color = NothingColors.White,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
+
+            AnimatedVisibility(
+                visible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    !exactAlarmAllowed &&
+                    !exactAlarmBannerDismissed,
+                enter = fadeIn(tween(durationMillis = 200, easing = NothingMotion.DecelEase)),
+                exit = fadeOut(tween(durationMillis = 160, easing = NothingMotion.StandardEase))
+            ) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    ExactAlarmPermissionBanner(
+                        onOpenSettings = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }
+                        },
+                        onDismiss = { exactAlarmBannerDismissed = true }
+                    )
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
 
@@ -1925,6 +1957,112 @@ private fun FocusYellowNotepadCard(
                 contentDescription = if (isEditing) "Finish editing notepad" else "Write on notepad",
                 tint = Color.Black,
                 modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+private fun canScheduleExactAlarmsCompat(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val am = context.getSystemService(AlarmManager::class.java) ?: return true
+    return am.canScheduleExactAlarms()
+}
+
+@Composable
+private fun ExactAlarmPermissionBanner(
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val bannerShape = remember { RoundedCornerShape(16.dp) }
+    val allowShape = remember { RoundedCornerShape(50) }
+    val allowInt = remember { MutableInteractionSource() }
+    val dismissInt = remember { MutableInteractionSource() }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(bannerShape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.Hairline, bannerShape)
+            .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Schedule,
+            contentDescription = null,
+            tint = NothingColors.TextDim,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = "EXACT ALARMS OFF",
+                fontFamily = NothingFonts.Mono,
+                fontSize = 10.sp,
+                letterSpacing = 1.2.sp,
+                color = NothingColors.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Allow exact alarms so timers finish on time in sleep mode.",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
+                color = NothingColors.White
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .expressivePressScale(allowInt, 0.94f)
+                .clip(allowShape)
+                .background(NothingColors.White)
+                .clickable(
+                    interactionSource = allowInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onOpenSettings()
+                    }
+                )
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = "ALLOW",
+                fontFamily = NothingFonts.Mono,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.8.sp,
+                color = NothingColors.Black,
+                maxLines = 1
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(30.dp)
+                .expressivePressScale(dismissInt, 0.90f)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = dismissInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        onDismiss()
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Dismiss exact alarm notice",
+                tint = NothingColors.TextDim,
+                modifier = Modifier.size(16.dp)
             )
         }
     }

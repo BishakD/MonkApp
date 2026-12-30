@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -21,6 +22,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.format.DateFormat
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.brainguard.app.MainActivity
 import com.brainguard.app.R
 import com.brainguard.app.pomodoro.PomodoroActiveState
@@ -55,6 +57,17 @@ class PomodoroTimerService : Service() {
     private var mediaPlayer: MediaPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isForeground = false
+    private var runningAnchorKey: Triple<String, Int, Long>? = null
+    private var runningAnchorEndElapsedMillis: Long = 0L
+    private var isScreenOnReceiverRegistered = false
+
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_ON) {
+                resyncRunningTimerOnScreenOn()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -73,6 +86,8 @@ class PomodoroTimerService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> {
                 stopAlarmAudio()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 manager.pause()
             }
             ACTION_RESUME -> {
@@ -89,6 +104,8 @@ class PomodoroTimerService : Service() {
             ACTION_RESET -> {
                 stopAlarmAudio()
                 cancelWakeAlarm()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 manager.reset()
             }
             ACTION_STOP_RING_ADVANCE -> {
@@ -98,6 +115,8 @@ class PomodoroTimerService : Service() {
             ACTION_STOP -> {
                 stopAlarmAudio()
                 cancelWakeAlarm()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 manager.store.saveActiveState(null)
                 if (mustSatisfyForeground && !isForeground) {
                     runCatching { startForegroundCompat(buildFallbackStopNotification()) }
@@ -109,7 +128,7 @@ class PomodoroTimerService : Service() {
                 val cur = manager.store.getActiveState()
                 if (cur != null && cur.status == PomodoroStatus.RUNNING) {
                     val now = System.currentTimeMillis()
-                    if (now >= cur.segmentEndTimeMillis - 1_500L) {
+                    if (isPhaseAlarmDue(cur, now)) {
                         manager.markCurrentSegmentFinished(now)
                     }
                 }
@@ -120,11 +139,77 @@ class PomodoroTimerService : Service() {
         return applyCurrentState(mustSatisfyForeground)
     }
 
+    private fun isPhaseAlarmDue(state: PomodoroActiveState, nowWallMillis: Long): Boolean {
+        val key = Triple(state.presetId, state.segmentIndex, state.segmentEndTimeMillis)
+        return if (runningAnchorKey == key && runningAnchorEndElapsedMillis > 0L) {
+            SystemClock.elapsedRealtime() >= runningAnchorEndElapsedMillis - 1_500L
+        } else {
+            nowWallMillis >= state.segmentEndTimeMillis - 1_500L
+        }
+    }
+
+    private fun ensureRunningElapsedAnchor(state: PomodoroActiveState, nowWallMillis: Long): Long {
+        val key = Triple(state.presetId, state.segmentIndex, state.segmentEndTimeMillis)
+        if (runningAnchorKey != key || runningAnchorEndElapsedMillis <= 0L) {
+            runningAnchorKey = key
+            runningAnchorEndElapsedMillis = computeTargetElapsedMillis(
+                nowElapsedMillis = SystemClock.elapsedRealtime(),
+                segmentEndTimeMillis = state.segmentEndTimeMillis,
+                nowWallMillis = nowWallMillis
+            )
+        }
+        return runningAnchorEndElapsedMillis
+    }
+
+    private fun clearRunningElapsedAnchor() {
+        runningAnchorKey = null
+        runningAnchorEndElapsedMillis = 0L
+    }
+
+    private fun registerScreenOnReceiver() {
+        if (isScreenOnReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenOnReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_ON),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isScreenOnReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenOnReceiver() {
+        if (!isScreenOnReceiverRegistered) return
+        runCatching { unregisterReceiver(screenOnReceiver) }
+        isScreenOnReceiverRegistered = false
+    }
+
+    private fun resyncRunningTimerOnScreenOn() {
+        val state = manager.store.getActiveState()
+        if (state == null || state.status != PomodoroStatus.RUNNING) {
+            unregisterScreenOnReceiver()
+            clearRunningElapsedAnchor()
+            return
+        }
+        val nowWall = System.currentTimeMillis()
+        val endElapsed = ensureRunningElapsedAnchor(state, nowWall)
+        if (SystemClock.elapsedRealtime() >= endElapsed) {
+            manager.markCurrentSegmentFinished(nowWall)
+            applyCurrentState()
+        } else {
+            scheduleWakeAlarm(endElapsed)
+            scheduleCompletionJob(endElapsed)
+        }
+    }
+
     private fun applyCurrentState(mustSatisfyForeground: Boolean = false): Int {
         var state = manager.store.getActiveState()
         if (state == null) {
             stopAlarmAudio()
             cancelWakeAlarm()
+            unregisterScreenOnReceiver()
+            clearRunningElapsedAnchor()
             if (mustSatisfyForeground && !isForeground) {
                 runCatching { startForegroundCompat(buildFallbackStopNotification()) }
             }
@@ -133,29 +218,38 @@ class PomodoroTimerService : Service() {
         }
 
         val now = System.currentTimeMillis()
-        if (state.status == PomodoroStatus.RUNNING && now >= state.segmentEndTimeMillis) {
-            state = manager.markCurrentSegmentFinished(now) ?: run {
-                if (mustSatisfyForeground && !isForeground) {
-                    runCatching { startForegroundCompat(buildFallbackStopNotification()) }
+        if (state.status == PomodoroStatus.RUNNING) {
+            val endElapsed = ensureRunningElapsedAnchor(state, now)
+            if (SystemClock.elapsedRealtime() >= endElapsed) {
+                state = manager.markCurrentSegmentFinished(now) ?: run {
+                    unregisterScreenOnReceiver()
+                    clearRunningElapsedAnchor()
+                    if (mustSatisfyForeground && !isForeground) {
+                        runCatching { startForegroundCompat(buildFallbackStopNotification()) }
+                    }
+                    stopSelfCleanly()
+                    return START_NOT_STICKY
                 }
-                stopSelfCleanly()
-                return START_NOT_STICKY
             }
         }
 
         return when (state.status) {
             PomodoroStatus.RUNNING -> {
                 stopAlarmAudio()
+                val endElapsed = ensureRunningElapsedAnchor(state, now)
+                registerScreenOnReceiver()
                 val notif = buildOngoingNotification(state, now)
                 promoteOrUpdate(notif)
-                scheduleWakeAlarm(state.segmentEndTimeMillis)
-                scheduleCompletionJob(state.segmentEndTimeMillis)
+                scheduleWakeAlarm(endElapsed)
+                scheduleCompletionJob(endElapsed)
                 START_STICKY
             }
             PomodoroStatus.PAUSED -> {
                 stopAlarmAudio()
                 cancelWakeAlarm()
                 cancelCompletionJob()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 val notif = buildOngoingNotification(state, now)
                 if (mustSatisfyForeground && !isForeground) {
                     runCatching { startForegroundCompat(notif) }
@@ -166,6 +260,8 @@ class PomodoroTimerService : Service() {
             PomodoroStatus.RINGING -> {
                 cancelWakeAlarm()
                 cancelCompletionJob()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 val notif = buildRingingNotification(state)
                 promoteOrUpdate(notif)
                 startOneMinuteAlarm(state)
@@ -175,6 +271,8 @@ class PomodoroTimerService : Service() {
                 stopAlarmAudio()
                 cancelWakeAlarm()
                 cancelCompletionJob()
+                unregisterScreenOnReceiver()
+                clearRunningElapsedAnchor()
                 showCompletedNotification(state)
                 if (mustSatisfyForeground && !isForeground) {
                     runCatching { startForegroundCompat(buildFallbackStopNotification()) }
@@ -187,18 +285,18 @@ class PomodoroTimerService : Service() {
 
     /**
      * Single one-shot coroutine that completes the active segment on time while awake,
-     * complementing [scheduleWakeAlarm] (which falls back to inexact delivery without
-     * exact-alarm permission on API 31-35) with zero periodic polling.
+     * anchored to [SystemClock.elapsedRealtime] so wall-clock shifts cannot skew completion.
      */
-    private fun scheduleCompletionJob(endTimeMillis: Long) {
+    private fun scheduleCompletionJob(triggerAtElapsedMillis: Long) {
         cancelCompletionJob()
-        val delayMs = (endTimeMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val delayMs = (triggerAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         if (delayMs == 0L) {
             // Segment is already due; avoid synchronous re-entrant assignment on Main.immediate.
             val latest = manager.store.getActiveState() ?: return
             if (latest.status != PomodoroStatus.RUNNING) return
-            if (System.currentTimeMillis() < latest.segmentEndTimeMillis) {
-                scheduleCompletionJob(latest.segmentEndTimeMillis)
+            val latestEndElapsed = ensureRunningElapsedAnchor(latest, System.currentTimeMillis())
+            if (SystemClock.elapsedRealtime() < latestEndElapsed) {
+                scheduleCompletionJob(latestEndElapsed)
             } else {
                 applyCurrentState()
             }
@@ -211,8 +309,9 @@ class PomodoroTimerService : Service() {
             completionJob = null
             val latest = manager.store.getActiveState() ?: return@launch
             if (latest.status != PomodoroStatus.RUNNING) return@launch
-            if (System.currentTimeMillis() < latest.segmentEndTimeMillis) {
-                scheduleCompletionJob(latest.segmentEndTimeMillis)
+            val latestEndElapsed = ensureRunningElapsedAnchor(latest, System.currentTimeMillis())
+            if (SystemClock.elapsedRealtime() < latestEndElapsed) {
+                scheduleCompletionJob(latestEndElapsed)
                 return@launch
             }
             applyCurrentState()
@@ -374,10 +473,8 @@ class PomodoroTimerService : Service() {
         wakeLock = null
     }
 
-    private fun scheduleWakeAlarm(triggerAtMillis: Long) {
+    private fun scheduleWakeAlarm(triggerAtElapsedMillis: Long) {
         val am = getSystemService(AlarmManager::class.java) ?: return
-        val remainingMs = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
-        val triggerAtElapsed = SystemClock.elapsedRealtime() + remainingMs
         val canExact = shouldUseExactAlarm(
             sdkInt = Build.VERSION.SDK_INT,
             canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
@@ -387,17 +484,17 @@ class PomodoroTimerService : Service() {
         if (canExact) {
             val exactPi = buildAlarmPendingIntent(this, useForegroundService = true)
             runCatching {
-                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, exactPi)
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMillis, exactPi)
             }.onFailure {
                 val fallbackPi = buildAlarmPendingIntent(this, useForegroundService = false)
                 runCatching {
-                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, fallbackPi)
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMillis, fallbackPi)
                 }
             }
         } else {
             val fallbackPi = buildAlarmPendingIntent(this, useForegroundService = false)
             runCatching {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, fallbackPi)
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMillis, fallbackPi)
             }
         }
     }
@@ -441,6 +538,8 @@ class PomodoroTimerService : Service() {
 
     private fun stopSelfCleanly() {
         cancelCompletionJob()
+        unregisterScreenOnReceiver()
+        clearRunningElapsedAnchor()
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
@@ -532,6 +631,8 @@ class PomodoroTimerService : Service() {
         stopAlarmAudio()
         cancelWakeAlarm()
         cancelCompletionJob()
+        unregisterScreenOnReceiver()
+        clearRunningElapsedAnchor()
         scope.cancel()
         super.onDestroy()
     }
@@ -612,6 +713,15 @@ class PomodoroTimerService : Service() {
 
         internal fun shouldUseExactAlarm(sdkInt: Int, canScheduleExact: Boolean): Boolean =
             sdkInt < Build.VERSION_CODES.S || canScheduleExact
+
+        internal fun computeTargetElapsedMillis(
+            nowElapsedMillis: Long,
+            segmentEndTimeMillis: Long,
+            nowWallMillis: Long
+        ): Long {
+            val remainingMs = (segmentEndTimeMillis - nowWallMillis).coerceAtLeast(0L)
+            return nowElapsedMillis + remainingMs
+        }
 
         internal fun requiresForegroundSatisfaction(action: String?, startedAsFg: Boolean): Boolean =
             startedAsFg || action == ACTION_PHASE_ALARM
