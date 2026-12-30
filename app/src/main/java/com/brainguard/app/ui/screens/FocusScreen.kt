@@ -67,7 +67,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
@@ -1018,7 +1017,6 @@ fun FocusScreen(
                 onDismiss = { closeAmbientOverlay() },
                 onOpenPresetsDialog = { showPresetsDialog = true },
                 onOpenSleepTimerDialog = { showSleepTimerDialog = true },
-                onOpenTodoDialog = { showTodoDialog = true },
                 modifier = Modifier.zIndex(20f)
             )
         }
@@ -2743,7 +2741,6 @@ private fun FocusAmbientSoundsOverlay(
     onDismiss: () -> Unit,
     onOpenPresetsDialog: () -> Unit,
     onOpenSleepTimerDialog: () -> Unit,
-    onOpenTodoDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2802,28 +2799,6 @@ private fun FocusAmbientSoundsOverlay(
         val q = searchQuery.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) emptyList()
         else AmbientCatalog.allSounds.filter { it.searchKey.contains(q) }
-    }
-
-    // Precompute grid item indices of each category header so prev/next chevrons scroll cleanly
-    val categoryHeaderIndices = remember(favoriteItems.size, expandedCategories.toMap()) {
-        val indices = IntArray(AmbientCatalog.categories.size)
-        var cursor = 0
-        if (favoriteItems.isNotEmpty()) {
-            cursor += 1 + favoriteItems.size
-        }
-        AmbientCatalog.categories.forEachIndexed { idx, category ->
-            indices[idx] = cursor
-            cursor += 1 // header
-            val overflow = OverflowSoundIds[category.id]
-            val visibleCount = if (overflow != null && expandedCategories[category.id] != true) {
-                DEFAULT_VISIBLE_SOUNDS
-            } else {
-                category.sounds.size
-            }
-            cursor += visibleCount
-            if (overflow != null) cursor += 1 // show_more button
-        }
-        indices
     }
 
     val anyPopoverOpen by rememberUpdatedState(
@@ -3090,19 +3065,7 @@ private fun FocusAmbientSoundsOverlay(
                                 title = category.title,
                                 icon = category.icon,
                                 stemHeight = if (catIndex == 0 && favoriteItems.isEmpty()) 22.dp else 28.dp,
-                                topSpacing = if (catIndex == 0 && favoriteItems.isEmpty()) 4.dp else 8.dp,
-                                onPrevCategory = {
-                                    val prevIdx = if (catIndex == 0) AmbientCatalog.categories.lastIndex else catIndex - 1
-                                    scope.launch {
-                                        gridState.animateScrollToItem(categoryHeaderIndices[prevIdx])
-                                    }
-                                },
-                                onNextCategory = {
-                                    val nextIdx = if (catIndex == AmbientCatalog.categories.lastIndex) 0 else catIndex + 1
-                                    scope.launch {
-                                        gridState.animateScrollToItem(categoryHeaderIndices[nextIdx])
-                                    }
-                                }
+                                topSpacing = if (catIndex == 0 && favoriteItems.isEmpty()) 4.dp else 8.dp
                             )
                         }
                         val isExpanded = expandedCategories[category.id] == true
@@ -3236,16 +3199,11 @@ private fun FocusAmbientSoundsOverlay(
                 },
                 onDeleteCustomMix = { mixId ->
                     ambientSoundManager.deleteMix(mixId)
-                },
-                onSavePresetClick = {
-                    performCrispHaptic(context, false)
-                    showMixPopover = false
-                    onOpenPresetsDialog()
                 }
             )
         }
 
-        // Active Mixer / Sleep Timer popover
+        // Active Sound Mixer popover
         AnimatedVisibility(
             visible = showActiveSoundsPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -3301,12 +3259,6 @@ private fun FocusAmbientSoundsOverlay(
                         performCrispHaptic(context, strong = false)
                         showAddPlaylistPopover = !showAddPlaylistPopover
                     },
-                    onSleepTimerClick = {
-                        performCrispHaptic(context, strong = false)
-                        showAddPlaylistPopover = false
-                        showActiveSoundsPopover = false
-                        onOpenSleepTimerDialog()
-                    },
                     onRemoveSound = { soundId ->
                         performCrispHaptic(context, strong = false)
                         ambientSoundManager.unselectSound(soundId)
@@ -3324,7 +3276,7 @@ private fun FocusAmbientSoundsOverlay(
             }
         }
 
-        // Favorites / Shuffle / Options menu popover
+        // Options menu popover (Presets, Shuffle, Sleep Timer)
         AnimatedVisibility(
             visible = showMenuPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -3340,14 +3292,10 @@ private fun FocusAmbientSoundsOverlay(
                 val mins = ((remSec + 59L) / 60L).coerceAtLeast(1L)
                 "${mins}m"
             }
-            val todoBadge = if (ambientState.todos.isNotEmpty()) {
-                "${ambientState.todos.count { !it.done }}"
-            } else null
 
             FocusOptionsMenuPopover(
                 maxHeight = menuMaxHeightDp,
                 sleepBadge = sleepBadge,
-                todoBadge = todoBadge,
                 onYourPresets = {
                     showMenuPopover = false
                     onOpenPresetsDialog()
@@ -3359,10 +3307,6 @@ private fun FocusAmbientSoundsOverlay(
                 onSleepTimer = {
                     showMenuPopover = false
                     onOpenSleepTimerDialog()
-                },
-                onTodoChecklist = {
-                    showMenuPopover = false
-                    onOpenTodoDialog()
                 }
             )
         }
@@ -3507,8 +3451,7 @@ private fun PlayAMixPopover(
     ambientState: AmbientSoundState,
     maxHeight: Dp,
     onSelectMix: (AmbientStarterMix) -> Unit,
-    onDeleteCustomMix: (String) -> Unit,
-    onSavePresetClick: (() -> Unit)? = null
+    onDeleteCustomMix: (String) -> Unit
 ) {
     var openMixId by remember { mutableStateOf<String?>(null) }
 
@@ -3516,14 +3459,13 @@ private fun PlayAMixPopover(
         modifier = Modifier
             .width(296.dp)
             .heightIn(max = maxHeight)
-            .clip(PopoverShape)
+            .clip(RectangleShape)
             .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
+            .border(1.dp, NothingColors.HairlineStrong, RectangleShape)
             .padding(vertical = 8.dp, horizontal = 6.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -3536,24 +3478,6 @@ private fun PlayAMixPopover(
                 color = NothingColors.White,
                 modifier = Modifier.weight(1f)
             )
-            if (onSavePresetClick != null) {
-                val saveInt = remember { MutableInteractionSource() }
-                Text(
-                    text = "Manage / Save",
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 10.sp,
-                    color = NothingColors.GreyDim,
-                    modifier = Modifier
-                        .clip(AmbientSharpShape)
-                        .border(1.dp, NothingColors.HairlineStrong, AmbientSharpShape)
-                        .clickable(
-                            interactionSource = saveInt,
-                            indication = null,
-                            onClick = onSavePresetClick
-                        )
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
         }
 
         Column(
@@ -3617,8 +3541,8 @@ private fun PlayAMixPopover(
                             else if (openMixId == mix.id) null
                             else openMixId
                         },
-                        cornerRadius = 6.dp,
-                        revealCornerRadius = 10.dp,
+                        cornerRadius = 0.dp,
+                        revealCornerRadius = 0.dp,
                         backgroundColor = rowBg,
                         onClick = {
                             if (openMixId != null) {
@@ -3735,7 +3659,6 @@ private fun ActiveSoundsPopover(
     onAddToPlaylistClick: () -> Unit,
     onRemoveSound: (String) -> Unit,
     onCloseAll: () -> Unit,
-    onSleepTimerClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeEntries = remember(ambientState.selectedVolumes) {
@@ -3772,74 +3695,31 @@ private fun ActiveSoundsPopover(
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .clip(AmbientSharpShape)
+                    .clickable(
+                        interactionSource = addPlaylistInt,
+                        indication = null,
+                        enabled = hasActive,
+                        onClick = onAddToPlaylistClick
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             ) {
-                if (onSleepTimerClick != null) {
-                    val sleepActive = ambientState.sleepTimerEndMillis != null
-                    val sleepInt = remember { MutableInteractionSource() }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(AmbientSharpShape)
-                            .background(if (sleepActive) NothingColors.White else Color.Transparent)
-                            .border(
-                                1.dp,
-                                if (sleepActive) NothingColors.White else NothingColors.HairlineStrong,
-                                AmbientSharpShape
-                            )
-                            .clickable(
-                                interactionSource = sleepInt,
-                                indication = null,
-                                onClick = onSleepTimerClick
-                            )
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DarkMode,
-                            contentDescription = "Sleep timer",
-                            tint = if (sleepActive) NothingColors.Black else NothingColors.GreyDim,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = ambientState.sleepTimerEndMillis?.let { end ->
-                                val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
-                                "${((remSec + 59L) / 60L).coerceAtLeast(1L)}m"
-                            } ?: "Sleep",
-                            fontFamily = NothingFonts.Mono,
-                            fontSize = 10.sp,
-                            color = if (sleepActive) NothingColors.Black else NothingColors.GreyDim
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(AmbientSharpShape)
-                        .clickable(
-                            interactionSource = addPlaylistInt,
-                            indication = null,
-                            enabled = hasActive,
-                            onClick = onAddToPlaylistClick
-                        )
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "Save",
-                        fontFamily = NothingFonts.Sans,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (hasActive) NothingColors.White else NothingColors.TextDim,
-                        maxLines = 1
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add to playlist",
-                        tint = if (hasActive) NothingColors.White else NothingColors.TextDim,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
+                Text(
+                    text = "Save",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add to playlist",
+                    tint = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
 
@@ -3939,11 +3819,9 @@ private fun ActiveSoundsPopover(
 private fun FocusOptionsMenuPopover(
     maxHeight: Dp,
     sleepBadge: String?,
-    todoBadge: String?,
     onYourPresets: () -> Unit,
     onShuffleSounds: () -> Unit,
-    onSleepTimer: () -> Unit,
-    onTodoChecklist: () -> Unit
+    onSleepTimer: () -> Unit
 ) {
     val context = LocalContext.current
     Column(
@@ -3979,15 +3857,6 @@ private fun FocusOptionsMenuPopover(
             onClick = {
                 performCrispHaptic(context, false)
                 onSleepTimer()
-            }
-        )
-        FocusMenuItem(
-            icon = Icons.Rounded.CheckCircleOutline,
-            label = "Todo Checklist",
-            badge = todoBadge,
-            onClick = {
-                performCrispHaptic(context, false)
-                onTodoChecklist()
             }
         )
     }

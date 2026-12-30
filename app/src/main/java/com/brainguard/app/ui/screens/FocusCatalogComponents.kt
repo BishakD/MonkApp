@@ -43,8 +43,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
@@ -84,6 +82,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -184,7 +183,7 @@ private fun getDiagonalHatchBrush(stepPx: Float, strokePx: Float): ShaderBrush {
 
 /**
  * Moodist-style centered category header with optional vertical hairline stem, circular #1C1C1C
- * icon badge flanked by subtle prev/next category jump chevrons, and centered category title.
+ * icon badge, and centered category title.
  */
 @Composable
 fun MoodistCategoryHeader(
@@ -192,11 +191,8 @@ fun MoodistCategoryHeader(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     stemHeight: Dp = 32.dp,
-    topSpacing: Dp = 0.dp,
-    onPrevCategory: (() -> Unit)? = null,
-    onNextCategory: (() -> Unit)? = null
+    topSpacing: Dp = 0.dp
 ) {
-    val context = LocalContext.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -211,79 +207,20 @@ fun MoodistCategoryHeader(
                     .background(CategoryStemBrush)
             )
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(NothingColors.Surface2)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
         ) {
-            if (onPrevCategory != null) {
-                val prevInt = remember { MutableInteractionSource() }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .expressivePressScale(prevInt, 0.90f)
-                        .clip(CircleShape)
-                        .background(NothingColors.Surface1)
-                        .border(1.dp, NothingColors.Hairline, CircleShape)
-                        .clickable(
-                            interactionSource = prevInt,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onPrevCategory()
-                            }
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = "Previous category",
-                        tint = NothingColors.GreyDim,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(NothingColors.Surface2)
-                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = NothingColors.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            if (onNextCategory != null) {
-                val nextInt = remember { MutableInteractionSource() }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .expressivePressScale(nextInt, 0.90f)
-                        .clip(CircleShape)
-                        .background(NothingColors.Surface1)
-                        .border(1.dp, NothingColors.Hairline, CircleShape)
-                        .clickable(
-                            interactionSource = nextInt,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, false)
-                                onNextCategory()
-                            }
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Next category",
-                        tint = NothingColors.GreyDim,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = NothingColors.White,
+                modifier = Modifier.size(20.dp)
+            )
         }
         Spacer(Modifier.height(10.dp))
         Text(
@@ -1611,10 +1548,15 @@ fun SwipeablePlaylistRow(
 
     val swipePx = (-offsetX.value).coerceAtLeast(0f)
     val safeBaseR = cornerRadius.coerceAtLeast(0.dp)
-    val outerShape = remember(safeBaseR) { RoundedCornerShape(safeBaseR) }
-    val tileShape = if (swipePx > 0.5f) {
+    val safeRevealR = revealCornerRadius.coerceAtLeast(0.dp)
+    val outerShape = remember(safeBaseR) {
+        if (safeBaseR == 0.dp) RectangleShape else RoundedCornerShape(safeBaseR)
+    }
+    val tileShape = if (safeBaseR == 0.dp && safeRevealR == 0.dp) {
+        RectangleShape
+    } else if (swipePx > 0.5f) {
         val cornerLerp = (swipePx / revealWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val dynamicRight = (safeBaseR.value + (revealCornerRadius.value - safeBaseR.value) * cornerLerp)
+        val dynamicRight = (safeBaseR.value + (safeRevealR.value - safeBaseR.value) * cornerLerp)
             .dp.coerceAtLeast(0.dp)
         RoundedCornerShape(
             topStart = safeBaseR,
