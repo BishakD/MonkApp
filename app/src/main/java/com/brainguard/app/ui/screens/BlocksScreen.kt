@@ -102,7 +102,8 @@ fun BlocksScreen(
     onUpdateSleepWindow: (startMin: Int, endMin: Int, blockReels: Boolean) -> Unit,
     @Suppress("UNUSED_PARAMETER") onToggleStrictBlockReels: (Boolean) -> Unit,
     onOpenAppPicker: (AppBucket) -> Unit,
-    onStartStrictLock: (durationMinutes: Int, blockReels: Boolean) -> Unit
+    onStartStrictLock: (durationMinutes: Int, blockReels: Boolean) -> Unit,
+    hasActiveMiniPlayer: Boolean = false
 ) {
     val context = LocalContext.current
     val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
@@ -588,7 +589,7 @@ fun BlocksScreen(
         Spacer(
             Modifier
                 .navigationBarsPadding()
-                .height(88.dp)
+                .height(if (hasActiveMiniPlayer) 148.dp else 88.dp)
         )
     }
 

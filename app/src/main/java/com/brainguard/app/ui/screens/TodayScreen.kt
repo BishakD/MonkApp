@@ -138,7 +138,7 @@ fun TodayScreen(
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
-                .padding(top = 10.dp, bottom = 104.dp)
+                .padding(top = 10.dp, bottom = if (focusTimerActive) 164.dp else 104.dp)
         ) {
             // Top bar: NekoNap wordmark + streak pill + settings icon
             Row(

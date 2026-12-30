@@ -132,7 +132,8 @@ fun FriendsScreen(
     dailyLimit: Int,
     currentStreak: Int,
     allDays: List<DailyStatEntity>,
-    today: LocalDate = LocalDate.now()
+    today: LocalDate = LocalDate.now(),
+    hasActiveMiniPlayer: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -402,7 +403,7 @@ fun FriendsScreen(
             Spacer(
                 Modifier
                     .navigationBarsPadding()
-                    .height(124.dp)
+                    .height(if (hasActiveMiniPlayer) 164.dp else 124.dp)
             )
         }
     }

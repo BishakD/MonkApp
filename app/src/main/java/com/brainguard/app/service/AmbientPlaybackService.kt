@@ -245,7 +245,7 @@ class AmbientPlaybackService : Service() {
             .setShowActionsInCompactView(0, 1, 2)
 
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ambient)
+            .setSmallIcon(R.drawable.ic_stat_nekonap)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentPi)

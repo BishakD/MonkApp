@@ -163,6 +163,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -279,7 +281,7 @@ private val FOCUS_CORNER_LIFT_DELTA_DP: Dp = 59.dp
 private val FULL_PLAYER_DIAL_DIAMETER_DP: Dp = 220.dp
 private val FULL_PLAYER_CONTROL_DIAMETER_DP: Dp = 56.dp
 private val FULL_PLAYER_CONTROL_ICON_DP: Dp = 24.dp
-private val MINI_PLAYER_HAIRLINE_COLOR: Color = Color.White.copy(alpha = 0.12f)
+private val MINI_PLAYER_HAIRLINE_COLOR: Color = Color.White.copy(alpha = 0.14f)
 
 private fun resolveFocusNotepadPhrase(seed: Int, formattedTodayFocus: String): String {
     val idx = ((seed % 8) + 8) % 8
@@ -382,10 +384,13 @@ fun FocusScreen(
     panelController: FocusTimersPanelController,
     onOpenTimersPanel: () -> Unit,
     focusPromptSeed: Int = 0,
-    expandTimerRequestCount: Int = 0,
-    playerExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     ambientExpandProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
-    onFullScreenOverlayChanged: (Boolean) -> Unit = {},
+    miniPlayerPresence: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
+    isFullScreenOverlayOpen: Boolean = false,
+    onExpandTimer: () -> Unit = {},
+    onOpenAmbientSounds: () -> Unit = {},
+    onCloseAmbientSounds: () -> Unit = {},
+    onAmbientDragStateChanged: (Boolean) -> Unit = {},
     onAddTimer: () -> Unit = {},
     onEditTimer: (PomodoroPreset) -> Unit = {},
     modifier: Modifier = Modifier
@@ -395,29 +400,446 @@ fun FocusScreen(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val activeStateState = pomodoroManager.activeState.collectAsStateWithLifecycle()
     val todayFocusMillisState = pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
     val ambientStateState = ambientSoundManager.state.collectAsStateWithLifecycle()
     val presetsState = pomodoroManager.presets.collectAsStateWithLifecycle()
 
-    var isTimerExpanded by rememberSaveable { mutableStateOf(false) }
-    var isTimerDragging by remember { mutableStateOf(false) }
-    var isAmbientOverlayOpen by rememberSaveable { mutableStateOf(false) }
-    var lastHandledExpandTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var showPresetsDialog by remember { mutableStateOf(false) }
-    var showSleepTimerDialog by remember { mutableStateOf(false) }
-    var showTodoDialog by remember { mutableStateOf(false) }
     var openSwipePresetId by remember { mutableStateOf<String?>(null) }
+    var isTodoEditing by remember { mutableStateOf(false) }
+    var todoDraft by remember { mutableStateOf("") }
+    var lastTodoCommitMillis by remember { mutableLongStateOf(0L) }
+    val todoFocusRequester = remember { FocusRequester() }
 
     var rootWidthPx by remember { mutableIntStateOf(0) }
     var rootHeightPx by remember { mutableIntStateOf(0) }
 
-    val fullPlayerProgress = playerExpandProgress
-    val ambientOverlayProgress = ambientExpandProgress
-    var isAmbientOverlayDragging by remember { mutableStateOf(false) }
+    val currentActive = activeStateState.value
+    val hasActiveUncompleted = currentActive != null && currentActive.status != PomodoroStatus.COMPLETED
+
+    // Lightweight minute-aligned tick while RUNNING so "You Focused for X today!!!" stays fresh
+    val sharedNowMillisState = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pomodoroManager.refreshTodayFocusDay()
+                sharedNowMillisState.longValue = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val sharedTickKey = currentActive?.let {
+        Triple(it.status, it.presetId, it.segmentEndTimeMillis)
+    }
+    LaunchedEffect(sharedTickKey) {
+        val snap = activeStateState.value
+        sharedNowMillisState.longValue = System.currentTimeMillis()
+        while (snap != null && snap.status == PomodoroStatus.RUNNING) {
+            delay(60_000L)
+            sharedNowMillisState.longValue = System.currentTimeMillis()
+        }
+    }
+
+    fun exitTodoEditing(saveDraft: Boolean) {
+        val currentTodos = ambientSoundManager.state.value.todos
+        val trimmed = todoDraft.trim()
+        if (saveDraft && trimmed.isNotEmpty() && currentTodos.size < AmbientSoundManager.MAX_TODOS) {
+            ambientSoundManager.addTodo(trimmed)
+            performCrispHaptic(context, strong = false)
+        }
+        todoDraft = ""
+        isTodoEditing = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    fun commitTodoLine() {
+        val trimmed = todoDraft.trim()
+        val now = System.currentTimeMillis()
+        val currentTodos = ambientSoundManager.state.value.todos
+        if (trimmed.isEmpty()) {
+            // Some IMEs send both '\n' and onNext/onDone for a single Enter press; ignore the trailing empty signal
+            if (now - lastTodoCommitMillis < 200L) return
+            exitTodoEditing(saveDraft = false)
+            return
+        }
+        if (currentTodos.size < AmbientSoundManager.MAX_TODOS) {
+            val nextCount = currentTodos.size + 1
+            lastTodoCommitMillis = now
+            ambientSoundManager.addTodo(trimmed)
+            todoDraft = ""
+            performCrispHaptic(context, strong = false)
+            if (nextCount >= AmbientSoundManager.MAX_TODOS) {
+                isTodoEditing = false
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        } else {
+            exitTodoEditing(saveDraft = false)
+        }
+    }
+
+    // Dismiss inline typing cleanly if a full-screen overlay opens over Focus Home
+    LaunchedEffect(isFullScreenOverlayOpen) {
+        if (isFullScreenOverlayOpen && isTodoEditing) {
+            exitTodoEditing(saveDraft = true)
+        }
+    }
+
+    BackHandler(enabled = isTodoEditing || openSwipePresetId != null) {
+        when {
+            isTodoEditing -> exitTodoEditing(saveDraft = true)
+            openSwipePresetId != null -> openSwipePresetId = null
+        }
+    }
+
+    val maxWidthDp = if (rootWidthPx > 0) with(density) { rootWidthPx.toDp() } else configuration.screenWidthDp.dp
+    val maxHeightDp = if (rootHeightPx > 0) with(density) { rootHeightPx.toDp() } else configuration.screenHeightDp.dp
+    val screenWidthPx = (if (rootWidthPx > 0) rootWidthPx.toFloat() else with(density) { maxWidthDp.toPx() }).coerceAtLeast(1f)
+    val cornerLiftPx = remember(density) { with(density) { FOCUS_CORNER_LIFT_DELTA_DP.toPx() } }
+
+    val notepadHeightDp = (maxHeightDp * 0.40f).coerceIn(270.dp, 360.dp)
+    val formattedTodayFocus by remember(todayFocusMillisState, activeStateState, sharedNowMillisState) {
+        derivedStateOf {
+            PomodoroSchedule.formatFocusDuration(
+                liveTodayFocusMillis(
+                    storedTodayMillis = todayFocusMillisState.value,
+                    activeState = activeStateState.value,
+                    nowMillis = sharedNowMillisState.longValue
+                )
+            )
+        }
+    }
+    val promptPhrase = remember(focusPromptSeed, formattedTodayFocus) {
+        resolveFocusNotepadPhrase(focusPromptSeed, formattedTodayFocus)
+    }
+    val ambientState = ambientStateState.value
+
+    val canSwipeOpenAmbient by rememberUpdatedState(
+        !isFullScreenOverlayOpen &&
+            !isTodoEditing &&
+            openSwipePresetId == null
+    )
+    val currentScreenWidthPx by rememberUpdatedState(screenWidthPx)
+    val currentOnOpenAmbient by rememberUpdatedState(onOpenAmbientSounds)
+    val currentOnCloseAmbient by rememberUpdatedState(onCloseAmbientSounds)
+    val currentOnAmbientDrag by rememberUpdatedState(onAmbientDragStateChanged)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(NothingColors.Black)
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
+                if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
+            }
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!canSwipeOpenAmbient) return@awaitEachGesture
+                    var totalX = 0f
+                    var totalY = 0f
+                    var draggingAmbient = false
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
+                            }
+                            if (change == null) break
+                            if (!change.pressed) {
+                                if (draggingAmbient) {
+                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    currentOnAmbientDrag(false)
+                                    if (vx > 480f || ambientExpandProgress.value >= 0.25f) {
+                                        currentOnOpenAmbient()
+                                    } else {
+                                        currentOnCloseAmbient()
+                                    }
+                                }
+                                break
+                            }
+                            if (change.isConsumed && !draggingAmbient) {
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!draggingAmbient) {
+                                // Yield immediately to vertical scrolling or right-to-left timer row swipe-to-delete
+                                if ((abs(totalY) > slop && abs(totalY) > abs(totalX)) || totalX < -slop) {
+                                    break
+                                }
+                                if (totalX > slop && totalX > abs(totalY) * 1.25f) {
+                                    draggingAmbient = true
+                                    currentOnAmbientDrag(true)
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            ambientExpandProgress.snapTo(target)
+                                        }
+                                    }
+                                    ch.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                dragChannel?.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
+                            }
+                        }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
+                        if (draggingAmbient) {
+                            currentOnAmbientDrag(false)
+                        }
+                    }
+                }
+            }
+    ) {
+        // 1. Minimal pure-AMOLED Focus Home screen
+        val outsideTapInt = remember { MutableInteractionSource() }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .then(
+                    if (isTodoEditing) {
+                        Modifier.clickable(
+                            interactionSource = outsideTapInt,
+                            indication = null,
+                            onClick = { exitTodoEditing(saveDraft = true) }
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 18.dp)
+                .padding(
+                    top = 10.dp,
+                    bottom = if (hasActiveUncompleted) 224.dp else 156.dp
+                )
+        ) {
+            Text(
+                text = "Focus",
+                fontFamily = NothingFonts.Heading,
+                fontSize = 31.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.sp,
+                color = NothingColors.White,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            FocusYellowNotepadCard(
+                todos = ambientState.todos,
+                promptPhrase = promptPhrase,
+                cardHeight = notepadHeightDp,
+                isEditing = isTodoEditing,
+                draft = todoDraft,
+                focusRequester = todoFocusRequester,
+                onStartEditing = {
+                    if (ambientSoundManager.state.value.todos.size < AmbientSoundManager.MAX_TODOS) {
+                        isTodoEditing = true
+                    }
+                },
+                onExitEditing = { exitTodoEditing(saveDraft = true) },
+                onDraftChange = { incoming ->
+                    if ('\n' in incoming) {
+                        val cleaned = incoming.replace("\n", "")
+                        todoDraft = cleaned.take(120)
+                        commitTodoLine()
+                    } else if (incoming.length <= 120) {
+                        todoDraft = incoming
+                    }
+                },
+                onCommitLine = { commitTodoLine() },
+                onToggleTodo = { id -> ambientSoundManager.toggleTodo(id) },
+                onClearCompletedTodos = { ambientSoundManager.clearCompletedTodos() }
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            FocusTimersCard(
+                presets = presetsState.value,
+                activeState = currentActive,
+                openSwipePresetId = openSwipePresetId,
+                onOpenSwipeChange = { openSwipePresetId = it },
+                onEditPreset = { preset ->
+                    if (isTodoEditing) exitTodoEditing(saveDraft = true)
+                    onEditTimer(preset)
+                },
+                onPlayPreset = { preset ->
+                    if (isTodoEditing) exitTodoEditing(saveDraft = true)
+                    openSwipePresetId = null
+                    val cur = pomodoroManager.activeState.value
+                    when {
+                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RUNNING -> {
+                            pomodoroManager.pause()
+                        }
+                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.PAUSED -> {
+                            pomodoroManager.resume()
+                            onExpandTimer()
+                        }
+                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RINGING -> {
+                            onExpandTimer()
+                        }
+                        else -> {
+                            pomodoroManager.startPreset(preset)
+                            onExpandTimer()
+                        }
+                    }
+                },
+                onDeletePreset = { preset ->
+                    if (openSwipePresetId == preset.id) openSwipePresetId = null
+                    pomodoroManager.deletePreset(preset.id)
+                }
+            )
+        }
+
+        // 2. Floating bottom corner circle buttons: Ambient Sounds (♪) bottom-left, Add Timer (+) bottom-right
+        val musicCornerInt = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, bottom = FOCUS_HOME_NAV_CLEARANCE_DP)
+                .graphicsLayer {
+                    translationY = -cornerLiftPx * miniPlayerPresence.value.coerceIn(0f, 1f)
+                }
+                .size(48.dp)
+                .expressivePressScale(musicCornerInt, 0.92f)
+                .clip(CircleShape)
+                .background(if (ambientState.isPlaying) NothingColors.White else NothingColors.Surface2)
+                .border(
+                    1.dp,
+                    if (ambientState.isPlaying) NothingColors.White else NothingColors.HairlineStrong,
+                    CircleShape
+                )
+                .clickable(
+                    interactionSource = musicCornerInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        if (isTodoEditing) exitTodoEditing(saveDraft = true)
+                        onOpenAmbientSounds()
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = "Open ambient sounds",
+                tint = if (ambientState.isPlaying) NothingColors.Black else NothingColors.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        val addCornerInt = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = FOCUS_HOME_NAV_CLEARANCE_DP)
+                .graphicsLayer {
+                    translationY = -cornerLiftPx * miniPlayerPresence.value.coerceIn(0f, 1f)
+                }
+                .size(48.dp)
+                .expressivePressScale(addCornerInt, 0.92f)
+                .clip(CircleShape)
+                .background(NothingColors.Surface2)
+                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .clickable(
+                    interactionSource = addCornerInt,
+                    indication = null,
+                    onClick = {
+                        performCrispHaptic(context, strong = false)
+                        if (isTodoEditing) exitTodoEditing(saveDraft = true)
+                        openSwipePresetId = null
+                        onAddTimer()
+                    }
+                )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add timer",
+                tint = NothingColors.White,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Root-scoped global overlay hosting:
+ * - The pure-AMOLED (#000000) flush square-cornered Pomodoro Mini-Player docked across all tabs.
+ * - The continuous finger-tracking Full-Screen Active Timer Player.
+ * - The full-screen Ambient Sounds overlay (so tapping ♪ inside the timer works from any tab).
+ */
+@Composable
+fun GlobalFocusOverlayHost(
+    pomodoroManager: PomodoroManager,
+    ambientSoundManager: AmbientSoundManager,
+    playerExpandProgress: Animatable<Float, AnimationVector1D>,
+    ambientExpandProgress: Animatable<Float, AnimationVector1D>,
+    miniPlayerPresence: Animatable<Float, AnimationVector1D>,
+    expandTimerRequestCount: Int,
+    openAmbientRequestCount: Int,
+    closeAmbientRequestCount: Int,
+    isAmbientDraggingFromHome: Boolean,
+    onFullScreenOverlayChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val activeStateState = pomodoroManager.activeState.collectAsStateWithLifecycle()
+    val ambientStateState = ambientSoundManager.state.collectAsStateWithLifecycle()
+
+    var isTimerExpanded by rememberSaveable { mutableStateOf(false) }
+    var isTimerDragging by remember { mutableStateOf(false) }
+    var isAmbientOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    var lastHandledExpandTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var lastHandledOpenAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var lastHandledCloseAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var showPresetsDialog by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+
+    var rootWidthPx by remember { mutableIntStateOf(0) }
+    var rootHeightPx by remember { mutableIntStateOf(0) }
+
     var ambientTransitionJob by remember { mutableStateOf<Job?>(null) }
-    val miniPlayerPresence = remember { Animatable(0f) }
+    var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
     var miniPlayerExitSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var exitingFullPlayerSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var prevHadActiveTimer by remember {
@@ -425,10 +847,8 @@ fun FocusScreen(
         mutableStateOf(initial != null && initial.status != PomodoroStatus.COMPLETED)
     }
     var prevActiveStatus by remember { mutableStateOf(activeStateState.value?.status) }
-    var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
 
-    // Keep side panel disabled whenever either full-screen Focus overlay is open or actively dragging
-    val isAnyFullScreenOverlay = isTimerExpanded || isTimerDragging || isAmbientOverlayOpen || isAmbientOverlayDragging
+    val isAnyFullScreenOverlay = isTimerExpanded || isTimerDragging || isAmbientOverlayOpen || isAmbientDraggingFromHome
     LaunchedEffect(isAnyFullScreenOverlay) {
         onFullScreenOverlayChanged(isAnyFullScreenOverlay)
     }
@@ -440,22 +860,21 @@ fun FocusScreen(
     val activeStatus = currentActive?.status
     val hasActiveUncompleted = currentActive != null && activeStatus != PomodoroStatus.COMPLETED
 
-    // Restore expanded player & ambient overlay positions cleanly after tab switch or configuration change
     LaunchedEffect(Unit) {
         if (isTimerExpanded && activeStateState.value != null) {
             miniPlayerPresence.snapTo(1f)
-            fullPlayerProgress.snapTo(1f)
+            playerExpandProgress.snapTo(1f)
         } else if (hasActiveUncompleted) {
             miniPlayerPresence.snapTo(1f)
-            fullPlayerProgress.snapTo(0f)
+            playerExpandProgress.snapTo(0f)
         } else {
             miniPlayerPresence.snapTo(0f)
-            fullPlayerProgress.snapTo(0f)
+            playerExpandProgress.snapTo(0f)
         }
         if (isAmbientOverlayOpen) {
-            ambientOverlayProgress.snapTo(1f)
+            ambientExpandProgress.snapTo(1f)
         } else {
-            ambientOverlayProgress.snapTo(0f)
+            ambientExpandProgress.snapTo(0f)
         }
     }
 
@@ -497,11 +916,9 @@ fun FocusScreen(
 
     fun openAmbientOverlay() {
         ambientTransitionJob?.cancel()
-        openSwipePresetId = null
-        isAmbientOverlayDragging = false
         isAmbientOverlayOpen = true
         ambientTransitionJob = scope.launch {
-            ambientOverlayProgress.animateTo(
+            ambientExpandProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 280, easing = NothingMotion.DecelEase)
             )
@@ -510,9 +927,8 @@ fun FocusScreen(
 
     fun closeAmbientOverlay() {
         ambientTransitionJob?.cancel()
-        isAmbientOverlayDragging = false
         ambientTransitionJob = scope.launch {
-            ambientOverlayProgress.animateTo(
+            ambientExpandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 240, easing = NothingMotion.StandardEase)
             )
@@ -523,17 +939,15 @@ fun FocusScreen(
     fun expandFullPlayer() {
         playerTransitionJob?.cancel()
         ambientTransitionJob?.cancel()
-        openSwipePresetId = null
         miniPlayerExitSnapshot = null
         exitingFullPlayerSnapshot = null
         isTimerDragging = false
-        isAmbientOverlayDragging = false
         isAmbientOverlayOpen = false
         isTimerExpanded = true
         playerTransitionJob = scope.launch {
-            ambientOverlayProgress.snapTo(0f)
+            ambientExpandProgress.snapTo(0f)
             miniPlayerPresence.snapTo(1f)
-            fullPlayerProgress.animateTo(
+            playerExpandProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 280, easing = NothingMotion.DecelEase)
             )
@@ -551,7 +965,7 @@ fun FocusScreen(
                 miniPlayerPresence.snapTo(0f)
                 pomodoroManager.stopAndDismiss()
             }
-            fullPlayerProgress.animateTo(
+            playerExpandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 280, easing = NothingMotion.StandardEase)
             )
@@ -585,7 +999,7 @@ fun FocusScreen(
             miniPlayerPresence.snapTo(0f)
             miniPlayerExitSnapshot = null
             pomodoroManager.stopAndDismiss()
-            fullPlayerProgress.animateTo(
+            playerExpandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 280, easing = NothingMotion.StandardEase)
             )
@@ -594,7 +1008,6 @@ fun FocusScreen(
         }
     }
 
-    // Respond to external expand requests (Save & Start in New/Edit Timer dialog or notification tap)
     LaunchedEffect(expandTimerRequestCount) {
         if (expandTimerRequestCount > lastHandledExpandTrigger) {
             lastHandledExpandTrigger = expandTimerRequestCount
@@ -605,11 +1018,22 @@ fun FocusScreen(
         }
     }
 
-    // Precision Animation Rule for '+' and '♪' corner buttons & Mini-Player:
-    // - Manual start (goes straight to full screen): snap to 1f immediately (zero upward animation).
-    // - Manual stop (inside full screen): snap to 0f immediately (zero downward animation).
-    // - ONLY animate Mini-Player sliding down + '+'/'♪' gliding down (280ms, StandardEase)
-    //   when an active timer hits COMPLETED while user is viewing collapsed Focus home.
+    LaunchedEffect(openAmbientRequestCount) {
+        if (openAmbientRequestCount > lastHandledOpenAmbientTrigger) {
+            lastHandledOpenAmbientTrigger = openAmbientRequestCount
+            openAmbientOverlay()
+        }
+    }
+
+    LaunchedEffect(closeAmbientRequestCount) {
+        if (closeAmbientRequestCount > lastHandledCloseAmbientTrigger) {
+            lastHandledCloseAmbientTrigger = closeAmbientRequestCount
+            closeAmbientOverlay()
+        }
+    }
+
+    // Precision Animation Rule for Mini-Player & Focus Home '+' / '♪' buttons:
+    // ONLY animate gliding downward (280ms, StandardEase) when an active timer completes naturally while collapsed.
     LaunchedEffect(activeStatus, isTimerExpanded) {
         val wasActive = prevHadActiveTimer
         val previousStatus = prevActiveStatus
@@ -628,7 +1052,6 @@ fun FocusScreen(
                 miniPlayerExitSnapshot = null
             }
             isTimerExpanded && activeStatus == PomodoroStatus.COMPLETED -> {
-                // Keep full-screen player visible so user sees the Completed summary clearly
                 miniPlayerExitSnapshot = null
                 miniPlayerPresence.snapTo(0f)
             }
@@ -636,7 +1059,7 @@ fun FocusScreen(
                 miniPlayerExitSnapshot = null
                 miniPlayerPresence.snapTo(0f)
                 if (isTimerExpanded && currentActive == null && playerTransitionJob?.isActive != true) {
-                    fullPlayerProgress.snapTo(0f)
+                    playerExpandProgress.snapTo(0f)
                     isTimerExpanded = false
                 }
             }
@@ -646,24 +1069,15 @@ fun FocusScreen(
     }
 
     BackHandler(
-        enabled = showPresetsDialog || showSleepTimerDialog || showTodoDialog ||
-            isAmbientOverlayOpen || isTimerExpanded || openSwipePresetId != null
+        enabled = showPresetsDialog || showSleepTimerDialog || isAmbientOverlayOpen || isTimerExpanded
     ) {
         when {
-            showPresetsDialog || showSleepTimerDialog || showTodoDialog -> {
+            showPresetsDialog || showSleepTimerDialog -> {
                 showPresetsDialog = false
                 showSleepTimerDialog = false
-                showTodoDialog = false
             }
-            isAmbientOverlayOpen -> {
-                closeAmbientOverlay()
-            }
-            isTimerExpanded -> {
-                collapseFullPlayer()
-            }
-            openSwipePresetId != null -> {
-                openSwipePresetId = null
-            }
+            isAmbientOverlayOpen -> closeAmbientOverlay()
+            isTimerExpanded -> collapseFullPlayer()
         }
     }
 
@@ -671,7 +1085,6 @@ fun FocusScreen(
     val maxHeightDp = if (rootHeightPx > 0) with(density) { rootHeightPx.toDp() } else configuration.screenHeightDp.dp
     val screenWidthPx = (if (rootWidthPx > 0) rootWidthPx.toFloat() else with(density) { maxWidthDp.toPx() }).coerceAtLeast(1f)
     val screenHeightPx = if (rootHeightPx > 0) rootHeightPx.toFloat() else with(density) { maxHeightDp.toPx() }
-    val cornerLiftPx = remember(density) { with(density) { FOCUS_CORNER_LIFT_DELTA_DP.toPx() } }
     val navBarContentPx = remember(density) { with(density) { FOCUS_NAV_BAR_HEIGHT_DP.toPx() } }
     val navOverlapPx = remember(density) { with(density) { 1.dp.toPx() } }
     val miniHeightPx = remember(density) { with(density) { FOCUS_MINI_PLAYER_HEIGHT_DP.toPx() } }
@@ -679,21 +1092,6 @@ fun FocusScreen(
     val navBarTotalPx = navBarContentPx + navInsetPx
     val miniRestTopPx = (screenHeightPx - navBarTotalPx - miniHeightPx + navOverlapPx).coerceAtLeast(0f)
 
-    val notepadHeightDp = (maxHeightDp * 0.40f).coerceIn(270.dp, 360.dp)
-    val formattedTodayFocus by remember(todayFocusMillisState, activeStateState, sharedNowMillisState) {
-        derivedStateOf {
-            PomodoroSchedule.formatFocusDuration(
-                liveTodayFocusMillis(
-                    storedTodayMillis = todayFocusMillisState.value,
-                    activeState = activeStateState.value,
-                    nowMillis = sharedNowMillisState.longValue
-                )
-            )
-        }
-    }
-    val promptPhrase = remember(focusPromptSeed, formattedTodayFocus) {
-        resolveFocusNotepadPhrase(focusPromptSeed, formattedTodayFocus)
-    }
     val ambientState = ambientStateState.value
     val activePlayerState = when {
         hasActiveUncompleted -> currentActive
@@ -703,263 +1101,35 @@ fun FocusScreen(
     }
     val shouldRenderExpandablePlayer by remember {
         derivedStateOf {
-            isTimerExpanded || isTimerDragging || fullPlayerProgress.value > 0.002f || miniPlayerPresence.value > 0.005f
+            isTimerExpanded || isTimerDragging || playerExpandProgress.value > 0.002f || miniPlayerPresence.value > 0.005f
         }
     }
-
-    val canSwipeOpenAmbient by rememberUpdatedState(
-        !isTimerExpanded &&
-            !isTimerDragging &&
-            !isAmbientOverlayOpen &&
-            openSwipePresetId == null &&
-            !showPresetsDialog &&
-            !showSleepTimerDialog &&
-            !showTodoDialog
-    )
-    val currentScreenWidthPx by rememberUpdatedState(screenWidthPx)
+    val shouldRenderAmbient by remember {
+        derivedStateOf {
+            isAmbientOverlayOpen || isAmbientDraggingFromHome || ambientExpandProgress.value > 0.002f
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(NothingColors.Black)
             .onSizeChanged { sz ->
                 if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
                 if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
             }
-            .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!canSwipeOpenAmbient) return@awaitEachGesture
-                    var totalX = 0f
-                    var totalY = 0f
-                    var draggingAmbient = false
-                    var velocityTracker: VelocityTracker? = null
-                    var dragChannel: Channel<Float>? = null
-                    var snapJob: Job? = null
-
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val changes = event.changes
-                            var change: PointerInputChange? = null
-                            for (i in changes.indices) {
-                                if (changes[i].id == down.id) {
-                                    change = changes[i]
-                                    break
-                                }
-                            }
-                            if (change == null) break
-                            if (!change.pressed) {
-                                if (draggingAmbient) {
-                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
-                                    dragChannel?.close()
-                                    dragChannel = null
-                                    snapJob?.cancel()
-                                    snapJob = null
-                                    if (vx > 480f || ambientOverlayProgress.value >= 0.25f) {
-                                        openAmbientOverlay()
-                                    } else {
-                                        closeAmbientOverlay()
-                                    }
-                                }
-                                break
-                            }
-                            if (change.isConsumed && !draggingAmbient) {
-                                break
-                            }
-                            val delta = change.positionChange()
-                            totalX += delta.x
-                            totalY += delta.y
-
-                            if (!draggingAmbient) {
-                                // Yield immediately to vertical scrolling or right-to-left timer row swipe-to-delete
-                                if ((abs(totalY) > slop && abs(totalY) > abs(totalX)) || totalX < -slop) {
-                                    break
-                                }
-                                if (totalX > slop && totalX > abs(totalY) * 1.25f) {
-                                    ambientTransitionJob?.cancel()
-                                    draggingAmbient = true
-                                    isAmbientOverlayDragging = true
-                                    change.consume()
-                                    velocityTracker = VelocityTracker().also {
-                                        it.addPosition(down.uptimeMillis, down.position)
-                                        it.addPosition(change.uptimeMillis, change.position)
-                                    }
-                                    val ch = Channel<Float>(Channel.CONFLATED)
-                                    dragChannel = ch
-                                    snapJob = scope.launch {
-                                        for (target in ch) {
-                                            ambientOverlayProgress.snapTo(target)
-                                        }
-                                    }
-                                    ch.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
-                                }
-                            } else {
-                                change.consume()
-                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
-                                dragChannel?.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
-                            }
-                        }
-                    } finally {
-                        dragChannel?.close()
-                        snapJob?.cancel()
-                    }
-                }
-            }
     ) {
-        // 1. Minimal pure-AMOLED Focus Home screen
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
-                .padding(
-                    top = 10.dp,
-                    bottom = if (hasActiveUncompleted) 224.dp else 156.dp
-                )
-        ) {
-            Text(
-                text = "Focus",
-                fontFamily = NothingFonts.Heading,
-                fontSize = 31.sp,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = 0.sp,
-                color = NothingColors.White,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-
-            Spacer(Modifier.height(14.dp))
-
-            FocusYellowNotepadCard(
-                todos = ambientState.todos,
-                promptPhrase = promptPhrase,
-                todoDialogOpen = showTodoDialog,
-                cardHeight = notepadHeightDp,
-                onOpenTodoEditor = { showTodoDialog = true },
-                onToggleTodo = { id -> ambientSoundManager.toggleTodo(id) },
-                onClearCompletedTodos = { ambientSoundManager.clearCompletedTodos() }
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            FocusTimersCard(
-                presets = presetsState.value,
-                activeState = currentActive,
-                openSwipePresetId = openSwipePresetId,
-                onOpenSwipeChange = { openSwipePresetId = it },
-                onEditPreset = { preset -> onEditTimer(preset) },
-                onPlayPreset = { preset ->
-                    openSwipePresetId = null
-                    val cur = pomodoroManager.activeState.value
-                    when {
-                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RUNNING -> {
-                            pomodoroManager.pause()
-                        }
-                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.PAUSED -> {
-                            pomodoroManager.resume()
-                            expandFullPlayer()
-                        }
-                        cur != null && cur.presetId == preset.id && cur.status == PomodoroStatus.RINGING -> {
-                            expandFullPlayer()
-                        }
-                        else -> {
-                            pomodoroManager.startPreset(preset)
-                            expandFullPlayer()
-                        }
-                    }
-                },
-                onDeletePreset = { preset ->
-                    if (openSwipePresetId == preset.id) openSwipePresetId = null
-                    pomodoroManager.deletePreset(preset.id)
-                }
-            )
-        }
-
-        // 2. Floating bottom corner circle buttons: Ambient Sounds (♪) bottom-left, Add Timer (+) bottom-right
-        val musicCornerInt = remember { MutableInteractionSource() }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .navigationBarsPadding()
-                .padding(start = 20.dp, bottom = FOCUS_HOME_NAV_CLEARANCE_DP)
-                .graphicsLayer {
-                    translationY = -cornerLiftPx * miniPlayerPresence.value.coerceIn(0f, 1f)
-                }
-                .size(48.dp)
-                .expressivePressScale(musicCornerInt, 0.92f)
-                .clip(CircleShape)
-                .background(if (ambientState.isPlaying) NothingColors.White else NothingColors.Surface2)
-                .border(
-                    1.dp,
-                    if (ambientState.isPlaying) NothingColors.White else NothingColors.HairlineStrong,
-                    CircleShape
-                )
-                .clickable(
-                    interactionSource = musicCornerInt,
-                    indication = null,
-                    onClick = {
-                        performCrispHaptic(context, strong = false)
-                        openAmbientOverlay()
-                    }
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = "Open ambient sounds",
-                tint = if (ambientState.isPlaying) NothingColors.Black else NothingColors.White,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-
-        val addCornerInt = remember { MutableInteractionSource() }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = FOCUS_HOME_NAV_CLEARANCE_DP)
-                .graphicsLayer {
-                    translationY = -cornerLiftPx * miniPlayerPresence.value.coerceIn(0f, 1f)
-                }
-                .size(48.dp)
-                .expressivePressScale(addCornerInt, 0.92f)
-                .clip(CircleShape)
-                .background(NothingColors.Surface2)
-                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-                .clickable(
-                    interactionSource = addCornerInt,
-                    indication = null,
-                    onClick = {
-                        performCrispHaptic(context, strong = false)
-                        openSwipePresetId = null
-                        onAddTimer()
-                    }
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Add timer",
-                tint = NothingColors.White,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-
-        // 3. Unified flush-docked square Mini-Player <-> Full-Screen Active Timer Sheet
         if (shouldRenderExpandablePlayer) {
             activePlayerState?.let { safePlayerState ->
                 FocusExpandableTimerSheet(
                     state = safePlayerState,
                     ambientIsPlaying = ambientState.isPlaying,
                     nowMillisProvider = sharedNowMillisProvider,
-                    progressAnim = fullPlayerProgress,
+                    progressAnim = playerExpandProgress,
                     miniPresenceAnim = miniPlayerPresence,
                     screenHeightPx = screenHeightPx,
                     miniRestTopPx = miniRestTopPx,
                     miniHeightPx = miniHeightPx,
-                    canInteract = !isAmbientOverlayOpen && !isAmbientOverlayDragging,
+                    canInteract = !isAmbientOverlayOpen && !isAmbientDraggingFromHome,
                     onDragStart = {
                         playerTransitionJob?.cancel()
                         isTimerDragging = true
@@ -1003,8 +1173,6 @@ fun FocusScreen(
             }
         }
 
-        // 5. Full-Screen Ambient Sounds Overlay (slides in from left edge; supports swipe-left dismiss)
-        val shouldRenderAmbient = isAmbientOverlayOpen || isAmbientOverlayDragging || ambientOverlayProgress.value > 0.002f
         if (shouldRenderAmbient) {
             FocusAmbientSoundsOverlay(
                 ambientSoundManager = ambientSoundManager,
@@ -1012,7 +1180,7 @@ fun FocusScreen(
                 maxWidthDp = maxWidthDp,
                 maxHeightDp = maxHeightDp,
                 screenWidthPx = screenWidthPx,
-                progressAnim = ambientOverlayProgress,
+                progressAnim = ambientExpandProgress,
                 onKeepOpen = { openAmbientOverlay() },
                 onDismiss = { closeAmbientOverlay() },
                 onOpenPresetsDialog = { showPresetsDialog = true },
@@ -1035,14 +1203,6 @@ fun FocusScreen(
             ambientSoundManager = ambientSoundManager,
             ambientState = ambientStateState.value,
             onDismiss = { showSleepTimerDialog = false }
-        )
-    }
-
-    if (showTodoDialog) {
-        TodoChecklistDialog(
-            ambientSoundManager = ambientSoundManager,
-            ambientState = ambientStateState.value,
-            onDismiss = { showTodoDialog = false }
         )
     }
 }
@@ -1264,8 +1424,9 @@ private fun FocusBottomRightStack(
  * Yellow 5-line To-Do Notepad Card:
  * - Solid Nothing Yellow (#FFC700), rounded 22.dp, #000000 high-contrast ink.
  * - 5 equal horizontal sections separated by 4 dotted horizontal lines (remembered PathEffect).
- * - Top-right pencil icon button opens existing TodoChecklistDialog (max 5 items).
- * - Active todos render in slots 0..4; tapping toggles done with haptic feedback.
+ * - Tapping the top-right pencil icon or any empty dotted line enters inline typing directly on
+ *   the first empty row with a blinking black cursor; pressing Enter/Next saves and auto-advances.
+ * - Active todos render chronologically (top-to-bottom); tapping toggles done with haptics.
  *   When the last remaining unchecked item is checked off, fades and clears after ~350ms
  *   so the rotating empty-state phrase returns automatically in section 3 of 5.
  */
@@ -1273,15 +1434,21 @@ private fun FocusBottomRightStack(
 private fun FocusYellowNotepadCard(
     todos: List<FocusTodoItem>,
     promptPhrase: String,
-    todoDialogOpen: Boolean,
     cardHeight: Dp,
-    onOpenTodoEditor: () -> Unit,
+    isEditing: Boolean,
+    draft: String,
+    focusRequester: FocusRequester,
+    onStartEditing: () -> Unit,
+    onExitEditing: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onCommitLine: () -> Unit,
     onToggleTodo: (String) -> Unit,
     onClearCompletedTodos: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val cardShape = remember { RoundedCornerShape(22.dp) }
     val lineColor = remember { Color.Black.copy(alpha = 0.28f) }
     val lineStrokePx = remember(density) { with(density) { 1.4.dp.toPx() } }
@@ -1291,13 +1458,27 @@ private fun FocusYellowNotepadCard(
         PathEffect.dashPathEffect(floatArrayOf(dotPx, gapPx), 0f)
     }
 
-    val hasTodos = todos.isNotEmpty()
-    val allTodosDone = hasTodos && todos.all { it.done }
+    val orderedTodos = remember(todos) { todos.asReversed().take(AmbientSoundManager.MAX_TODOS) }
+    val hasTodos = orderedTodos.isNotEmpty()
+    val allTodosDone = hasTodos && orderedTodos.all { it.done }
+    val editingSlotIndex = if (isEditing && orderedTodos.size < AmbientSoundManager.MAX_TODOS) {
+        orderedTodos.size
+    } else {
+        -1
+    }
     var todoClearing by remember { mutableStateOf(false) }
     val todoBatchAlpha = remember { Animatable(1f) }
 
-    LaunchedEffect(allTodosDone, todoDialogOpen, todos.size) {
-        if (allTodosDone && !todoDialogOpen) {
+    LaunchedEffect(editingSlotIndex) {
+        if (editingSlotIndex >= 0) {
+            delay(16L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(allTodosDone, isEditing, todos.size) {
+        if (allTodosDone && !isEditing) {
             delay(350L)
             todoClearing = true
             todoBatchAlpha.animateTo(
@@ -1316,14 +1497,27 @@ private fun FocusYellowNotepadCard(
         }
     }
 
-    val visibleTodos = remember(todos) { todos.take(AmbientSoundManager.MAX_TODOS) }
-
+    val cardConsumeInt = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(cardHeight)
             .clip(cardShape)
             .background(NothingColors.Yellow)
+            .then(
+                if (isEditing) {
+                    Modifier.clickable(
+                        interactionSource = cardConsumeInt,
+                        indication = null,
+                        onClick = {
+                            runCatching { focusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val step = size.height / 5f
@@ -1342,16 +1536,18 @@ private fun FocusYellowNotepadCard(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            for (slot in 0 until 5) {
+            for (slot in 0 until AmbientSoundManager.MAX_TODOS) {
+                val item = orderedTodos.getOrNull(slot)
+                val isActiveEditRow = slot == editingSlotIndex
+                val showEmptyPrompt = !hasTodos && !isEditing && slot == 2
                 Box(
-                    contentAlignment = if (hasTodos) Alignment.CenterStart else Alignment.Center,
+                    contentAlignment = if (showEmptyPrompt) Alignment.Center else Alignment.CenterStart,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    if (hasTodos) {
-                        val item = visibleTodos.getOrNull(slot)
-                        if (item != null) {
+                    when {
+                        item != null -> {
                             val rowInteraction = remember(item.id) { MutableInteractionSource() }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1403,21 +1599,107 @@ private fun FocusYellowNotepadCard(
                                 )
                             }
                         }
-                    } else if (slot == 2) {
-                        Text(
-                            text = promptPhrase,
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 18.5.sp,
-                            lineHeight = 23.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Black,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                        )
+
+                        isActiveEditRow -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(
+                                        start = 18.dp,
+                                        end = if (slot == 0) 54.dp else 18.dp
+                                    )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(19.dp)
+                                        .clip(CircleShape)
+                                        .border(1.8.dp, Color.Black.copy(alpha = 0.55f), CircleShape)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                BasicTextField(
+                                    value = draft,
+                                    onValueChange = onDraftChange,
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(Color.Black),
+                                    textStyle = TextStyle(
+                                        fontFamily = NothingFonts.Sans,
+                                        fontSize = 17.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.Black
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = if (slot < AmbientSoundManager.MAX_TODOS - 1) {
+                                            ImeAction.Next
+                                        } else {
+                                            ImeAction.Done
+                                        }
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { onCommitLine() },
+                                        onDone = { onCommitLine() }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(focusRequester)
+                                )
+                            }
+                        }
+
+                        showEmptyPrompt -> {
+                            val promptInt = remember { MutableInteractionSource() }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(
+                                        interactionSource = promptInt,
+                                        indication = null,
+                                        onClick = {
+                                            performCrispHaptic(context, strong = false)
+                                            onStartEditing()
+                                        }
+                                    )
+                            ) {
+                                Text(
+                                    text = promptPhrase,
+                                    fontFamily = NothingFonts.Sans,
+                                    fontSize = 18.5.sp,
+                                    lineHeight = 23.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                )
+                            }
+                        }
+
+                        else -> {
+                            val emptyRowInt = remember(slot) { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(
+                                        interactionSource = emptyRowInt,
+                                        indication = null,
+                                        enabled = orderedTodos.size < AmbientSoundManager.MAX_TODOS,
+                                        onClick = {
+                                            if (isEditing) {
+                                                runCatching { focusRequester.requestFocus() }
+                                                keyboardController?.show()
+                                            } else {
+                                                performCrispHaptic(context, strong = false)
+                                                onStartEditing()
+                                            }
+                                        }
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -1437,13 +1719,13 @@ private fun FocusYellowNotepadCard(
                     indication = null,
                     onClick = {
                         performCrispHaptic(context, strong = false)
-                        onOpenTodoEditor()
+                        if (isEditing) onExitEditing() else onStartEditing()
                     }
                 )
         ) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
-                contentDescription = "Edit to-do notepad",
+                contentDescription = if (isEditing) "Finish editing notepad" else "Write on notepad",
                 tint = Color.Black,
                 modifier = Modifier.size(20.dp)
             )
@@ -1978,14 +2260,7 @@ private fun FocusExpandableTimerSheet(
                     clip = true
                 }
                 .clipToBounds()
-                .drawBehind {
-                    val p = progressAnim.value.coerceIn(0f, 1f)
-                    drawRect(NothingColors.Black)
-                    val surfaceAlpha = (1f - p).coerceIn(0f, 1f)
-                    if (surfaceAlpha > 0.004f) {
-                        drawRect(NothingColors.Surface1, alpha = surfaceAlpha)
-                    }
-                }
+                .background(NothingColors.Black)
         ) {
             // Full-screen timer content revealed smoothly as expandProgress climbs 0f -> 1f
             FocusFullScreenTimerContent(

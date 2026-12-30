@@ -479,7 +479,7 @@ class PomodoroTimerService : Service() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ONGOING_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
+            .setSmallIcon(R.drawable.ic_stat_nekonap)
             .setContentTitle(title)
             .setContentText(body)
             .setSubText(phaseWord)
@@ -520,7 +520,7 @@ class PomodoroTimerService : Service() {
 
     private fun buildFallbackStopNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ONGOING_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
+            .setSmallIcon(R.drawable.ic_stat_nekonap)
             .setContentTitle("Pomodoro")
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -707,7 +707,7 @@ class PomodoroTimerService : Service() {
             val body = "${state.label} · Playing calm chime (1 min) — tap to continue"
 
             return NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
-                .setSmallIcon(R.drawable.brain_pill_icon)
+                .setSmallIcon(R.drawable.ic_stat_nekonap)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setOngoing(true)
@@ -729,7 +729,7 @@ class PomodoroTimerService : Service() {
             context: Context,
             state: PomodoroActiveState
         ): Notification = NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
+            .setSmallIcon(R.drawable.ic_stat_nekonap)
             .setContentTitle("Session finished!")
             .setContentText("${state.label} (${PomodoroSchedule.formatCompactDuration(state.effectiveTotalMinutes)}) completed.")
             .setAutoCancel(true)

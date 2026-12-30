@@ -85,7 +85,8 @@ fun ProgressScreen(
     todayPlatformCounts: List<PlatformCountEntity>,
     streakSnapshot: StreakSnapshot,
     onOpenStreak: () -> Unit,
-    today: LocalDate = LocalDate.now()
+    today: LocalDate = LocalDate.now(),
+    hasActiveMiniPlayer: Boolean = false
 ) {
     val context = LocalContext.current
     var weekOffset by remember { mutableIntStateOf(0) }
@@ -167,7 +168,7 @@ fun ProgressScreen(
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(top = 12.dp, bottom = 108.dp)
+                .padding(top = 12.dp, bottom = if (hasActiveMiniPlayer) 168.dp else 108.dp)
         ) {
             // Minimalist top bar with week switcher
             Row(

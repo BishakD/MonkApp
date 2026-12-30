@@ -902,7 +902,7 @@ class FriendsSyncManager(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif = NotificationCompat.Builder(context, FRIENDS_CHANNEL_ID)
-            .setSmallIcon(R.drawable.brain_pill_icon)
+            .setSmallIcon(R.drawable.ic_stat_nekonap)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
