@@ -43,6 +43,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
@@ -131,13 +133,15 @@ private val CategoryStemBrush: Brush = Brush.verticalGradient(
     listOf(Color.Transparent, NothingColors.HairlineStrong)
 )
 
-private val SelectedCardBorder = Color(0xFF52525B)
-private val InactiveCardBg = Color(0xFF060606)
+internal val AmbientSharpShape = RoundedCornerShape(2.dp)
+private val SelectedCardBorder = NothingColors.White
+private val InactiveCardBg = NothingColors.Surface1
+private val ActiveCardBg = Color(0xFF242424)
 private val ErrorCardBorder = NothingColors.Red.copy(alpha = 0.65f)
 private val SliderTrackEnabled = Color(0xFF3F3F46)
 private val SliderTrackDisabled = Color(0xFF27272A)
 private val SliderThumbDisabled = Color(0xFF52525B)
-private val SearchDropdownShape = RoundedCornerShape(14.dp)
+private val SearchDropdownShape = AmbientSharpShape
 
 private var cachedHatchBrush: ShaderBrush? = null
 private var cachedHatchKey: Long = -1L
@@ -179,43 +183,107 @@ private fun getDiagonalHatchBrush(stepPx: Float, strokePx: Float): ShaderBrush {
 }
 
 /**
- * Moodist-style category header with vertical hairline stem, circular icon badge,
- * and centered Fraunces serif title.
+ * Moodist-style centered category header with optional vertical hairline stem, circular #1C1C1C
+ * icon badge flanked by subtle prev/next category jump chevrons, and centered category title.
  */
 @Composable
 fun MoodistCategoryHeader(
     title: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
-    stemHeight: Dp = 52.dp,
-    topSpacing: Dp = 0.dp
+    stemHeight: Dp = 32.dp,
+    topSpacing: Dp = 0.dp,
+    onPrevCategory: (() -> Unit)? = null,
+    onNextCategory: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
             .padding(top = topSpacing, bottom = 14.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(stemHeight)
-                .background(CategoryStemBrush)
-        )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(NothingColors.Surface1)
-                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = NothingColors.White,
-                modifier = Modifier.size(20.dp)
+        if (stemHeight > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(stemHeight)
+                    .background(CategoryStemBrush)
             )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (onPrevCategory != null) {
+                val prevInt = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .expressivePressScale(prevInt, 0.90f)
+                        .clip(CircleShape)
+                        .background(NothingColors.Surface1)
+                        .border(1.dp, NothingColors.Hairline, CircleShape)
+                        .clickable(
+                            interactionSource = prevInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, false)
+                                onPrevCategory()
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Previous category",
+                        tint = NothingColors.GreyDim,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(NothingColors.Surface2)
+                    .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (onNextCategory != null) {
+                val nextInt = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .expressivePressScale(nextInt, 0.90f)
+                        .clip(CircleShape)
+                        .background(NothingColors.Surface1)
+                        .border(1.dp, NothingColors.Hairline, CircleShape)
+                        .clickable(
+                            interactionSource = nextInt,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, false)
+                                onNextCategory()
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Next category",
+                        tint = NothingColors.GreyDim,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         Text(
@@ -230,9 +298,94 @@ fun MoodistCategoryHeader(
 }
 
 /**
- * Sharp-cornered Moodist ambient sound card adapted for mobile AMOLED:
+ * Sharp-cornered rectangular search bar matching the Ambient Sounds catalog grid:
+ * #141414 fill, 1.dp White@0.16f border, 2.dp corners, Space Mono placeholder, and trailing Search/Clear icon.
+ */
+@Composable
+fun AmbientSharpSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Search 84 sounds..."
+) {
+    val context = LocalContext.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(AmbientSharpShape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.HairlineStrong, AmbientSharpShape)
+            .padding(horizontal = 14.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.weight(1f)
+        ) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 12.5.sp,
+                    color = NothingColors.TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                cursorBrush = SolidColor(NothingColors.White),
+                textStyle = TextStyle(
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 14.sp,
+                    color = NothingColors.White
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        if (query.isNotEmpty()) {
+            val clearInt = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clickable(
+                        interactionSource = clearInt,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, false)
+                            onQueryChange("")
+                        }
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear search",
+                    tint = NothingColors.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = NothingColors.GreyDim,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Sharp-cornered Moodist ambient sound card adapted for pure AMOLED:
  * - Left 44.dp icon strip with cached diagonal hairline hatch tile (inactive) that flips
  *   to solid white (#FFFFFF) with black icon when active.
+ * - Inactive: #141414 fill with hairline border; Active: #242424 fill with crisp #FFFFFF border.
  * - Right side shows title, heart favorite toggle, and crisp minimal volume slider.
  */
 @Composable
@@ -254,15 +407,16 @@ fun MoodistSoundCard(
         isSelected -> SelectedCardBorder
         else -> NothingColors.Hairline
     }
-    val cardBg = if (isSelected) NothingColors.Surface1 else InactiveCardBg
+    val cardBg = if (isSelected) ActiveCardBg else InactiveCardBg
     val iconTint = if (isSelected) NothingColors.Black else NothingColors.TextDim
     val titleColor = if (isSelected) NothingColors.White else NothingColors.GreyDim
 
     Row(
         modifier = modifier
             .height(86.dp)
+            .clip(AmbientSharpShape)
             .background(cardBg)
-            .border(1.dp, cardBorderColor)
+            .border(1.dp, cardBorderColor, AmbientSharpShape)
             .clickable(
                 interactionSource = null,
                 indication = null,

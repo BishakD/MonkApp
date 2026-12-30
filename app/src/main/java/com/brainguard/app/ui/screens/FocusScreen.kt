@@ -45,6 +45,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -76,6 +81,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Menu
@@ -209,6 +215,7 @@ import com.brainguard.app.ui.components.performCrispHaptic
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -264,7 +271,7 @@ private val OverflowSoundIds: Map<String, Set<String>> = AmbientCatalog.categori
     }
 
 private val SOUNDWAVE_BAR_HEIGHTS = floatArrayOf(0.28f, 0.52f, 0.80f, 1.0f, 0.72f, 0.48f, 0.26f)
-private val PopoverShape = RoundedCornerShape(10.dp)
+private val PopoverShape = AmbientSharpShape
 private val EmptyStringSet: Set<String> = emptySet()
 
 private val FOCUS_HOME_NAV_CLEARANCE_DP: Dp = 74.dp
@@ -404,6 +411,9 @@ fun FocusScreen(
     var rootHeightPx by remember { mutableIntStateOf(0) }
 
     val fullPlayerProgress = remember { Animatable(0f) }
+    val ambientOverlayProgress = remember { Animatable(0f) }
+    var isAmbientOverlayDragging by remember { mutableStateOf(false) }
+    var ambientTransitionJob by remember { mutableStateOf<Job?>(null) }
     val miniPlayerPresence = remember { Animatable(0f) }
     var miniPlayerExitSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var exitingFullPlayerSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
@@ -414,8 +424,8 @@ fun FocusScreen(
     var prevActiveStatus by remember { mutableStateOf(activeStateState.value?.status) }
     var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
 
-    // Keep MainActivity's bottom dock hidden whenever either full-screen Focus overlay is open
-    val isAnyFullScreenOverlay = isTimerExpanded || isAmbientOverlayOpen
+    // Keep MainActivity's bottom dock hidden whenever either full-screen Focus overlay is open or dragging in
+    val isAnyFullScreenOverlay = isTimerExpanded || isAmbientOverlayOpen || isAmbientOverlayDragging
     LaunchedEffect(isAnyFullScreenOverlay) {
         onFullScreenOverlayChanged(isAnyFullScreenOverlay)
     }
@@ -427,7 +437,7 @@ fun FocusScreen(
     val activeStatus = currentActive?.status
     val hasActiveUncompleted = currentActive != null && activeStatus != PomodoroStatus.COMPLETED
 
-    // Restore expanded player animation position cleanly after tab switch or configuration change
+    // Restore expanded player & ambient overlay positions cleanly after tab switch or configuration change
     LaunchedEffect(Unit) {
         if (isTimerExpanded && activeStateState.value != null) {
             miniPlayerPresence.snapTo(1f)
@@ -435,6 +445,9 @@ fun FocusScreen(
         } else if (hasActiveUncompleted) {
             miniPlayerPresence.snapTo(1f)
             fullPlayerProgress.snapTo(0f)
+        }
+        if (isAmbientOverlayOpen) {
+            ambientOverlayProgress.snapTo(1f)
         }
     }
 
@@ -474,14 +487,42 @@ fun FocusScreen(
         pomodoroManager.ensureServiceSynced()
     }
 
+    fun openAmbientOverlay() {
+        ambientTransitionJob?.cancel()
+        openSwipePresetId = null
+        isAmbientOverlayDragging = false
+        isAmbientOverlayOpen = true
+        ambientTransitionJob = scope.launch {
+            ambientOverlayProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = NothingMotion.DecelEase)
+            )
+        }
+    }
+
+    fun closeAmbientOverlay() {
+        ambientTransitionJob?.cancel()
+        isAmbientOverlayDragging = false
+        ambientTransitionJob = scope.launch {
+            ambientOverlayProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = NothingMotion.StandardEase)
+            )
+            isAmbientOverlayOpen = false
+        }
+    }
+
     fun expandFullPlayer() {
         playerTransitionJob?.cancel()
+        ambientTransitionJob?.cancel()
         openSwipePresetId = null
         miniPlayerExitSnapshot = null
         exitingFullPlayerSnapshot = null
+        isAmbientOverlayDragging = false
         isAmbientOverlayOpen = false
         isTimerExpanded = true
         playerTransitionJob = scope.launch {
+            ambientOverlayProgress.snapTo(0f)
             miniPlayerPresence.snapTo(1f)
             fullPlayerProgress.animateTo(
                 targetValue = 1f,
@@ -589,7 +630,7 @@ fun FocusScreen(
                 showTodoDialog = false
             }
             isAmbientOverlayOpen -> {
-                isAmbientOverlayOpen = false
+                closeAmbientOverlay()
             }
             isTimerExpanded -> {
                 collapseFullPlayer()
@@ -602,6 +643,7 @@ fun FocusScreen(
 
     val maxWidthDp = if (rootWidthPx > 0) with(density) { rootWidthPx.toDp() } else configuration.screenWidthDp.dp
     val maxHeightDp = if (rootHeightPx > 0) with(density) { rootHeightPx.toDp() } else configuration.screenHeightDp.dp
+    val screenWidthPx = (if (rootWidthPx > 0) rootWidthPx.toFloat() else with(density) { maxWidthDp.toPx() }).coerceAtLeast(1f)
     val screenHeightPx = if (rootHeightPx > 0) rootHeightPx.toFloat() else with(density) { maxHeightDp.toPx() }
     val cornerLiftPx = remember(density) { with(density) { FOCUS_CORNER_LIFT_DELTA_DP.toPx() } }
     val miniSlideDistancePx = remember(density) {
@@ -628,6 +670,16 @@ fun FocusScreen(
     val miniPlayerState = if (hasActiveUncompleted) currentActive else miniPlayerExitSnapshot
     val showMiniPlayerLayer = !isTimerExpanded && !isAmbientOverlayOpen && miniPlayerState != null && miniPlayerPresence.value > 0.005f
 
+    val canSwipeOpenAmbient by rememberUpdatedState(
+        !isTimerExpanded &&
+            !isAmbientOverlayOpen &&
+            openSwipePresetId == null &&
+            !showPresetsDialog &&
+            !showSleepTimerDialog &&
+            !showTodoDialog
+    )
+    val currentScreenWidthPx by rememberUpdatedState(screenWidthPx)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -635,6 +687,87 @@ fun FocusScreen(
             .onSizeChanged { sz ->
                 if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
                 if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
+            }
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!canSwipeOpenAmbient) return@awaitEachGesture
+                    var totalX = 0f
+                    var totalY = 0f
+                    var draggingAmbient = false
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
+                            }
+                            if (change == null) break
+                            if (!change.pressed) {
+                                if (draggingAmbient) {
+                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    if (vx > 480f || ambientOverlayProgress.value >= 0.25f) {
+                                        openAmbientOverlay()
+                                    } else {
+                                        closeAmbientOverlay()
+                                    }
+                                }
+                                break
+                            }
+                            if (change.isConsumed && !draggingAmbient) {
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!draggingAmbient) {
+                                // Yield immediately to vertical scrolling or right-to-left timer row swipe-to-delete
+                                if ((abs(totalY) > slop && abs(totalY) > abs(totalX)) || totalX < -slop) {
+                                    break
+                                }
+                                if (totalX > slop && totalX > abs(totalY) * 1.25f) {
+                                    ambientTransitionJob?.cancel()
+                                    draggingAmbient = true
+                                    isAmbientOverlayDragging = true
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            ambientOverlayProgress.snapTo(target)
+                                        }
+                                    }
+                                    ch.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                dragChannel?.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
+                            }
+                        }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
+                    }
+                }
             }
     ) {
         // 1. Minimal pure-AMOLED Focus Home screen
@@ -741,8 +874,7 @@ fun FocusScreen(
                     indication = null,
                     onClick = {
                         performCrispHaptic(context, strong = false)
-                        openSwipePresetId = null
-                        isAmbientOverlayOpen = true
+                        openAmbientOverlay()
                     }
                 )
         ) {
@@ -788,9 +920,10 @@ fun FocusScreen(
         }
 
         // 3. Collapsed Spotify-style bottom Mini-Player directly above the bottom nav dock
-        if (showMiniPlayerLayer && miniPlayerState != null) {
+        if (showMiniPlayerLayer) {
+            miniPlayerState?.let { safeMiniState ->
             FocusCollapsedMiniPlayer(
-                state = miniPlayerState,
+                state = safeMiniState,
                 nowMillisProvider = sharedNowMillisProvider,
                 onExpand = { expandFullPlayer() },
                 onTogglePlayPause = {
@@ -811,20 +944,22 @@ fun FocusScreen(
                         alpha = (p * 1.15f).coerceIn(0f, 1f)
                     }
             )
+            }
         }
 
         // 4. Expanding Full-Screen Active Timer Player (covers full screen, hides bottom nav)
         val fullPlayerState = currentActive ?: exitingFullPlayerSnapshot
         val shouldRenderFullPlayer = fullPlayerState != null && (isTimerExpanded || fullPlayerProgress.value > 0.002f)
-        if (shouldRenderFullPlayer && fullPlayerState != null) {
+        if (shouldRenderFullPlayer) {
+            fullPlayerState?.let { safeFullState ->
             FocusFullScreenTimerOverlay(
-                state = fullPlayerState,
+                state = safeFullState,
                 ambientIsPlaying = ambientState.isPlaying,
                 nowMillisProvider = sharedNowMillisProvider,
                 progressAnim = fullPlayerProgress,
                 screenHeightPx = screenHeightPx,
                 onCollapse = { collapseFullPlayer() },
-                onOpenAmbientSounds = { isAmbientOverlayOpen = true },
+                onOpenAmbientSounds = { openAmbientOverlay() },
                 onReset = { pomodoroManager.reset() },
                 onPause = { pomodoroManager.pause() },
                 onResume = { pomodoroManager.resume() },
@@ -835,41 +970,36 @@ fun FocusScreen(
                 onRestart = {
                     pomodoroManager.startPreset(
                         PomodoroPreset(
-                            id = fullPlayerState.presetId,
-                            label = fullPlayerState.label,
-                            focusMinutes = fullPlayerState.focusMinutes,
-                            breakMinutes = fullPlayerState.breakMinutes,
-                            totalMinutes = fullPlayerState.totalMinutes
+                            id = safeFullState.presetId,
+                            label = safeFullState.label,
+                            focusMinutes = safeFullState.focusMinutes,
+                            breakMinutes = safeFullState.breakMinutes,
+                            totalMinutes = safeFullState.totalMinutes
                         )
                     )
                 },
                 onDoneCompleted = { collapseFullPlayer() },
                 modifier = Modifier.zIndex(10f)
             )
+            }
         }
 
-        // 5. Full-Screen Ambient Sounds Overlay (preserves all 84 Moodist sounds & popovers)
-        AnimatedVisibility(
-            visible = isAmbientOverlayOpen,
-            enter = slideInVertically(
-                animationSpec = tween(durationMillis = 260, easing = NothingMotion.DecelEase),
-                initialOffsetY = { it / 8 }
-            ) + fadeIn(tween(durationMillis = 180, easing = NothingMotion.DecelEase)),
-            exit = slideOutVertically(
-                animationSpec = tween(durationMillis = 220, easing = NothingMotion.StandardEase),
-                targetOffsetY = { it / 8 }
-            ) + fadeOut(tween(durationMillis = 150, easing = NothingMotion.StandardEase)),
-            modifier = Modifier.zIndex(20f)
-        ) {
+        // 5. Full-Screen Ambient Sounds Overlay (slides in from left edge; supports swipe-left dismiss)
+        val shouldRenderAmbient = isAmbientOverlayOpen || isAmbientOverlayDragging || ambientOverlayProgress.value > 0.002f
+        if (shouldRenderAmbient) {
             FocusAmbientSoundsOverlay(
                 ambientSoundManager = ambientSoundManager,
                 ambientStateState = ambientStateState,
                 maxWidthDp = maxWidthDp,
                 maxHeightDp = maxHeightDp,
-                onDismiss = { isAmbientOverlayOpen = false },
+                screenWidthPx = screenWidthPx,
+                progressAnim = ambientOverlayProgress,
+                onKeepOpen = { openAmbientOverlay() },
+                onDismiss = { closeAmbientOverlay() },
                 onOpenPresetsDialog = { showPresetsDialog = true },
                 onOpenSleepTimerDialog = { showSleepTimerDialog = true },
-                onOpenTodoDialog = { showTodoDialog = true }
+                onOpenTodoDialog = { showTodoDialog = true },
+                modifier = Modifier.zIndex(20f)
             )
         }
     }
@@ -944,20 +1074,33 @@ private fun FocusBottomRightStack(
     val activeSoundCount by remember(ambientStateProvider) {
         derivedStateOf { ambientStateProvider().selectedVolumes.size }
     }
+    val hasActiveMix by remember(ambientStateProvider) {
+        derivedStateOf { ambientStateProvider().activeMixId != null }
+    }
+    val hasSleepTimer by remember(ambientStateProvider) {
+        derivedStateOf { ambientStateProvider().sleepTimerEndMillis != null }
+    }
 
     Column(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier
     ) {
+        // Top circle: Starter & Custom Mixes / Save Preset (inverted white when a mix is active or open)
+        val mixInverted = hasActiveMix || showMixPopover
         val mixInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .expressivePressScale(mixInt, 0.92f)
                 .clip(CircleShape)
-                .background(NothingColors.White)
+                .background(if (mixInverted) NothingColors.White else NothingColors.Surface2)
+                .border(
+                    1.dp,
+                    if (mixInverted) NothingColors.White else NothingColors.HairlineStrong,
+                    CircleShape
+                )
                 .clickable(
                     interactionSource = mixInt,
                     indication = null,
@@ -968,18 +1111,19 @@ private fun FocusBottomRightStack(
                 )
         ) {
             Icon(
-                imageVector = if (showMixPopover) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDescription = if (showMixPopover) "Close mixes menu" else "Play a mix",
-                tint = NothingColors.Black,
-                modifier = Modifier.size(22.dp)
+                imageVector = if (showMixPopover) Icons.Rounded.Close else Icons.Rounded.LibraryMusic,
+                contentDescription = if (showMixPopover) "Close mixes menu" else "Mixes and presets",
+                tint = if (mixInverted) NothingColors.Black else NothingColors.White,
+                modifier = Modifier.size(21.dp)
             )
         }
 
-        // Middle icon: Active noises count & quick "Close all" popover
+        // Middle circle: Active Mixer / Sleep Timer (inverted when sleep timer active or open)
+        val activeInverted = hasSleepTimer || showActiveSoundsPopover
         val activeInt = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .expressivePressScale(activeInt, 0.92f)
         ) {
             Box(
@@ -987,13 +1131,13 @@ private fun FocusBottomRightStack(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape)
-                    .background(NothingColors.Surface1)
+                    .background(if (activeInverted) NothingColors.White else NothingColors.Surface2)
                     .border(
                         1.dp,
-                        if (activeSoundCount > 0 || showActiveSoundsPopover) {
-                            NothingColors.White.copy(alpha = 0.36f)
-                        } else {
-                            NothingColors.HairlineStrong
+                        when {
+                            activeInverted -> NothingColors.White
+                            activeSoundCount > 0 -> NothingColors.White.copy(alpha = 0.42f)
+                            else -> NothingColors.HairlineStrong
                         },
                         CircleShape
                     )
@@ -1009,14 +1153,14 @@ private fun FocusBottomRightStack(
                 Icon(
                     imageVector = if (showActiveSoundsPopover) Icons.Rounded.Close else Icons.Rounded.GraphicEq,
                     contentDescription = if (showActiveSoundsPopover) {
-                        "Close active sounds panel"
+                        "Close active sounds mixer"
                     } else {
-                        "Active sounds ($activeSoundCount)"
+                        "Active mixer ($activeSoundCount)"
                     },
-                    tint = if (activeSoundCount > 0 || showActiveSoundsPopover) {
-                        NothingColors.White
-                    } else {
-                        NothingColors.White.copy(alpha = 0.55f)
+                    tint = when {
+                        activeInverted -> NothingColors.Black
+                        activeSoundCount > 0 -> NothingColors.White
+                        else -> NothingColors.White.copy(alpha = 0.72f)
                     },
                     modifier = Modifier.size(21.dp)
                 )
@@ -1028,9 +1172,9 @@ private fun FocusBottomRightStack(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = 2.dp, y = (-2).dp)
-                        .size(19.dp)
+                        .size(18.dp)
                         .clip(CircleShape)
-                        .background(NothingColors.White)
+                        .background(if (hasSleepTimer) NothingColors.Yellow else NothingColors.White)
                         .border(1.dp, NothingColors.Black, CircleShape)
                 ) {
                     Text(
@@ -1040,8 +1184,8 @@ private fun FocusBottomRightStack(
                         textAlign = TextAlign.Center,
                         style = TextStyle(
                             fontFamily = NothingFonts.Sans,
-                            fontSize = 10.sp,
-                            lineHeight = 10.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -1052,18 +1196,33 @@ private fun FocusBottomRightStack(
                         )
                     )
                 }
+            } else if (hasSleepTimer && !showActiveSoundsPopover) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.dp, end = 1.dp)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(NothingColors.Yellow)
+                        .border(1.dp, NothingColors.Black, CircleShape)
+                )
             }
         }
 
+        // Bottom circle: Favorites / Shuffle / Options menu
         val menuInt = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .expressivePressScale(menuInt, 0.92f)
                 .clip(CircleShape)
-                .background(NothingColors.Surface1)
-                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                .background(if (showMenuPopover) NothingColors.White else NothingColors.Surface2)
+                .border(
+                    1.dp,
+                    if (showMenuPopover) NothingColors.White else NothingColors.HairlineStrong,
+                    CircleShape
+                )
                 .clickable(
                     interactionSource = menuInt,
                     indication = null,
@@ -1076,8 +1235,8 @@ private fun FocusBottomRightStack(
             Icon(
                 imageVector = if (showMenuPopover) Icons.Rounded.Close else Icons.Rounded.Menu,
                 contentDescription = if (showMenuPopover) "Close options menu" else "Open options menu",
-                tint = NothingColors.White,
-                modifier = Modifier.size(22.dp)
+                tint = if (showMenuPopover) NothingColors.Black else NothingColors.White,
+                modifier = Modifier.size(21.dp)
             )
         }
     }
@@ -2443,21 +2602,29 @@ private fun FocusAmbientSoundsOverlay(
     ambientStateState: State<AmbientSoundState>,
     maxWidthDp: Dp,
     maxHeightDp: Dp,
+    screenWidthPx: Float,
+    progressAnim: Animatable<Float, *>,
+    onKeepOpen: () -> Unit,
     onDismiss: () -> Unit,
     onOpenPresetsDialog: () -> Unit,
     onOpenSleepTimerDialog: () -> Unit,
-    onOpenTodoDialog: () -> Unit
+    onOpenTodoDialog: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val safeWidthPx = screenWidthPx.coerceAtLeast(1f)
+    val gridState = rememberLazyGridState()
+
     val ambientStateProvider: () -> AmbientSoundState = remember(ambientStateState) {
         { ambientStateState.value }
     }
     val favoriteOrder by remember(ambientStateState) {
         derivedStateOf { ambientStateState.value.favoriteOrder }
     }
-    val favRows = remember(favoriteOrder) {
-        favoriteOrder.mapNotNull { AmbientCatalog.byId[it] }.toSoundRows("fav_row")
+    val favoriteItems = remember(favoriteOrder) {
+        favoriteOrder.mapNotNull { AmbientCatalog.byId[it] }
     }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -2496,15 +2663,39 @@ private fun FocusAmbientSoundsOverlay(
         { id: String, vol: Float -> ambientSoundManager.setSoundVolume(id, vol) }
     }
 
-    val filteredRows = remember(searchQuery) {
-        val q = searchQuery.trim().lowercase()
+    val filteredSounds = remember(searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) emptyList()
-        else AmbientCatalog.allSounds
-            .filter { item ->
-                item.label.lowercase().contains(q) || item.categoryId.lowercase().contains(q)
-            }
-            .toSoundRows("search_row")
+        else AmbientCatalog.allSounds.filter { it.searchKey.contains(q) }
     }
+
+    // Precompute grid item indices of each category header so prev/next chevrons scroll cleanly
+    val categoryHeaderIndices = remember(favoriteItems.size, expandedCategories.toMap()) {
+        val indices = IntArray(AmbientCatalog.categories.size)
+        var cursor = 0
+        if (favoriteItems.isNotEmpty()) {
+            cursor += 1 + favoriteItems.size
+        }
+        AmbientCatalog.categories.forEachIndexed { idx, category ->
+            indices[idx] = cursor
+            cursor += 1 // header
+            val overflow = OverflowSoundIds[category.id]
+            val visibleCount = if (overflow != null && expandedCategories[category.id] != true) {
+                DEFAULT_VISIBLE_SOUNDS
+            } else {
+                category.sounds.size
+            }
+            cursor += visibleCount
+            if (overflow != null) cursor += 1 // show_more button
+        }
+        indices
+    }
+
+    val anyPopoverOpen by rememberUpdatedState(
+        showMixPopover || showActiveSoundsPopover || showAddPlaylistPopover || showMenuPopover
+    )
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnKeepOpen by rememberUpdatedState(onKeepOpen)
 
     val menuMaxHeightDp = (maxHeightDp - 310.dp).coerceAtLeast(220.dp)
     val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -2514,7 +2705,7 @@ private fun FocusAmbientSoundsOverlay(
     val activeStackBottomDp = if (imeBottomDp > navBottomDp) {
         imeBottomDp + 16.dp
     } else {
-        navBottomDp + 196.dp
+        navBottomDp + 190.dp
     }
     val effectiveActiveMaxHeight = if (imeBottomDp > navBottomDp) {
         (maxHeightDp - activeStackBottomDp - statusBarTopDp - 130.dp).coerceAtLeast(110.dp)
@@ -2523,39 +2714,116 @@ private fun FocusAmbientSoundsOverlay(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val p = progressAnim.value.coerceIn(0f, 1f)
+                translationX = -(1f - p) * safeWidthPx
+            }
             .background(NothingColors.Black)
+            .pointerInput(safeWidthPx) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (anyPopoverOpen) return@awaitEachGesture
+                    var totalX = 0f
+                    var totalY = 0f
+                    var draggingClose = false
+                    var startProgress = progressAnim.value
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
+                            }
+                            if (change == null) break
+                            if (!change.pressed) {
+                                if (draggingClose) {
+                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    if (vx < -480f || progressAnim.value <= 0.75f) {
+                                        currentOnDismiss()
+                                    } else {
+                                        currentOnKeepOpen()
+                                    }
+                                }
+                                break
+                            }
+                            if (change.isConsumed && !draggingClose) {
+                                // Respect SlimVolumeSlider horizontal drags and other controls
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!draggingClose) {
+                                if (abs(totalY) > slop && abs(totalY) > abs(totalX)) {
+                                    break
+                                }
+                                if (totalX < -slop && abs(totalX) > abs(totalY) * 1.3f) {
+                                    draggingClose = true
+                                    startProgress = progressAnim.value
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            progressAnim.snapTo(target)
+                                        }
+                                    }
+                                    ch.trySend((startProgress + totalX / safeWidthPx).coerceIn(0f, 1f))
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                dragChannel?.trySend((startProgress + totalX / safeWidthPx).coerceIn(0f, 1f))
+                            }
+                        }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
+                    }
+                }
+            }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            // Top-right circular bordered '×' button (#1C1C1C fill, 1.dp White@0.12f border)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 10.dp, bottom = 14.dp)
+                    .padding(top = 10.dp, start = 16.dp, end = 16.dp)
             ) {
-                Text(
-                    text = "Ambient Sounds.",
-                    fontFamily = NothingFonts.Heading,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Normal,
-                    color = NothingColors.White
-                )
                 val closeInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .align(Alignment.CenterEnd)
                         .size(40.dp)
                         .expressivePressScale(closeInt, 0.92f)
                         .clip(CircleShape)
                         .background(NothingColors.Surface2)
-                        .border(1.dp, NothingColors.HairlineStrong, CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
                         .clickable(
                             interactionSource = closeInt,
                             indication = null,
@@ -2574,78 +2842,49 @@ private fun FocusAmbientSoundsOverlay(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Clean bold header strictly reading "Ambient Sounds." (zero subtitles or badges)
+            Text(
+                text = "Ambient Sounds.",
+                fontFamily = NothingFonts.Heading,
+                fontSize = 31.sp,
+                fontWeight = FontWeight.Bold,
+                color = NothingColors.White,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NothingColors.Surface1)
-                    .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp)
-            ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search 84 sounds..",
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 14.sp,
-                            color = NothingColors.TextDim
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        cursorBrush = SolidColor(NothingColors.White),
-                        textStyle = TextStyle(
-                            fontFamily = NothingFonts.Sans,
-                            fontSize = 14.sp,
-                            color = NothingColors.White
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    val clearInt = remember { MutableInteractionSource() }
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = NothingColors.GreyDim,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(
-                                interactionSource = clearInt,
-                                indication = null,
-                                onClick = {
-                                    performCrispHaptic(context, false)
-                                    searchQuery = ""
-                                }
-                            )
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = NothingColors.GreyDim,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 18.dp)
+            )
 
-            Spacer(Modifier.height(6.dp))
+            // Sharp-cornered rectangular search bar matching the catalog card grid
+            AmbientSharpSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Search 84 sounds...",
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
 
-            LazyColumn(
-                contentPadding = PaddingValues(top = 6.dp, bottom = navBottomDp + 116.dp),
+            Spacer(Modifier.height(8.dp))
+
+            // 2-column sharp-cornered LazyVerticalGrid with stable key = { it.id }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                state = gridState,
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = navBottomDp + 224.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
                 if (searchQuery.isNotBlank()) {
-                    if (filteredRows.isEmpty()) {
-                        item(key = "no_matches") {
+                    if (filteredSounds.isEmpty()) {
+                        item(key = "no_matches", span = { GridItemSpan(2) }) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -2661,77 +2900,103 @@ private fun FocusAmbientSoundsOverlay(
                             }
                         }
                     } else {
-                        items(
-                            items = filteredRows,
-                            key = { it.key },
-                            contentType = { "sound_row" }
-                        ) { row ->
-                            SoundCardGridRow(
-                                row = row,
+                        gridItems(
+                            items = filteredSounds,
+                            key = { it.id },
+                            contentType = { "sound_card" }
+                        ) { item ->
+                            SoundCardSlot(
+                                item = item,
                                 ambientStateProvider = ambientStateProvider,
                                 onToggle = onToggleSound,
                                 onToggleFavorite = onToggleFav,
-                                onVolumeChange = onVolumeChange
+                                onVolumeChange = onVolumeChange,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
                 } else {
-                    if (favRows.isNotEmpty()) {
-                        item(key = "amb_cat_fav", contentType = "cat_header") {
+                    if (favoriteItems.isNotEmpty()) {
+                        item(
+                            key = "amb_cat_favorites",
+                            span = { GridItemSpan(2) },
+                            contentType = "cat_header"
+                        ) {
                             MoodistCategoryHeader(
                                 title = "Favorites",
                                 icon = Icons.Rounded.Favorite,
-                                stemHeight = 28.dp,
-                                topSpacing = 8.dp
+                                stemHeight = 20.dp,
+                                topSpacing = 4.dp
                             )
                         }
-                        items(
-                            items = favRows,
-                            key = { row -> "amb_fav_${row.key}" },
-                            contentType = { "sound_row" }
-                        ) { row ->
-                            SoundCardGridRow(
-                                row = row,
+                        gridItems(
+                            items = favoriteItems,
+                            key = { "fav_${it.id}" },
+                            contentType = { "sound_card" }
+                        ) { item ->
+                            SoundCardSlot(
+                                item = item,
                                 ambientStateProvider = ambientStateProvider,
                                 onToggle = onToggleSound,
                                 onToggleFavorite = onToggleFav,
-                                onVolumeChange = onVolumeChange
+                                onVolumeChange = onVolumeChange,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
 
-                    AmbientCatalog.categories.forEach { category ->
-                        item(key = "amb_cat_${category.id}", contentType = "cat_header") {
+                    AmbientCatalog.categories.forEachIndexed { catIndex, category ->
+                        item(
+                            key = "amb_cat_${category.id}",
+                            span = { GridItemSpan(2) },
+                            contentType = "cat_header"
+                        ) {
                             MoodistCategoryHeader(
                                 title = category.title,
                                 icon = category.icon,
-                                stemHeight = 30.dp,
-                                topSpacing = 10.dp
+                                stemHeight = if (catIndex == 0 && favoriteItems.isEmpty()) 22.dp else 28.dp,
+                                topSpacing = if (catIndex == 0 && favoriteItems.isEmpty()) 4.dp else 8.dp,
+                                onPrevCategory = {
+                                    val prevIdx = if (catIndex == 0) AmbientCatalog.categories.lastIndex else catIndex - 1
+                                    scope.launch {
+                                        gridState.animateScrollToItem(categoryHeaderIndices[prevIdx])
+                                    }
+                                },
+                                onNextCategory = {
+                                    val nextIdx = if (catIndex == AmbientCatalog.categories.lastIndex) 0 else catIndex + 1
+                                    scope.launch {
+                                        gridState.animateScrollToItem(categoryHeaderIndices[nextIdx])
+                                    }
+                                }
                             )
                         }
                         val isExpanded = expandedCategories[category.id] == true
                         val overflowIds = OverflowSoundIds[category.id]
-                        val hasOverflow = overflowIds != null
-                        val soundRows = if (hasOverflow && !isExpanded) {
-                            CollapsedCategoryRows[category.id].orEmpty()
+                        val visibleSounds = if (overflowIds != null && !isExpanded) {
+                            category.sounds.take(DEFAULT_VISIBLE_SOUNDS)
                         } else {
-                            FullCategoryRows[category.id].orEmpty()
+                            category.sounds
                         }
-                        items(
-                            items = soundRows,
-                            key = { row -> "amb_${row.key}" },
-                            contentType = { "sound_row" }
-                        ) { row ->
-                            SoundCardGridRow(
-                                row = row,
+                        gridItems(
+                            items = visibleSounds,
+                            key = { it.id },
+                            contentType = { "sound_card" }
+                        ) { item ->
+                            SoundCardSlot(
+                                item = item,
                                 ambientStateProvider = ambientStateProvider,
                                 onToggle = onToggleSound,
                                 onToggleFavorite = onToggleFav,
-                                onVolumeChange = onVolumeChange
+                                onVolumeChange = onVolumeChange,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                         if (overflowIds != null) {
-                            item(key = "amb_more_${category.id}", contentType = "show_more") {
+                            item(
+                                key = "amb_more_${category.id}",
+                                span = { GridItemSpan(2) },
+                                contentType = "show_more"
+                            ) {
                                 MoodistShowMoreSlot(
                                     expanded = isExpanded,
                                     overflowIds = overflowIds,
@@ -2745,6 +3010,7 @@ private fun FocusAmbientSoundsOverlay(
             }
         }
 
+        // Tap-outside scrim for open popovers
         if (showMixPopover || showActiveSoundsPopover || showAddPlaylistPopover || showMenuPopover) {
             Box(
                 modifier = Modifier
@@ -2766,6 +3032,7 @@ private fun FocusAmbientSoundsOverlay(
             )
         }
 
+        // Bottom-center floating inverted Play/Pause pill
         val isPlayingAmbient by remember(ambientStateProvider) {
             derivedStateOf { ambientStateProvider().isPlaying }
         }
@@ -2778,7 +3045,7 @@ private fun FocusAmbientSoundsOverlay(
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
                 .height(46.dp)
-                .widthIn(min = 116.dp)
+                .widthIn(min = 114.dp)
                 .expressivePressScale(playPillInt, 0.94f)
                 .clip(CircleShape)
                 .background(NothingColors.White)
@@ -2808,6 +3075,7 @@ private fun FocusAmbientSoundsOverlay(
             )
         }
 
+        // Starter & Custom Mixes / Save Preset popover
         AnimatedVisibility(
             visible = showMixPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -2815,7 +3083,7 @@ private fun FocusAmbientSoundsOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 196.dp)
+                .padding(end = 14.dp, bottom = 190.dp)
         ) {
             val ambientState = ambientStateState.value
             PlayAMixPopover(
@@ -2833,17 +3101,23 @@ private fun FocusAmbientSoundsOverlay(
                 },
                 onDeleteCustomMix = { mixId ->
                     ambientSoundManager.deleteMix(mixId)
+                },
+                onSavePresetClick = {
+                    performCrispHaptic(context, false)
+                    showMixPopover = false
+                    onOpenPresetsDialog()
                 }
             )
         }
 
+        // Active Mixer / Sleep Timer popover
         AnimatedVisibility(
             visible = showActiveSoundsPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
             exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = activeStackBottomDp)
+                .padding(end = 14.dp, bottom = activeStackBottomDp)
         ) {
             val ambientState = ambientStateState.value
             var activeCardHeightPx by remember { mutableIntStateOf(0) }
@@ -2892,6 +3166,12 @@ private fun FocusAmbientSoundsOverlay(
                         performCrispHaptic(context, strong = false)
                         showAddPlaylistPopover = !showAddPlaylistPopover
                     },
+                    onSleepTimerClick = {
+                        performCrispHaptic(context, strong = false)
+                        showAddPlaylistPopover = false
+                        showActiveSoundsPopover = false
+                        onOpenSleepTimerDialog()
+                    },
                     onRemoveSound = { soundId ->
                         performCrispHaptic(context, strong = false)
                         ambientSoundManager.unselectSound(soundId)
@@ -2909,6 +3189,7 @@ private fun FocusAmbientSoundsOverlay(
             }
         }
 
+        // Favorites / Shuffle / Options menu popover
         AnimatedVisibility(
             visible = showMenuPopover,
             enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
@@ -2916,7 +3197,7 @@ private fun FocusAmbientSoundsOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 196.dp)
+                .padding(end = 14.dp, bottom = 190.dp)
         ) {
             val ambientState = ambientStateState.value
             val sleepBadge = ambientState.sleepTimerEndMillis?.let { end ->
@@ -2951,6 +3232,7 @@ private fun FocusAmbientSoundsOverlay(
             )
         }
 
+        // Right-edge vertical stack of 3 circular buttons
         FocusBottomRightStack(
             ambientStateProvider = ambientStateProvider,
             showMixPopover = showMixPopover,
@@ -2974,7 +3256,7 @@ private fun FocusAmbientSoundsOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 24.dp)
+                .padding(end = 14.dp, bottom = 24.dp)
         )
     }
 }
@@ -3090,7 +3372,8 @@ private fun PlayAMixPopover(
     ambientState: AmbientSoundState,
     maxHeight: Dp,
     onSelectMix: (AmbientStarterMix) -> Unit,
-    onDeleteCustomMix: (String) -> Unit
+    onDeleteCustomMix: (String) -> Unit,
+    onSavePresetClick: (() -> Unit)? = null
 ) {
     var openMixId by remember { mutableStateOf<String?>(null) }
 
@@ -3103,13 +3386,40 @@ private fun PlayAMixPopover(
             .border(1.dp, NothingColors.HairlineStrong, PopoverShape)
             .padding(vertical = 8.dp, horizontal = 6.dp)
     ) {
-        Text(
-            text = if (mixes.isEmpty()) "No playlists saved yet." else "Choose a mix, then adjust the sounds.",
-            fontFamily = NothingFonts.Sans,
-            fontSize = 13.sp,
-            color = NothingColors.GreyDim,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = if (mixes.isEmpty()) "No mixes saved." else "Mixes & Presets",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NothingColors.White,
+                modifier = Modifier.weight(1f)
+            )
+            if (onSavePresetClick != null) {
+                val saveInt = remember { MutableInteractionSource() }
+                Text(
+                    text = "Manage / Save",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 10.sp,
+                    color = NothingColors.GreyDim,
+                    modifier = Modifier
+                        .clip(AmbientSharpShape)
+                        .border(1.dp, NothingColors.HairlineStrong, AmbientSharpShape)
+                        .clickable(
+                            interactionSource = saveInt,
+                            indication = null,
+                            onClick = onSavePresetClick
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -3290,6 +3600,7 @@ private fun ActiveSoundsPopover(
     onAddToPlaylistClick: () -> Unit,
     onRemoveSound: (String) -> Unit,
     onCloseAll: () -> Unit,
+    onSleepTimerClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeEntries = remember(ambientState.selectedVolumes) {
@@ -3326,31 +3637,74 @@ private fun ActiveSoundsPopover(
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(
-                        interactionSource = addPlaylistInt,
-                        indication = null,
-                        enabled = hasActive,
-                        onClick = onAddToPlaylistClick
-                    )
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Add to playlist",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (hasActive) NothingColors.White else NothingColors.TextDim,
-                    maxLines = 1
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add to playlist",
-                    tint = if (hasActive) NothingColors.White else NothingColors.TextDim,
-                    modifier = Modifier.size(15.dp)
-                )
+                if (onSleepTimerClick != null) {
+                    val sleepActive = ambientState.sleepTimerEndMillis != null
+                    val sleepInt = remember { MutableInteractionSource() }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(AmbientSharpShape)
+                            .background(if (sleepActive) NothingColors.White else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (sleepActive) NothingColors.White else NothingColors.HairlineStrong,
+                                AmbientSharpShape
+                            )
+                            .clickable(
+                                interactionSource = sleepInt,
+                                indication = null,
+                                onClick = onSleepTimerClick
+                            )
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DarkMode,
+                            contentDescription = "Sleep timer",
+                            tint = if (sleepActive) NothingColors.Black else NothingColors.GreyDim,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = ambientState.sleepTimerEndMillis?.let { end ->
+                                val remSec = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L)
+                                "${((remSec + 59L) / 60L).coerceAtLeast(1L)}m"
+                            } ?: "Sleep",
+                            fontFamily = NothingFonts.Mono,
+                            fontSize = 10.sp,
+                            color = if (sleepActive) NothingColors.Black else NothingColors.GreyDim
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(AmbientSharpShape)
+                        .clickable(
+                            interactionSource = addPlaylistInt,
+                            indication = null,
+                            enabled = hasActive,
+                            onClick = onAddToPlaylistClick
+                        )
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "Save",
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add to playlist",
+                        tint = if (hasActive) NothingColors.White else NothingColors.TextDim,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
 
@@ -3578,9 +3932,9 @@ fun FocusTimersSidePanel(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val presets by pomodoroManager.presets.collectAsState()
-    val pinnedPresetIds by pomodoroManager.pinnedPresetIds.collectAsState()
-    val activeState by pomodoroManager.activeState.collectAsState()
+    val presets by pomodoroManager.presets.collectAsStateWithLifecycle()
+    val pinnedPresetIds by pomodoroManager.pinnedPresetIds.collectAsStateWithLifecycle()
+    val activeState by pomodoroManager.activeState.collectAsStateWithLifecycle()
     var openPresetId by remember { mutableStateOf<String?>(null) }
 
     val shouldCompose by remember(controller) {

@@ -151,12 +151,12 @@ fun YourPresetsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(4.dp),
             color = NothingColors.Surface1,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 24.dp)
-                .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(26.dp))
+                .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(4.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -182,10 +182,10 @@ fun YourPresetsDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
-                                .clip(CircleShape)
+                                .clip(AmbientSharpShape)
                                 .background(NothingColors.Black)
-                                .border(1.dp, NothingColors.HairlineStrong, CircleShape)
-                                .padding(horizontal = 16.dp)
+                                .border(1.dp, NothingColors.HairlineStrong, AmbientSharpShape)
+                                .padding(horizontal = 14.dp)
                         ) {
                             if (presetName.isEmpty()) {
                                 Text(
@@ -269,8 +269,8 @@ fun YourPresetsDialog(
                                         else if (openPresetId == preset.id) null
                                         else openPresetId
                                     },
-                                    cornerRadius = 14.dp,
-                                    revealCornerRadius = 14.dp,
+                                    cornerRadius = 2.dp,
+                                    revealCornerRadius = 2.dp,
                                     backgroundColor = if (isThisPlaying) NothingColors.Surface3 else NothingColors.Black,
                                     onClick = {
                                         if (openPresetId != null) {
@@ -334,8 +334,8 @@ fun YourPresetsDialog(
                                         else if (openStarterId == mix.id) null
                                         else openStarterId
                                     },
-                                    cornerRadius = 14.dp,
-                                    revealCornerRadius = 14.dp,
+                                    cornerRadius = 2.dp,
+                                    revealCornerRadius = 2.dp,
                                     backgroundColor = if (isThisPlaying) NothingColors.Surface3 else NothingColors.Black,
                                     onClick = {
                                         if (openStarterId != null) {
@@ -447,12 +447,12 @@ fun SleepTimerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(4.dp),
             color = NothingColors.Surface1,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 24.dp)
-                .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(26.dp))
+                .border(1.dp, NothingColors.HairlineStrong, RoundedCornerShape(4.dp))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
