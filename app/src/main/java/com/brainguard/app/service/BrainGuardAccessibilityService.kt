@@ -5,11 +5,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
@@ -83,6 +86,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var rules: List<BlockRuleEntity> = emptyList()
     @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
     @Volatile private var blockedPackageNames: Array<String> = emptyArray()
+    @Volatile private var lastAppliedPackageNames: Array<String>? = null
+    @Volatile private var lastAppliedLockActive: Boolean = false
+    @Volatile private var cachedSettingsOrInstallerPackages: List<String>? = null
+    private val settingsPackagesLoadInFlight = AtomicBoolean(false)
+    private var lockExpiryRescopeRunnable: Runnable? = null
     @Volatile private var powerManager: PowerManager? = null
     @Volatile private var cachedBootCount: Int = -1
     private val todayReels = AtomicInteger(0)
@@ -101,12 +109,15 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     runCatching { (application as BrainGuardApp).prefs.reanchorTimers(now, elapsed, bootCount) }
                 }
             }
-            mainHandler.post { ensureCurrentDay() }
+            mainHandler.post {
+                ensureCurrentDay()
+                updateServicePackageScope()
+            }
         }
     }
 
     private var lastEnforceActionMillis: Long = 0L
-    private var lastBlockedPackage: String = ""
+    @Volatile private var lastBlockedPackage: String = ""
     private var lastClosedBlockedPkg: String = ""
     private var lastClosedAtMillis: Long = 0L
     private var lastClosedWasFullApp: Boolean = false
@@ -120,7 +131,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var activeTrackedPlatform: TrackedPlatform? = null
     @Volatile private var activeTrackedPackage: String? = null
     @Volatile private var inReelViewerNow: Boolean = false
+    @Volatile private var pillVisible: Boolean = false
+    @Volatile private var reminderVisible: Boolean = false
     @Volatile private var systemShadeOpen: Boolean = false
+    private var activeWindowWatchRunnable: Runnable? = null
+    private val activeWindowCheckInFlight = AtomicBoolean(false)
 
     private var inspectRunnable: Runnable? = null
     private var scheduledInspectTargetUptime: Long = Long.MAX_VALUE
@@ -154,6 +169,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         cachedBootCount = PreferencesStore.readBootCount(this)
         val app = application as BrainGuardApp
 
+        // Immediately narrow serviceInfo.packageNames off the XML default before flows finish emitting
+        updateServicePackageScope()
+
         serviceScope.launch {
             runCatching { app.prefs.reanchorTimers() }
         }
@@ -183,6 +201,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 serviceScope.launch { app.prefs.updateOverlayPositionRatios(xRatio, yRatio) }
             },
             onPillHideRequested = { untilMillis ->
+                pillVisible = false
+                stopActiveWindowWatchIfIdle()
                 if (untilMillis != null) {
                     serviceScope.launch { app.prefs.setPillHiddenUntil(untilMillis) }
                 }
@@ -198,6 +218,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     reelsLockAnchor = MonotonicAnchor(elapsed, duration, bootCount),
                     snoozedUntilMillis = 0L
                 )
+                updateServicePackageScope(now, elapsed, bootCount)
                 serviceScope.launch { app.prefs.startReelsLock(until, now, elapsed, bootCount) }
 
                 val pkg = activeTrackedPackage ?: activeTrackedPlatform?.packageNames?.firstOrNull()
@@ -216,11 +237,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     if (decision.blocked) {
                         cancelPendingInspect()
                         cancelDwellTimer()
-                        overlayController.hidePill()
+                        hidePillTracked()
                         inReelViewerNow = false
                         pendingInspectRequest = null
-                        lastBlockedPackage = pkg
-                        overlayController.showBlockShield(decision, settings.cooldownSeconds)
+                        showBlockShieldTracked(pkg, decision, settings.cooldownSeconds)
                     }
                 }
             },
@@ -234,6 +254,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 cancelDwellTimer()
                 inReelViewerNow = false
                 pendingInspectRequest = null
+                stopActiveWindowWatchIfIdle()
                 if (!isFullApp) {
                     lastScreenClassName = null
                     reelTracker.onViewerClosed()
@@ -269,8 +290,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 if (updated.dailyLimit > todayReels.get() && limitReminderShownForLimit != -1) {
                     limitReminderShownForLimit = -1
                 }
-                if (updated.isPillHidden() && ::overlayController.isInitialized) {
-                    overlayController.hidePill()
+                mainHandler.post {
+                    updateServicePackageScope()
+                    if (updated.isPillHidden() && ::overlayController.isInitialized) {
+                        hidePillTracked()
+                    }
                 }
             }
         }
@@ -281,6 +305,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             app.dao.observeBlockedApps().distinctUntilChanged().collectLatest { list ->
                 blockedApps = list
                 blockedPackageNames = list.map { it.packageName }.distinct().toTypedArray()
+                mainHandler.post { updateServicePackageScope() }
             }
         }
         serviceScope.launch {
@@ -326,6 +351,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         lastScreenClassName = null
         cancelPendingInspect()
         cancelDwellTimer()
+        stopActiveWindowWatchIfIdle()
         reelTracker.resetAll()
         youtubeTracker.resetAll()
         return true
@@ -342,6 +368,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         pendingLeaveBackRunnable = null
         cancelPendingInspect()
         cancelDwellTimer()
+        cancelActiveWindowWatch()
+        pillVisible = false
+        reminderVisible = false
         if (::overlayController.isInitialized) {
             overlayController.hideChoiceDialog()
             overlayController.hideLimitReminder()
@@ -358,7 +387,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pm = powerManager ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager).also { powerManager = it }
-        if (pm != null && !pm.isInteractive) return
+        if (pm != null && !pm.isInteractive) {
+            cancelActiveWindowWatch()
+            return
+        }
 
         val rawPkg = event.packageName ?: return
         val eventType = event.eventType
@@ -378,6 +410,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val bootCount = currentBootCount()
         val lockActive = currentSettings.isStrictLockActive(nowMillis, elapsedMillis, bootCount) ||
             currentSettings.isReelsLockActive(nowMillis, elapsedMillis, bootCount)
+        if (lockActive != lastAppliedLockActive) {
+            updateServicePackageScope(nowMillis, elapsedMillis, bootCount)
+        }
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (shouldSkipContentChangedEvent(
@@ -413,7 +448,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         // Hide overlays immediately if Notification Shade / Control Center opens (zero IPC!)
-        if (pkg == "com.android.systemui") {
+        if (pkg == SYSTEM_UI_PACKAGE) {
             val cls = event.className?.toString()?.lowercase().orEmpty()
             val isShadeOrControlCenter = cls.contains("notification") ||
                 cls.contains("shade") ||
@@ -423,8 +458,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 cls.contains("volumedialog")
             if (isShadeOrControlCenter) {
                 systemShadeOpen = true
-                overlayController.hideLimitReminder()
-                overlayController.hidePill()
+                hideLimitReminderTracked()
+                hidePillTracked()
                 cancelDwellTimer()
             } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 submitShadeVerify()
@@ -458,8 +493,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (fullAppDecision.blocked) {
             cancelPendingInspect()
             cancelDwellTimer()
-            overlayController.hideLimitReminder()
-            overlayController.hidePill()
+            hideLimitReminderTracked()
+            hidePillTracked()
             inReelViewerNow = false
             pendingInspectRequest = null
             applyBlockDecision(pkg, fullAppDecision, nowMillis)
@@ -473,13 +508,12 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (!trackingPlatform) {
             if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 if (pkg != lastBlockedPackage) {
-                    overlayController.hideBlockShield()
-                    lastBlockedPackage = ""
+                    hideBlockShieldTracked()
                 }
                 cancelPendingInspect()
                 cancelDwellTimer()
-                overlayController.hideLimitReminder()
-                overlayController.hidePill()
+                hideLimitReminderTracked()
+                hidePillTracked()
                 reelTracker.onViewerClosed()
                 youtubeTracker.onViewerClosed()
                 activeTrackedPlatform = null
@@ -487,6 +521,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 inReelViewerNow = false
                 pendingInspectRequest = null
                 lastScreenClassName = null
+                stopActiveWindowWatchIfIdle()
             }
             return
         }
@@ -505,6 +540,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             pendingInspectRequest = null
             lastScreenClassName = null
             youtubeClickSuppressUntilMillis = 0L
+            stopActiveWindowWatchIfIdle()
         }
         activeTrackedPackage = pkg
 
@@ -515,15 +551,16 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 cancelPendingInspect()
                 cancelDwellTimer()
                 if (inReelViewerNow) {
-                    overlayController.hideLimitReminder()
-                    overlayController.hidePill()
+                    hideLimitReminderTracked()
+                    hidePillTracked()
                     youtubeTracker.onViewerClosed()
                     inReelViewerNow = false
                 } else {
-                    overlayController.hidePill()
+                    hidePillTracked()
                 }
                 pendingInspectRequest = null
                 youtubeEventNeedsRetry = false
+                stopActiveWindowWatchIfIdle()
                 return
             }
         }
@@ -632,10 +669,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             if (platform == TrackedPlatform.INSTAGRAM && ReelDetector.isInstagramStoryClass(evtClass.lowercase())) {
                 cancelPendingInspect()
                 cancelDwellTimer()
-                overlayController.hidePill()
+                hidePillTracked()
                 reelTracker.onViewerClosed()
                 inReelViewerNow = false
                 pendingInspectRequest = null
+                stopActiveWindowWatchIfIdle()
                 return
             }
         }
@@ -695,11 +733,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             } finally {
                 ReelDetector.recycleIfNeeded(root)
             }
-            if (topPkg == "com.android.systemui") {
+            if (topPkg == SYSTEM_UI_PACKAGE) {
                 mainHandler.post {
                     systemShadeOpen = true
-                    overlayController.hideLimitReminder()
-                    overlayController.hidePill()
+                    hideLimitReminderTracked()
+                    hidePillTracked()
                     cancelDwellTimer()
                 }
             }
@@ -741,8 +779,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     private fun applyBlockDecision(pkg: String, decision: com.brainguard.app.data.BlockDecision, nowMillis: Long) {
         val useExitOnly = !decision.isStrictActive && settings.blockStyle == BlockStyle.EXIT_ONLY
         if (!useExitOnly) {
-            lastBlockedPackage = pkg
-            overlayController.showBlockShield(decision, settings.cooldownSeconds)
+            showBlockShieldTracked(pkg, decision, settings.cooldownSeconds)
         } else if (nowMillis - lastEnforceActionMillis > 500L) {
             lastEnforceActionMillis = nowMillis
             if (decision.isFullApp) {
@@ -801,10 +838,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val scrollIdxSnap = request.scrollIndex
         if (BrainGuardApp.isMainActivityResumed) {
             mainHandler.post {
-                overlayController.hidePill()
-                overlayController.hideLimitReminder()
+                hidePillTracked()
+                hideLimitReminderTracked()
                 inReelViewerNow = false
                 clearPendingScrollIndex(platform, pkg)
+                stopActiveWindowWatchIfIdle()
             }
             return
         }
@@ -823,11 +861,12 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (platform == TrackedPlatform.YOUTUBE && shouldShortCircuitYouTubeLandscape(screenWidthPx, screenHeightPx)) {
             mainHandler.post {
                 if (activeTrackedPackage == pkg) {
-                    overlayController.hidePill()
-                    overlayController.hideLimitReminder()
+                    hidePillTracked()
+                    hideLimitReminderTracked()
                     youtubeTracker.onViewerClosed()
                     inReelViewerNow = false
                     clearPendingScrollIndex(platform, pkg)
+                    stopActiveWindowWatchIfIdle()
                 }
             }
             return
@@ -838,12 +877,13 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         try {
             val activeWinPkg = try { root?.packageName?.toString() } catch (_: Exception) { null }
 
-            if (activeWinPkg == "com.android.systemui") {
+            if (activeWinPkg == SYSTEM_UI_PACKAGE) {
                 mainHandler.post {
                     systemShadeOpen = true
-                    overlayController.hideLimitReminder()
-                    overlayController.hidePill()
+                    hideLimitReminderTracked()
+                    hidePillTracked()
                     inReelViewerNow = false
+                    stopActiveWindowWatchIfIdle()
                 }
                 return
             }
@@ -853,12 +893,13 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             if (activeWinPkg != null && activeWinPkg !in platform.packageNames) {
                 mainHandler.post {
                     if (activeTrackedPackage == pkg) {
-                        overlayController.hidePill()
-                        overlayController.hideLimitReminder()
+                        hidePillTracked()
+                        hideLimitReminderTracked()
                         reelTracker.onViewerClosed()
                         youtubeTracker.onViewerClosed()
                         inReelViewerNow = false
                         clearPendingScrollIndex(platform, pkg)
+                        stopActiveWindowWatchIfIdle()
                     }
                 }
                 return
@@ -894,18 +935,20 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         bootCount: Int
     ) {
         if (BrainGuardApp.isMainActivityResumed) {
-            overlayController.hidePill()
-            overlayController.hideLimitReminder()
+            hidePillTracked()
+            hideLimitReminderTracked()
             inReelViewerNow = false
             clearPendingScrollIndex(platform, pkg)
+            stopActiveWindowWatchIfIdle()
             return
         }
         if (systemShadeOpen) {
             systemShadeOpen = false
         }
         if (ensureCurrentDay(LocalDate.now().toEpochDay())) {
-            overlayController.hidePill()
-            overlayController.hideLimitReminder()
+            hidePillTracked()
+            hideLimitReminderTracked()
+            stopActiveWindowWatchIfIdle()
             return
         }
 
@@ -925,15 +968,16 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             if (!decision.isFullApp && isLeaveGraceActive(pkg, now)) {
                 // Still backing out of Reels after tapping "Quit Reels" — suppress flicker & stray counts
                 cancelDwellTimer()
-                overlayController.hidePill()
+                hidePillTracked()
                 inReelViewerNow = false
                 clearPendingScrollIndex(platform, pkg)
+                stopActiveWindowWatchIfIdle()
                 return
             }
             cancelPendingInspect()
             cancelDwellTimer()
-            overlayController.hideLimitReminder()
-            overlayController.hidePill()
+            hideLimitReminderTracked()
+            hidePillTracked()
             inReelViewerNow = false
             pendingInspectRequest = null
             applyBlockDecision(pkg, decision, now)
@@ -941,8 +985,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         if (lastBlockedPackage == pkg) {
-            overlayController.hideBlockShield()
-            lastBlockedPackage = ""
+            hideBlockShieldTracked()
         }
 
         if (!snapshot.inViewer) {
@@ -950,10 +993,11 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 lastClosedBlockedPkg = ""
             }
             cancelDwellTimer()
-            overlayController.hidePill()
+            hidePillTracked()
             trackerFor(platform).onViewerClosed()
             inReelViewerNow = false
             clearPendingScrollIndex(platform, pkg)
+            stopActiveWindowWatchIfIdle()
             if (platform == TrackedPlatform.YOUTUBE && youtubeEventNeedsRetry) {
                 scheduleYouTubeRetry()
             }
@@ -961,6 +1005,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
 
         inReelViewerNow = true
+        scheduleActiveWindowWatch()
         if (snapshot.isExcludedItem) {
             clearPendingScrollIndex(platform, pkg)
         }
@@ -968,7 +1013,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (platform == TrackedPlatform.YOUTUBE && now < youtubeClickSuppressUntilMillis) {
             cancelDwellTimer()
             if (!settings.isPillHidden(now)) {
-                overlayController.showOrUpdatePill(
+                showOrUpdatePillTracked(
                     count = todayReels.get(),
                     dailyLimit = settings.dailyLimit,
                     size = settings.counterSize,
@@ -991,7 +1036,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         if (increment > 0) {
             recordNewReels(platform, increment)
         } else if (!settings.isPillHidden(now)) {
-            overlayController.showOrUpdatePill(
+            showOrUpdatePillTracked(
                 count = todayReels.get(),
                 dailyLimit = settings.dailyLimit,
                 size = settings.counterSize,
@@ -1001,7 +1046,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 savedYRatio = settings.overlayYRatio
             )
         } else {
-            overlayController.hidePill()
+            hidePillTracked()
         }
 
         if (platform == TrackedPlatform.YOUTUBE) {
@@ -1102,7 +1147,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
 
         if (reminderEnabled && justCrossedLimit && limitReminderShownForLimit != limit && !systemShadeOpen) {
             limitReminderShownForLimit = limit
-            overlayController.showDailyLimitReminder(
+            showDailyLimitReminderTracked(
                 count = newTotal,
                 dailyLimit = limit,
                 size = settings.counterSize,
@@ -1113,7 +1158,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 savedYRatio = settings.overlayYRatio
             )
         } else if (!settings.isPillHidden(now) && !systemShadeOpen) {
-            overlayController.showOrUpdatePill(
+            showOrUpdatePillTracked(
                 count = newTotal,
                 dailyLimit = limit,
                 size = settings.counterSize,
@@ -1150,6 +1195,327 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    private fun showOrUpdatePillTracked(
+        count: Int,
+        dailyLimit: Int,
+        size: com.brainguard.app.data.CounterSize,
+        savedX: Int,
+        savedY: Int,
+        savedXRatio: Float?,
+        savedYRatio: Float?
+    ) {
+        if (!::overlayController.isInitialized) return
+        pillVisible = true
+        overlayController.showOrUpdatePill(
+            count = count,
+            dailyLimit = dailyLimit,
+            size = size,
+            savedX = savedX,
+            savedY = savedY,
+            savedXRatio = savedXRatio,
+            savedYRatio = savedYRatio
+        )
+        scheduleActiveWindowWatch()
+    }
+
+    private fun hidePillTracked() {
+        pillVisible = false
+        if (::overlayController.isInitialized) {
+            overlayController.hidePill()
+        }
+        stopActiveWindowWatchIfIdle()
+    }
+
+    private fun showDailyLimitReminderTracked(
+        count: Int,
+        dailyLimit: Int,
+        size: com.brainguard.app.data.CounterSize,
+        savedX: Int,
+        savedY: Int,
+        showPillAfter: Boolean,
+        savedXRatio: Float?,
+        savedYRatio: Float?
+    ) {
+        if (!::overlayController.isInitialized) return
+        reminderVisible = true
+        if (showPillAfter) pillVisible = true
+        overlayController.showDailyLimitReminder(
+            count = count,
+            dailyLimit = dailyLimit,
+            size = size,
+            savedX = savedX,
+            savedY = savedY,
+            showPillAfter = showPillAfter,
+            savedXRatio = savedXRatio,
+            savedYRatio = savedYRatio
+        )
+        scheduleActiveWindowWatch()
+    }
+
+    private fun hideLimitReminderTracked() {
+        reminderVisible = false
+        if (::overlayController.isInitialized) {
+            overlayController.hideLimitReminder()
+        }
+        stopActiveWindowWatchIfIdle()
+    }
+
+    private fun showBlockShieldTracked(
+        pkg: String,
+        decision: com.brainguard.app.data.BlockDecision,
+        cooldownSeconds: Int
+    ) {
+        if (!::overlayController.isInitialized) return
+        lastBlockedPackage = pkg
+        overlayController.showBlockShield(decision, cooldownSeconds)
+        scheduleActiveWindowWatch()
+    }
+
+    private fun hideBlockShieldTracked() {
+        lastBlockedPackage = ""
+        if (::overlayController.isInitialized) {
+            overlayController.hideBlockShield()
+        }
+        stopActiveWindowWatchIfIdle()
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = powerManager ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager).also { powerManager = it }
+        return pm?.isInteractive == true
+    }
+
+    private fun hasVisibleOverlayOrViewer(): Boolean {
+        val blockedPkg = lastBlockedPackage
+        val shieldShowing = blockedPkg.isNotEmpty() &&
+            ::overlayController.isInitialized &&
+            overlayController.isShieldShowingFor(blockedPkg)
+        return inReelViewerNow || pillVisible || reminderVisible || shieldShowing
+    }
+
+    private fun scheduleActiveWindowWatch() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { scheduleActiveWindowWatch() }
+            return
+        }
+        if (!hasVisibleOverlayOrViewer() || !isScreenInteractive()) {
+            cancelActiveWindowWatch()
+            return
+        }
+        if (activeWindowWatchRunnable != null) return
+        val r = Runnable {
+            activeWindowWatchRunnable = null
+            if (!hasVisibleOverlayOrViewer() || !isScreenInteractive()) return@Runnable
+            runActiveWindowCheckOffMain()
+        }
+        activeWindowWatchRunnable = r
+        mainHandler.postDelayed(r, ACTIVE_WINDOW_WATCH_INTERVAL_MS)
+    }
+
+    private fun stopActiveWindowWatchIfIdle() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopActiveWindowWatchIfIdle() }
+            return
+        }
+        if (!hasVisibleOverlayOrViewer()) {
+            cancelActiveWindowWatch()
+        }
+    }
+
+    private fun cancelActiveWindowWatch() {
+        activeWindowWatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeWindowWatchRunnable = null
+    }
+
+    private fun runActiveWindowCheckOffMain() {
+        if (!activeWindowCheckInFlight.compareAndSet(false, true)) {
+            scheduleActiveWindowWatch()
+            return
+        }
+        try {
+            inspectExecutor.execute {
+                val activeWinPkg = try {
+                    val root = try { rootInActiveWindow } catch (_: Exception) { null }
+                    try {
+                        root?.packageName?.toString()
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        ReelDetector.recycleIfNeeded(root)
+                    }
+                } finally {
+                    activeWindowCheckInFlight.set(false)
+                }
+                mainHandler.post {
+                    if (!hasVisibleOverlayOrViewer() || !isScreenInteractive()) {
+                        cancelActiveWindowWatch()
+                        return@post
+                    }
+                    when (
+                        classifyActiveWindow(
+                            activeWindowPackage = activeWinPkg,
+                            ownPackageName = packageName,
+                            isMainActivityResumed = BrainGuardApp.isMainActivityResumed,
+                            lastBlockedPackage = lastBlockedPackage,
+                            activeTrackedPackage = activeTrackedPackage,
+                            activeTrackedPlatform = activeTrackedPlatform
+                        )
+                    ) {
+                        ActiveWindowWatchAction.KEEP -> scheduleActiveWindowWatch()
+                        ActiveWindowWatchAction.HIDE_FOR_SHADE -> {
+                            systemShadeOpen = true
+                            hideLimitReminderTracked()
+                            hidePillTracked()
+                            cancelDwellTimer()
+                            scheduleActiveWindowWatch()
+                        }
+                        ActiveWindowWatchAction.DISMISS_ALL -> {
+                            reelTracker.onViewerClosed()
+                            youtubeTracker.onViewerClosed()
+                            lastScreenClassName = null
+                            dismissOverlaysNow()
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Executor may be shutting down in onDestroy
+            activeWindowCheckInFlight.set(false)
+        }
+    }
+
+    private fun updateServicePackageScope(
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedMillis: Long = SystemClock.elapsedRealtime(),
+        bootCount: Int = currentBootCount()
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { updateServicePackageScope() }
+            return
+        }
+        val currentSettings = settings
+        val strictRemaining = currentSettings.strictLockRemainingMillis(nowMillis, elapsedMillis, bootCount)
+        val reelsRemaining = currentSettings.reelsLockRemainingMillis(nowMillis, elapsedMillis, bootCount)
+        val lockActive = strictRemaining > 0L || reelsRemaining > 0L
+        if (lockActive) {
+            val nextExpiryMs = when {
+                strictRemaining > 0L && reelsRemaining > 0L -> minOf(strictRemaining, reelsRemaining)
+                strictRemaining > 0L -> strictRemaining
+                else -> reelsRemaining
+            }
+            scheduleLockExpiryRescope(nextExpiryMs)
+            if (cachedSettingsOrInstallerPackages == null) {
+                ensureSettingsOrInstallerPackagesLoaded()
+            }
+        } else {
+            cancelLockExpiryRescope()
+        }
+        val desired = buildScopedPackageNames(
+            ownPackageName = packageName,
+            enabledPlatforms = currentSettings.enabledPlatforms,
+            blockedPackageNames = blockedPackageNames,
+            lockActive = lockActive,
+            settingsOrInstallerPackages = cachedSettingsOrInstallerPackages.orEmpty()
+        )
+        applyServicePackageScope(desired, lockActive)
+    }
+
+    @Synchronized
+    private fun applyServicePackageScope(desired: Array<String>, lockActive: Boolean) {
+        lastAppliedLockActive = lockActive
+        if (lastAppliedPackageNames?.contentEquals(desired) == true) {
+            return
+        }
+        val info = try {
+            serviceInfo
+        } catch (_: Exception) {
+            null
+        } ?: return
+        info.packageNames = desired
+        try {
+            serviceInfo = info
+            lastAppliedPackageNames = desired
+        } catch (_: Exception) {
+            // Service may be tearing down / unbinding concurrently
+        }
+    }
+
+    private fun scheduleLockExpiryRescope(remainingMillis: Long) {
+        cancelLockExpiryRescope()
+        val delayMs = (remainingMillis + 50L).coerceAtLeast(100L)
+        val r = Runnable {
+            lockExpiryRescopeRunnable = null
+            updateServicePackageScope()
+        }
+        lockExpiryRescopeRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelLockExpiryRescope() {
+        lockExpiryRescopeRunnable?.let { mainHandler.removeCallbacks(it) }
+        lockExpiryRescopeRunnable = null
+    }
+
+    private fun ensureSettingsOrInstallerPackagesLoaded() {
+        if (cachedSettingsOrInstallerPackages != null) return
+        if (!settingsPackagesLoadInFlight.compareAndSet(false, true)) return
+        serviceScope.launch {
+            val discovered = try {
+                queryInstalledSettingsOrInstallerPackages()
+            } finally {
+                settingsPackagesLoadInFlight.set(false)
+            }
+            cachedSettingsOrInstallerPackages = discovered
+            mainHandler.post { updateServicePackageScope() }
+        }
+    }
+
+    private fun queryInstalledSettingsOrInstallerPackages(): List<String> {
+        val found = LinkedHashSet<String>()
+        val pm = packageManager
+        runCatching {
+            val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0)
+            }
+            for (pkgInfo in packages) {
+                val name = pkgInfo.packageName ?: continue
+                if (BlockEvaluator.isSettingsOrInstallerPackage(name)) {
+                    found.add(name)
+                }
+            }
+        }
+        val packageUri = Uri.parse("package:$packageName")
+        val intents = listOf(
+            Intent(Settings.ACTION_SETTINGS),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
+            Intent(Intent.ACTION_DELETE, packageUri),
+            Intent(Intent.ACTION_UNINSTALL_PACKAGE, packageUri)
+        )
+        for (intent in intents) {
+            runCatching {
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(
+                        intent,
+                        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+                }
+                for (ri in resolved) {
+                    val name = ri.activityInfo?.packageName ?: continue
+                    if (BlockEvaluator.isSettingsOrInstallerPackage(name)) {
+                        found.add(name)
+                    }
+                }
+            }
+        }
+        return found.sorted()
     }
 
     private fun collectLimitedText(
@@ -1212,6 +1578,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
         pendingLeaveBackRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingLeaveBackRunnable = null
+        cancelLockExpiryRescope()
+        cancelActiveWindowWatch()
         cancelPendingInspect()
         cancelDwellTimer()
         inspectExecutor.shutdownNow()
@@ -1222,7 +1590,82 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     companion object {
         private const val SETTINGS_SCAN_MAX_NODES = 140
         private const val SETTINGS_SCAN_MAX_TEXT_CHARS = 3200
+        internal const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+        internal const val ACTIVE_WINDOW_WATCH_INTERVAL_MS = 750L
         internal const val IDLE_CONTENT_CHANGE_DEBOUNCE_MS = 250L
+
+        internal enum class ActiveWindowWatchAction {
+            KEEP,
+            HIDE_FOR_SHADE,
+            DISMISS_ALL
+        }
+
+        internal fun buildScopedPackageNames(
+            ownPackageName: String,
+            enabledPlatforms: Set<String>,
+            blockedPackageNames: Array<String>,
+            lockActive: Boolean,
+            settingsOrInstallerPackages: Collection<String>
+        ): Array<String> {
+            val result = LinkedHashSet<String>()
+            if (ownPackageName.isNotBlank()) {
+                result.add(ownPackageName)
+            }
+            result.add(SYSTEM_UI_PACKAGE)
+            val entries = TrackedPlatform.entries
+            for (i in entries.indices) {
+                val platform = entries[i]
+                if (platform.key in enabledPlatforms) {
+                    for (pkg in platform.packageNames) {
+                        if (pkg.isNotBlank()) result.add(pkg)
+                    }
+                }
+            }
+            for (pkg in blockedPackageNames) {
+                if (pkg.isNotBlank()) result.add(pkg)
+            }
+            if (lockActive) {
+                for (pkg in settingsOrInstallerPackages) {
+                    if (pkg.isNotBlank()) result.add(pkg)
+                }
+            }
+            // Trap #1: never pass null or empty array to AccessibilityServiceInfo.packageNames.
+            if (result.isEmpty()) {
+                result.add(ownPackageName.ifBlank { SYSTEM_UI_PACKAGE })
+            }
+            return result.toTypedArray().also { it.sort() }
+        }
+
+        internal fun classifyActiveWindow(
+            activeWindowPackage: String?,
+            ownPackageName: String,
+            isMainActivityResumed: Boolean,
+            lastBlockedPackage: String,
+            activeTrackedPackage: String?,
+            activeTrackedPlatform: TrackedPlatform?
+        ): ActiveWindowWatchAction {
+            if (activeWindowPackage == null) return ActiveWindowWatchAction.KEEP
+            if (activeWindowPackage == ownPackageName) {
+                return if (isMainActivityResumed) {
+                    ActiveWindowWatchAction.DISMISS_ALL
+                } else {
+                    ActiveWindowWatchAction.KEEP
+                }
+            }
+            if (activeWindowPackage == SYSTEM_UI_PACKAGE) {
+                return ActiveWindowWatchAction.HIDE_FOR_SHADE
+            }
+            if (lastBlockedPackage.isNotEmpty() && activeWindowPackage == lastBlockedPackage) {
+                return ActiveWindowWatchAction.KEEP
+            }
+            if (activeTrackedPackage != null && activeWindowPackage == activeTrackedPackage) {
+                return ActiveWindowWatchAction.KEEP
+            }
+            if (activeTrackedPlatform != null && activeWindowPackage in activeTrackedPlatform.packageNames) {
+                return ActiveWindowWatchAction.KEEP
+            }
+            return ActiveWindowWatchAction.DISMISS_ALL
+        }
 
         @Volatile
         private var instanceRef: WeakReference<BrainGuardAccessibilityService>? = null
