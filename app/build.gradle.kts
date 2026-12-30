@@ -27,8 +27,8 @@ android {
         applicationId = "com.brainguard.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 76
-        versionName = "5.6"
+        versionCode = 77
+        versionName = "5.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
