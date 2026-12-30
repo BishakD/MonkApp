@@ -994,4 +994,32 @@ class ReelDetectorTest {
         val igTokens = ReelDetector.extractStableTokens(listOf("1/3", "0:12", "53K", "Golden retriever puppy"))
         assertEquals(setOf("golden", "retriever", "puppy"), igTokens)
     }
+
+    @Test
+    fun charSequenceHelpersMatchCaseInsensitively() {
+        val sb: CharSequence = StringBuilder("com.Instagram.Android:id/Clips_Viewer_View_Pager")
+        assertTrue(ReelDetector.containsIgnoreCase(sb, "clips_viewer_view_pager"))
+        assertTrue(ReelDetector.containsIgnoreCase(sb, "clips_viewer", startIndex = 24))
+        assertFalse(ReelDetector.containsIgnoreCase(sb, "instagram", startIndex = 24))
+        assertFalse(ReelDetector.containsIgnoreCase(null, "a"))
+        assertTrue(ReelDetector.containsIgnoreCase(sb, ""))
+
+        assertTrue(ReelDetector.startsWithIgnoreCase(sb, "com.instagram"))
+        assertFalse(ReelDetector.startsWithIgnoreCase(sb, "instagram"))
+        assertFalse(ReelDetector.startsWithIgnoreCase(null, "com"))
+
+        assertTrue(ReelDetector.endsWithIgnoreCase(sb, "view_pager"))
+        assertFalse(ReelDetector.endsWithIgnoreCase(sb, "viewer"))
+        assertFalse(ReelDetector.endsWithIgnoreCase(null, "pager"))
+
+        assertTrue(ReelDetector.equalsIgnoreCase(StringBuilder("Shorts"), "shorts"))
+        assertFalse(ReelDetector.equalsIgnoreCase(StringBuilder("Shorts "), "shorts"))
+        assertFalse(ReelDetector.equalsIgnoreCase(null, "shorts"))
+
+        // Mixed-case ad and suggestion viewIds still match with zero lowercasing allocation
+        assertTrue(ReelDetector.isInstagramAdViewId("com.instagram.android:id/CLIPS_AD_CTA_BUTTON"))
+        assertFalse(ReelDetector.isInstagramAdViewId("com.instagram.android:id/LOAD_MORE_BUTTON"))
+        assertTrue(ReelDetector.isInstagramSuggestionViewId("com.instagram.android:id/Suggested_Users_Card"))
+        assertTrue(ReelDetector.isMessengerPackage("COM.FACEBOOK.ORCA"))
+    }
 }

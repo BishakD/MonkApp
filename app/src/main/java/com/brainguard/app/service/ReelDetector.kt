@@ -95,10 +95,151 @@ object ReelDetector {
         }
     }
 
+    private fun findNodesByViewIdSafe(
+        root: AccessibilityNodeInfo,
+        fullId: String,
+        acquiredOut: ArrayList<AccessibilityNodeInfo>?
+    ): List<AccessibilityNodeInfo> {
+        val found = try {
+            root.findAccessibilityNodeInfosByViewId(fullId)
+        } catch (_: IllegalStateException) {
+            return emptyList()
+        } ?: return emptyList()
+        if (acquiredOut != null && found.isNotEmpty()) {
+            acquiredOut.addAll(found)
+        }
+        return found
+    }
+
+    // Zero-allocation CharSequence case-insensitive helpers (needle/prefix/suffix/bLower must be lowercase).
+    internal fun containsIgnoreCase(
+        haystack: CharSequence?,
+        needleLower: String,
+        startIndex: Int = 0
+    ): Boolean {
+        if (haystack == null) return false
+        val hLen = haystack.length
+        val nLen = needleLower.length
+        if (nLen == 0) return true
+        if (startIndex < 0 || startIndex + nLen > hLen) return false
+        outer@ for (i in startIndex..(hLen - nLen)) {
+            for (j in 0 until nLen) {
+                if (haystack[i + j].lowercaseChar() != needleLower[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
+
+    internal fun startsWithIgnoreCase(haystack: CharSequence?, prefixLower: String): Boolean {
+        if (haystack == null) return false
+        val pLen = prefixLower.length
+        if (pLen > haystack.length) return false
+        for (i in 0 until pLen) {
+            if (haystack[i].lowercaseChar() != prefixLower[i]) return false
+        }
+        return true
+    }
+
+    internal fun endsWithIgnoreCase(haystack: CharSequence?, suffixLower: String): Boolean {
+        if (haystack == null) return false
+        val hLen = haystack.length
+        val sLen = suffixLower.length
+        if (sLen > hLen) return false
+        val offset = hLen - sLen
+        for (i in 0 until sLen) {
+            if (haystack[offset + i].lowercaseChar() != suffixLower[i]) return false
+        }
+        return true
+    }
+
+    internal fun equalsIgnoreCase(a: CharSequence?, bLower: String): Boolean {
+        if (a == null) return false
+        if (a.length != bLower.length) return false
+        for (i in bLower.indices) {
+            if (a[i].lowercaseChar() != bLower[i]) return false
+        }
+        return true
+    }
+
+    private fun containsAnyIgnoreCase(
+        haystack: CharSequence?,
+        needlesLower: List<String>,
+        startIndex: Int = 0
+    ): Boolean {
+        if (haystack == null || haystack.isEmpty()) return false
+        for (i in 0 until needlesLower.size) {
+            if (containsIgnoreCase(haystack, needlesLower[i], startIndex)) return true
+        }
+        return false
+    }
+
+    private fun isNullOrBlankCharSeq(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return true
+        for (i in 0 until cs.length) {
+            if (!cs[i].isWhitespace()) return false
+        }
+        return true
+    }
+
+    private fun trimmedLength(cs: CharSequence?): Int {
+        if (cs == null) return 0
+        var start = 0
+        var end = cs.length
+        while (start < end && cs[start].isWhitespace()) start++
+        while (end > start && cs[end - 1].isWhitespace()) end--
+        return end - start
+    }
+
+    private fun equalsTrimmedIgnoreCase(cs: CharSequence?, targetLower: String): Boolean {
+        if (cs == null) return false
+        val len = cs.length
+        var start = 0
+        while (start < len && cs[start].isWhitespace()) start++
+        var end = len
+        while (end > start && cs[end - 1].isWhitespace()) end--
+        if (end - start != targetLower.length) return false
+        for (i in targetLower.indices) {
+            if (cs[start + i].lowercaseChar() != targetLower[i]) return false
+        }
+        return true
+    }
+
+    private fun startsWithTrimmedIgnoreCase(cs: CharSequence?, prefixLower: String): Boolean {
+        if (cs == null) return false
+        val len = cs.length
+        var start = 0
+        while (start < len && cs[start].isWhitespace()) start++
+        var end = len
+        while (end > start && cs[end - 1].isWhitespace()) end--
+        if (end - start < prefixLower.length) return false
+        for (i in prefixLower.indices) {
+            if (cs[start + i].lowercaseChar() != prefixLower[i]) return false
+        }
+        return true
+    }
+
+    private fun idNameStartIndex(viewId: CharSequence): Int {
+        val len = viewId.length
+        if (len < 4) return 0
+        for (i in 0..(len - 4)) {
+            if (viewId[i] == ':' && viewId[i + 1] == 'i' && viewId[i + 2] == 'd' && viewId[i + 3] == '/') {
+                return i + 4
+            }
+        }
+        return 0
+    }
+
     // Strict full-screen Reels pager IDs on Instagram (only these override non-reel page markers!)
     private val INSTAGRAM_STRICT_PAGER_IDS = listOf(
         "clips_viewer_view_pager",
         "clips_viewer_pager"
+    )
+
+    // Exact Story progress bar IDs already in INSTAGRAM_HARD_STORY_VIEWER_IDS for fast-path exclusion checks.
+    private val INSTAGRAM_FAST_PATH_STORY_IDS = listOf(
+        "segmented_progress_bar",
+        "viewer_progress_bar"
     )
 
     // Secondary Reels viewer layout IDs (must be near-fullscreen and never override Home/Profile/Audio!)
@@ -194,7 +335,8 @@ object ReelDetector {
 
     // Ad / sponsored resource ID patterns inside Instagram Reels (never matches load_, read_, thread_, head_, etc.)
     private val INSTAGRAM_AD_VIEW_ID_REGEX = Regex(
-        """(^|_)(clips_ad|clips_sponsored|clips_viewer_ad|clips_viewer_sponsored|reels_ad|reel_ad|video_ad|shopping_ad|igtv_ad|sponsored_(label|text|badge|indicator|tag|banner|attribution|header|footer|overlay|pill|chip|info|view|container|disclaimer)|(ad|ads)_(cta|badge|label|tag|pill|chip|disclosure|disclaimer|attribution|transparency|header|footer|overlay|banner|subtitle|media_info|carousel|ufi|sponsored))(_|$)"""
+        """(^|_)(clips_ad|clips_sponsored|clips_viewer_ad|clips_viewer_sponsored|reels_ad|reel_ad|video_ad|shopping_ad|igtv_ad|sponsored_(label|text|badge|indicator|tag|banner|attribution|header|footer|overlay|pill|chip|info|view|container|disclaimer)|(ad|ads)_(cta|badge|label|tag|pill|chip|disclosure|disclaimer|attribution|transparency|header|footer|overlay|banner|subtitle|media_info|carousel|ufi|sponsored))(_|$)""",
+        RegexOption.IGNORE_CASE
     )
 
     private val INSTAGRAM_SUGGESTION_VIEW_IDS = listOf(
@@ -404,6 +546,16 @@ object ReelDetector {
         "browse_tab_layout"
     )
 
+    // Subset of existing YOUTUBE_NON_SHORTS_FEED_IDS / YOUTUBE_PROFILE_ACCOUNT_IDS for early-exit ViewId fast-path.
+    private val YOUTUBE_FAST_PATH_NEGATIVE_IDS = listOf(
+        "feed_filter_bar",
+        "chip_cloud",
+        "reel_multiple_items_shelf",
+        "shorts_shelf",
+        "c4_tabbed_header",
+        "account_menu"
+    )
+
     private val YOUTUBE_PROFILE_ACCOUNT_PHRASES = setOf(
         "view channel",
         "switch account",
@@ -558,16 +710,15 @@ object ReelDetector {
         if (platform == TrackedPlatform.FACEBOOK && packageName != null && isMessengerPackage(packageName)) {
             return inspectMessengerReel(root, className, screenHeightPx, screenWidthPx)
         }
-        val cls = className.orEmpty().lowercase()
-        if (platform == TrackedPlatform.INSTAGRAM && isInstagramStoryClass(cls)) {
+        if (platform == TrackedPlatform.INSTAGRAM && isInstagramStoryClassCharSeq(className)) {
             return ReelSnapshot(inViewer = false)
         }
         val classHintMatch = when (platform) {
-            TrackedPlatform.INSTAGRAM -> cls.contains("clipsviewer")
-            TrackedPlatform.YOUTUBE -> cls.contains("reelwatch") || cls.contains("shortsactivity")
-            TrackedPlatform.FACEBOOK -> cls.contains("reelsviewer") || cls.contains("fbshorts")
-            TrackedPlatform.SNAPCHAT -> cls.contains("spotlight")
-            TrackedPlatform.TIKTOK -> cls.contains("detailactivity")
+            TrackedPlatform.INSTAGRAM -> containsIgnoreCase(className, "clipsviewer")
+            TrackedPlatform.YOUTUBE -> containsIgnoreCase(className, "reelwatch") || containsIgnoreCase(className, "shortsactivity")
+            TrackedPlatform.FACEBOOK -> containsIgnoreCase(className, "reelsviewer") || containsIgnoreCase(className, "fbshorts")
+            TrackedPlatform.SNAPCHAT -> containsIgnoreCase(className, "spotlight")
+            TrackedPlatform.TIKTOK -> containsIgnoreCase(className, "detailactivity")
         }
 
         if (root == null) {
@@ -598,6 +749,26 @@ object ReelDetector {
             else -> null
         }
 
+        val minPagerHeight = (screenHeightPx * 0.65f).toInt().coerceAtLeast(420)
+        val minInlineReelHeight = (screenHeightPx * 0.80f).toInt().coerceAtLeast(520)
+        val minSecondaryViewerHeight = (screenHeightPx * 0.72f).toInt().coerceAtLeast(460)
+        val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
+        val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
+        val bottomReplyCutoff = (screenHeightPx * 0.70f).toInt()
+
+        // Targeted ViewId fast-path for Instagram Reels before running the full bounded BFS walk.
+        if (platform == TrackedPlatform.INSTAGRAM) {
+            tryInstagramFastPath(
+                root = root,
+                packageName = packageName,
+                screenHeightPx = screenHeightPx,
+                screenWidthPx = screenWidthPx,
+                minPagerHeight = minPagerHeight,
+                minPagerWidth = minPagerWidth,
+                bottomChromeCutoff = bottomChromeCutoff
+            )?.let { return it }
+        }
+
         var foundStrictViewerId = false
         var foundStrictIgPagerId = false
         var foundStoryViewerId = false
@@ -617,11 +788,6 @@ object ReelDetector {
         val authorPositions = mutableListOf<Pair<Int, String>>()
         val igFallbackExclusion = if (platform == TrackedPlatform.INSTAGRAM) InstagramExclusionState() else null
         val rect = Rect()
-        val minPagerHeight = (screenHeightPx * 0.65f).toInt().coerceAtLeast(420)
-        val minInlineReelHeight = (screenHeightPx * 0.80f).toInt().coerceAtLeast(520)
-        val minSecondaryViewerHeight = (screenHeightPx * 0.72f).toInt().coerceAtLeast(460)
-        val minPagerWidth = if (screenWidthPx > 0) (screenWidthPx * 0.75f).toInt() else 0
-        val bottomChromeCutoff = (screenHeightPx * 0.90f).toInt()
 
         // Single bounded BFS walk skipping hidden/offscreen tab fragments so Reels nodes aren't starved
         val maxNodes = if (platform == TrackedPlatform.INSTAGRAM) INSTAGRAM_MAX_NODES else MAX_NODES
@@ -647,30 +813,44 @@ object ReelDetector {
                         continue
                     }
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    val nodeClass = node.className?.toString()?.lowercase().orEmpty()
+                    val viewId: String? = node.viewIdResourceName
+                    val hasViewId = !viewId.isNullOrEmpty()
+                    val nodeClass: CharSequence? = node.className
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
+                    var rawText: String? = null
+                    var rawDesc: String? = null
+                    var textLower: String? = null
+                    var descLower: String? = null
+                    var boundsLoaded = false
                     var igChildFlags = igAncestorFlags
 
                     if (platform == TrackedPlatform.INSTAGRAM) {
-                        if (viewId.isNotEmpty()) {
-                            if (isInstagramHardStoryViewId(viewId)) {
+                        if (hasViewId) {
+                            if (isInstagramHardStoryViewIdCharSeq(viewId)) {
                                 foundStoryViewerId = true
                                 return ReelSnapshot(inViewer = false)
                             }
-                            if (!foundReplyBarCue && isInstagramReplyComposerViewId(viewId)) {
+                            if (!foundReplyBarCue && isInstagramReplyComposerViewIdCharSeq(viewId)) {
                                 foundReplyBarCue = true
                             }
                         }
-                        val nodeTextLower = node.text?.toString()?.trim()?.lowercase().orEmpty()
-                        val nodeDescLower = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                        val nodeHintLower = node.hintText?.toString()?.trim()?.lowercase().orEmpty()
-                        val isEditText = nodeClass.contains("edittext")
-                        val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
+                        val isEditText = containsIgnoreCase(nodeClass, "edittext")
+                        val isProgressLike = containsIgnoreCase(nodeClass, "progressbar") || containsIgnoreCase(viewId, "progress")
                         node.getBoundsInScreen(rect)
-                        if (isEditText || nodeTextLower.isNotEmpty() || nodeDescLower.isNotEmpty() || nodeHintLower.isNotEmpty() || isProgressLike) {
-                            if (isInstagramHardStoryUiCue(
-                                    textLower = nodeTextLower,
-                                    descLower = nodeDescLower,
+                        boundsLoaded = true
+                        val hintCs: CharSequence? = if (!foundReplyBarCue && rect.top >= bottomReplyCutoff) {
+                            node.hintText
+                        } else {
+                            null
+                        }
+                        val hasHint = !isNullOrBlankCharSeq(hintCs)
+                        if (isEditText || hasText || hasDesc || hasHint || isProgressLike) {
+                            if (isInstagramHardStoryUiCueCharSeq(
+                                    textCs = textCs,
+                                    descCs = descCs,
                                     isProgressLike = isProgressLike,
                                     topPx = rect.top,
                                     bottomPx = rect.bottom,
@@ -683,10 +863,10 @@ object ReelDetector {
                                 foundStoryViewerId = true
                                 return ReelSnapshot(inViewer = false)
                             }
-                            if (!foundReplyBarCue && isInstagramBottomReplyUiCue(
-                                    textLower = nodeTextLower,
-                                    descLower = nodeDescLower,
-                                    hintLower = nodeHintLower,
+                            if (!foundReplyBarCue && isInstagramBottomReplyUiCueCharSeq(
+                                    textCs = textCs,
+                                    descCs = descCs,
+                                    hintCs = hintCs,
                                     isEditText = isEditText,
                                     topPx = rect.top,
                                     screenHeightPx = screenHeightPx
@@ -696,86 +876,111 @@ object ReelDetector {
                             }
                         }
                         if (igFallbackExclusion != null) {
+                            val visibleInY = screenHeightPx <= 0 || (rect.bottom > 0 && rect.top < screenHeightPx)
+                            val visibleInX = screenWidthPx <= 0 || (rect.right > 0 && rect.left < screenWidthPx)
+                            if (visibleInY && visibleInX && (hasText || hasDesc)) {
+                                if (hasText && textLower == null) {
+                                    rawText = textCs!!.toString().trim()
+                                    textLower = rawText.lowercase()
+                                }
+                                if (hasDesc && descLower == null) {
+                                    rawDesc = descCs!!.toString().trim()
+                                    descLower = rawDesc.lowercase()
+                                }
+                            }
                             igChildFlags = updateInstagramExclusionState(
                                 state = igFallbackExclusion,
                                 node = node,
-                                viewIdLower = viewId,
-                                nodeClassLower = nodeClass,
-                                textLower = nodeTextLower,
-                                descLower = nodeDescLower,
+                                viewId = viewId,
+                                nodeClass = nodeClass,
+                                textLower = textLower.orEmpty(),
+                                descLower = descLower.orEmpty(),
                                 rect = rect,
                                 screenHeightPx = screenHeightPx,
                                 screenWidthPx = screenWidthPx,
                                 ancestorFlags = igAncestorFlags
                             )
                         }
-                        if (viewId.isNotEmpty()) {
-                            if (!foundHomeFeedMarker && INSTAGRAM_HOME_FEED_IDS.any { viewId.contains(it) }) {
+                        if (hasViewId) {
+                            if (!foundHomeFeedMarker && containsAnyIgnoreCase(viewId, INSTAGRAM_HOME_FEED_IDS)) {
                                 foundHomeFeedMarker = true
                             }
-                            if (!foundFullScreenInlineReel && INSTAGRAM_INLINE_REEL_IDS.any { viewId.contains(it) }) {
+                            if (!foundFullScreenInlineReel && containsAnyIgnoreCase(viewId, INSTAGRAM_INLINE_REEL_IDS)) {
                                 if (rect.height() >= minInlineReelHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
                                     foundFullScreenInlineReel = true
                                 }
                             }
-                            if (!foundStrictIgPagerId && INSTAGRAM_STRICT_PAGER_IDS.any { viewId.contains(it) }) {
+                            if (!foundStrictIgPagerId && containsAnyIgnoreCase(viewId, INSTAGRAM_STRICT_PAGER_IDS)) {
                                 foundStrictIgPagerId = true
                             }
                         }
                     }
 
                     if (platform == TrackedPlatform.INSTAGRAM) {
-                        if (!foundStrictViewerId && viewId.isNotEmpty() &&
-                            INSTAGRAM_SECONDARY_VIEWER_IDS.any { viewId.contains(it) } &&
+                        if (!foundStrictViewerId && hasViewId &&
+                            containsAnyIgnoreCase(viewId, INSTAGRAM_SECONDARY_VIEWER_IDS) &&
                             rect.height() >= minSecondaryViewerHeight
                         ) {
                             foundStrictViewerId = true
                         }
-                    } else if (!foundStrictViewerId && viewId.isNotEmpty() && strictViewerIds.any { viewId.contains(it) }) {
-                        node.getBoundsInScreen(rect)
+                    } else if (!foundStrictViewerId && hasViewId && containsAnyIgnoreCase(viewId, strictViewerIds)) {
+                        if (!boundsLoaded) {
+                            node.getBoundsInScreen(rect)
+                            boundsLoaded = true
+                        }
                         if (rect.height() >= (screenHeightPx * 0.55f).toInt().coerceAtLeast(350) ||
-                            viewId.contains("reel_player_page_container")
+                            containsIgnoreCase(viewId, "reel_player_page_container")
                         ) {
                             foundStrictViewerId = true
                         }
                     }
 
                     if (node.isSelected) {
-                        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-                        val txt = node.text?.toString()?.lowercase().orEmpty()
-                        if (tabLabel != null && (desc == tabLabel || desc.startsWith("$tabLabel ") || txt == tabLabel || viewId.contains("clips_tab"))) {
+                        val isReelsTabMatch = tabLabel != null && (
+                            equalsIgnoreCase(descCs, tabLabel) ||
+                                (startsWithIgnoreCase(descCs, tabLabel) && descCs != null && descCs.length > tabLabel.length && descCs[tabLabel.length] == ' ') ||
+                                equalsIgnoreCase(textCs, tabLabel) ||
+                                containsIgnoreCase(viewId, "clips_tab")
+                            )
+                        if (isReelsTabMatch) {
                             selectedReelsTab = true
                         } else if (
-                            desc == "home" || txt == "home" ||
-                            desc == "search and explore" || desc == "search" || txt == "search" ||
-                            desc == "explore" || txt == "explore" ||
-                            desc == "profile" || txt == "profile" ||
-                            desc == "inbox" || txt == "inbox" ||
-                            desc == "shop" || txt == "shop" ||
-                            desc == "friends" || txt == "friends" ||
-                            desc == "create" || txt == "create" ||
-                            desc == "messages" || txt == "messages" ||
-                            viewId.contains("feed_tab") ||
-                            viewId.contains("search_tab") ||
-                            viewId.contains("profile_tab") ||
-                            viewId.contains("direct_tab")
+                            equalsIgnoreCase(descCs, "home") || equalsIgnoreCase(textCs, "home") ||
+                            equalsIgnoreCase(descCs, "search and explore") || equalsIgnoreCase(descCs, "search") || equalsIgnoreCase(textCs, "search") ||
+                            equalsIgnoreCase(descCs, "explore") || equalsIgnoreCase(textCs, "explore") ||
+                            equalsIgnoreCase(descCs, "profile") || equalsIgnoreCase(textCs, "profile") ||
+                            equalsIgnoreCase(descCs, "inbox") || equalsIgnoreCase(textCs, "inbox") ||
+                            equalsIgnoreCase(descCs, "shop") || equalsIgnoreCase(textCs, "shop") ||
+                            equalsIgnoreCase(descCs, "friends") || equalsIgnoreCase(textCs, "friends") ||
+                            equalsIgnoreCase(descCs, "create") || equalsIgnoreCase(textCs, "create") ||
+                            equalsIgnoreCase(descCs, "messages") || equalsIgnoreCase(textCs, "messages") ||
+                            containsIgnoreCase(viewId, "feed_tab") ||
+                            containsIgnoreCase(viewId, "search_tab") ||
+                            containsIgnoreCase(viewId, "profile_tab") ||
+                            containsIgnoreCase(viewId, "direct_tab")
                         ) {
                             selectedNonReelTab = true
                         }
                     }
 
                     // Detect full-screen vertical pager (ViewPager / RecyclerView >= 65% height & >= 75% width)
-                    val isExplicitPagerId = viewId.contains("clips_viewer_view_pager") ||
-                        viewId.contains("clips_viewer_pager") ||
-                        viewId.contains("reel_recycler") ||
-                        viewId.contains("feed_view_pager")
-                    if (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")) {
-                        node.getBoundsInScreen(rect)
+                    val isExplicitPagerId = hasViewId && (
+                        containsIgnoreCase(viewId, "clips_viewer_view_pager") ||
+                            containsIgnoreCase(viewId, "clips_viewer_pager") ||
+                            containsIgnoreCase(viewId, "reel_recycler") ||
+                            containsIgnoreCase(viewId, "feed_view_pager")
+                        )
+                    val isViewPagerClass = containsIgnoreCase(nodeClass, "viewpager")
+                    if (isExplicitPagerId || isViewPagerClass || containsIgnoreCase(nodeClass, "recyclerview")) {
+                        if (!boundsLoaded) {
+                            node.getBoundsInScreen(rect)
+                            boundsLoaded = true
+                        }
                         if (rect.height() >= minPagerHeight && rect.width() >= minPagerWidth && rect.width() > 0) {
                             foundFullScreenPager = true
                             val priority = when {
                                 isExplicitPagerId -> 3
-                                nodeClass.contains("viewpager") -> 2
+                                isViewPagerClass -> 2
                                 else -> 1
                             }
                             if (priority > bestPagerPriority) {
@@ -794,7 +999,10 @@ object ReelDetector {
                     } else if (pagerIndex == null && !foundHomeFeedMarker) {
                         node.collectionItemInfo?.let { item ->
                             if (item.rowIndex >= 0) {
-                                node.getBoundsInScreen(rect)
+                                if (!boundsLoaded) {
+                                    node.getBoundsInScreen(rect)
+                                    boundsLoaded = true
+                                }
                                 if (rect.height() >= minPagerHeight && (minPagerWidth == 0 || rect.width() >= minPagerWidth)) {
                                     pagerIndex = item.rowIndex
                                 }
@@ -803,34 +1011,44 @@ object ReelDetector {
                     }
 
                     // Extract identifying tokens ONLY from visible non-nav content
-                    val text = node.text?.toString()?.trim().orEmpty()
-                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                    if (text.isNotEmpty() || desc.isNotEmpty()) {
-                        val isAuthorId = viewId.contains("clips_author_username") ||
-                            viewId.contains("reel_main_title") ||
-                            viewId.contains("reel_channel_bar")
+                    if (hasText || hasDesc) {
+                        val isAuthorId = hasViewId && (
+                            containsIgnoreCase(viewId, "clips_author_username") ||
+                                containsIgnoreCase(viewId, "reel_main_title") ||
+                                containsIgnoreCase(viewId, "reel_channel_bar")
+                            )
                         val isPriorityNode = fingerprintIds.isNotEmpty() &&
-                            viewId.isNotEmpty() &&
-                            fingerprintIds.any { viewId.contains(it) }
+                            hasViewId &&
+                            containsAnyIgnoreCase(viewId, fingerprintIds)
 
-                        if (isAuthorId && text.length in 2..80) {
+                        if (!boundsLoaded) {
                             node.getBoundsInScreen(rect)
+                        }
+                        if (isAuthorId && hasText && trimmedLength(textCs) in 2..80) {
                             if (rect.bottom > 0 && rect.top < screenHeightPx) {
-                                authorPositions.add(rect.centerY() to text.lowercase())
+                                val t = rawText ?: textCs!!.toString().trim().also { rawText = it }
+                                val tl = textLower ?: t.lowercase().also { textLower = it }
+                                authorPositions.add(rect.centerY() to tl)
                             }
                         }
 
                         if (isPriorityNode) {
-                            node.getBoundsInScreen(rect)
                             if (rect.bottom > 0 && rect.top < screenHeightPx) {
-                                if (text.length in 2..160) priorityParts.add(text)
-                                if (desc.length in 2..160) priorityParts.add(desc)
+                                if (hasText && trimmedLength(textCs) in 2..160) {
+                                    priorityParts.add(rawText ?: textCs!!.toString().trim().also { rawText = it })
+                                }
+                                if (hasDesc && trimmedLength(descCs) in 2..160) {
+                                    priorityParts.add(rawDesc ?: descCs!!.toString().trim().also { rawDesc = it })
+                                }
                             }
                         } else {
-                            node.getBoundsInScreen(rect)
                             if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
-                                if (text.length in 3..120) fallbackParts.add(text)
-                                if (desc.length in 4..120) fallbackParts.add(desc)
+                                if (hasText && trimmedLength(textCs) in 3..120) {
+                                    fallbackParts.add(rawText ?: textCs!!.toString().trim().also { rawText = it })
+                                }
+                                if (hasDesc && trimmedLength(descCs) in 4..120) {
+                                    fallbackParts.add(rawDesc ?: descCs!!.toString().trim().also { rawDesc = it })
+                                }
                             }
                         }
                     }
@@ -1034,6 +1252,192 @@ object ReelDetector {
     }
 
     /**
+     * Targeted ViewId fast-path for Instagram Reels using ONLY existing IDs in ReelDetector:
+     * - INSTAGRAM_STRICT_PAGER_IDS: clips_viewer_view_pager, clips_viewer_pager
+     * - INSTAGRAM_FAST_PATH_STORY_IDS: segmented_progress_bar, viewer_progress_bar
+     * Returns null when inconclusive or empty so inspect() falls back cleanly to the bounded BFS.
+     */
+    private fun tryInstagramFastPath(
+        root: AccessibilityNodeInfo,
+        packageName: String?,
+        screenHeightPx: Int,
+        screenWidthPx: Int,
+        minPagerHeight: Int,
+        minPagerWidth: Int,
+        bottomChromeCutoff: Int
+    ): ReelSnapshot? {
+        val pkg = packageName?.takeIf { it.isNotBlank() }
+            ?: root.packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val acquired = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(8)
+        } else {
+            null
+        }
+        val rect = Rect()
+        var dominant: DominantPage? = null
+        var bestPager: AccessibilityNodeInfo? = null
+        val bestPagerRect = Rect()
+        try {
+            // Query strict full-screen Reels pager IDs first (2 lookups).
+            for (i in 0 until INSTAGRAM_STRICT_PAGER_IDS.size) {
+                val found = findNodesByViewIdSafe(root, "$pkg:id/${INSTAGRAM_STRICT_PAGER_IDS[i]}", acquired)
+                for (j in 0 until found.size) {
+                    val candidate = found[j]
+                    if (candidate !== root && !candidate.isVisibleToUser) continue
+                    candidate.getBoundsInScreen(rect)
+                    if (rect.height() >= minPagerHeight && rect.width() >= minPagerWidth && rect.width() > 0) {
+                        bestPager = candidate
+                        bestPagerRect.set(rect)
+                        break
+                    }
+                }
+                if (bestPager != null) break
+            }
+            val pager = bestPager ?: return null
+
+            // Check exact Story progress bar IDs already in INSTAGRAM_HARD_STORY_VIEWER_IDS before accepting.
+            for (i in 0 until INSTAGRAM_FAST_PATH_STORY_IDS.size) {
+                val storyNodes = findNodesByViewIdSafe(root, "$pkg:id/${INSTAGRAM_FAST_PATH_STORY_IDS[i]}", acquired)
+                for (j in 0 until storyNodes.size) {
+                    val sNode = storyNodes[j]
+                    if (sNode === root || sNode.isVisibleToUser) {
+                        return ReelSnapshot(inViewer = false)
+                    }
+                }
+            }
+
+            dominant = findDominantPage(pager, bestPagerRect, screenHeightPx) ?: return null
+            val coverage = dominant.coverage
+            if (coverage < SETTLED_COVERAGE_THRESHOLD) {
+                return ReelSnapshot(
+                    inViewer = true,
+                    fingerprintHash = null,
+                    pagerIndex = null,
+                    tokens = emptySet(),
+                    confidence = DetectionConfidence.HIGH,
+                    isSettled = false,
+                    pagerCoverage = coverage,
+                    pagerIndexFromPager = false
+                )
+            }
+
+            var resolvedIndex = pager.collectionItemInfo?.rowIndex?.takeIf { it >= 0 }
+            var fromPager = false
+            dominant.node.collectionItemInfo?.let { item ->
+                if (item.rowIndex >= 0) {
+                    resolvedIndex = item.rowIndex
+                    fromPager = true
+                }
+            }
+
+            val pagePriority = LinkedHashSet<String>()
+            val pageFallback = LinkedHashSet<String>()
+            val pageExclusion = collectInstagramPageTokensAndExclusion(
+                pageRoot = dominant.node,
+                fingerprintIds = INSTAGRAM_FINGERPRINT_IDS,
+                screenHeightPx = screenHeightPx,
+                screenWidthPx = screenWidthPx,
+                bottomChromeCutoff = bottomChromeCutoff,
+                priorityOut = pagePriority,
+                fallbackOut = pageFallback,
+                checkHardStory = true
+            )
+            if (pageExclusion.hasHardStoryCue) {
+                return ReelSnapshot(inViewer = false)
+            }
+            if (pageExclusion.isExcluded()) {
+                return ReelSnapshot(
+                    inViewer = true,
+                    fingerprintHash = null,
+                    pagerIndex = null,
+                    tokens = emptySet(),
+                    confidence = DetectionConfidence.HIGH,
+                    isSettled = true,
+                    pagerCoverage = coverage,
+                    pagerIndexFromPager = false,
+                    isExcludedItem = true
+                )
+            }
+            if (pagePriority.isEmpty() && pageFallback.isEmpty()) {
+                return null
+            }
+
+            val rawSource = if (pagePriority.isNotEmpty()) pagePriority else pageFallback
+            val tokens = extractStableTokens(rawSource)
+            val hashInput = buildString {
+                if (tokens.isNotEmpty()) {
+                    append(tokens.sorted().joinToString("|"))
+                }
+                if (resolvedIndex != null) {
+                    append("#idx=").append(resolvedIndex)
+                }
+            }
+            val hash = if (hashInput.isNotBlank()) sha256Short(hashInput) else null
+
+            return ReelSnapshot(
+                inViewer = true,
+                fingerprintHash = hash,
+                pagerIndex = resolvedIndex,
+                tokens = tokens,
+                confidence = DetectionConfidence.HIGH,
+                isSettled = true,
+                pagerCoverage = coverage,
+                pagerIndexFromPager = fromPager
+            )
+        } finally {
+            val domNode = dominant?.node
+            if (domNode != null && domNode !== root && domNode !== bestPager) {
+                if (acquired == null || acquired.none { it === domNode }) {
+                    recycleIfNeeded(domNode)
+                }
+            }
+            if (acquired != null) {
+                recycleAllUnique(acquired, root)
+            }
+        }
+    }
+
+    /**
+     * Targeted early-exit ViewId fast-path for YouTube non-Shorts/profile surfaces using ONLY
+     * existing IDs from YOUTUBE_NON_SHORTS_FEED_IDS / YOUTUBE_PROFILE_ACCOUNT_IDS.
+     * Returns true ONLY when a visible onscreen non-Shorts or account/profile node is found.
+     * We intentionally do NOT positive-fast-path YouTube Shorts because a foreground Channel/Account/Home
+     * sheet must always beat a stale backgrounded Shorts container.
+     */
+    private fun tryYouTubeNegativeFastPath(
+        root: AccessibilityNodeInfo,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): Boolean {
+        val pkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return false
+        val acquired = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            ArrayList<AccessibilityNodeInfo>(8)
+        } else {
+            null
+        }
+        val rect = Rect()
+        try {
+            for (i in 0 until YOUTUBE_FAST_PATH_NEGATIVE_IDS.size) {
+                val found = findNodesByViewIdSafe(root, "$pkg:id/${YOUTUBE_FAST_PATH_NEGATIVE_IDS[i]}", acquired)
+                for (j in 0 until found.size) {
+                    val node = found[j]
+                    if (node !== root && !node.isVisibleToUser) continue
+                    node.getBoundsInScreen(rect)
+                    if (isOnscreenRect(rect, screenWidthPx, screenHeightPx)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        } finally {
+            if (acquired != null) {
+                recycleAllUnique(acquired, root)
+            }
+        }
+    }
+
+    /**
      * Dedicated YouTube Shorts detector tuned for modern YouTube Litho/Elements accessibility trees.
      * Kept strictly separate from Instagram so Instagram's accuracy is 100% untouched.
      */
@@ -1048,8 +1452,9 @@ object ReelDetector {
             return ReelSnapshot(inViewer = false)
         }
 
-        val cls = className.orEmpty().lowercase()
-        val classHintMatch = cls.contains("reelwatch") || cls.contains("shortsactivity") || cls.contains("shortswatch")
+        val classHintMatch = containsIgnoreCase(className, "reelwatch") ||
+            containsIgnoreCase(className, "shortsactivity") ||
+            containsIgnoreCase(className, "shortswatch")
 
         if (root == null) {
             return if (classHintMatch) {
@@ -1057,6 +1462,10 @@ object ReelDetector {
             } else {
                 ReelSnapshot(inViewer = false)
             }
+        }
+
+        if (tryYouTubeNegativeFastPath(root, screenWidthPx, screenHeightPx)) {
+            return ReelSnapshot(inViewer = false)
         }
 
         var hasStrongContainer = false
@@ -1125,39 +1534,44 @@ object ReelDetector {
                         continue
                     }
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    val nodeClass = node.className?.toString()?.lowercase().orEmpty()
-                    val rawText = node.text?.toString()?.trim().orEmpty()
-                    val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
-                    val textLower = rawText.lowercase()
-                    val descLower = rawDesc.lowercase()
+                    val viewId: String? = node.viewIdResourceName
+                    val hasViewId = !viewId.isNullOrEmpty()
+                    val nodeClass: CharSequence? = node.className
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
 
                     val inNonPlayerZone = parentInNonPlayerZone ||
-                        (viewId.isNotEmpty() && isYouTubeNonPlayerZoneViewId(viewId))
+                        (hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_NON_PLAYER_ZONE_IDS))
 
-                    // Detect YouTube bottom navigation tab selection even inside pivot_bar
+                    // Detect YouTube bottom navigation tab selection even inside pivot_bar (zero-alloc)
                     if (node.isSelected) {
-                        if (descLower == "shorts" || descLower.startsWith("shorts ") || textLower == "shorts" ||
-                            viewId.contains("pivot_bar_shorts") || viewId.contains("shorts_tab")
+                        if (equalsTrimmedIgnoreCase(descCs, "shorts") ||
+                            startsWithTrimmedIgnoreCase(descCs, "shorts ") ||
+                            equalsTrimmedIgnoreCase(textCs, "shorts") ||
+                            containsIgnoreCase(viewId, "pivot_bar_shorts") ||
+                            containsIgnoreCase(viewId, "shorts_tab")
                         ) {
                             selectedShortsTab = true
                         } else if (
-                            descLower == "home" || textLower == "home" ||
-                            descLower == "subscriptions" || textLower == "subscriptions" ||
-                            descLower == "you" || textLower == "you" ||
-                            descLower == "library" || textLower == "library" ||
-                            descLower == "explore" || textLower == "explore" ||
-                            descLower == "account" || textLower == "account" ||
-                            descLower == "profile" || textLower == "profile" ||
-                            descLower == "notifications" || textLower == "notifications" ||
-                            descLower == "downloads" || textLower == "downloads"
+                            equalsTrimmedIgnoreCase(descCs, "home") || equalsTrimmedIgnoreCase(textCs, "home") ||
+                            equalsTrimmedIgnoreCase(descCs, "subscriptions") || equalsTrimmedIgnoreCase(textCs, "subscriptions") ||
+                            equalsTrimmedIgnoreCase(descCs, "you") || equalsTrimmedIgnoreCase(textCs, "you") ||
+                            equalsTrimmedIgnoreCase(descCs, "library") || equalsTrimmedIgnoreCase(textCs, "library") ||
+                            equalsTrimmedIgnoreCase(descCs, "explore") || equalsTrimmedIgnoreCase(textCs, "explore") ||
+                            equalsTrimmedIgnoreCase(descCs, "account") || equalsTrimmedIgnoreCase(textCs, "account") ||
+                            equalsTrimmedIgnoreCase(descCs, "profile") || equalsTrimmedIgnoreCase(textCs, "profile") ||
+                            equalsTrimmedIgnoreCase(descCs, "notifications") || equalsTrimmedIgnoreCase(textCs, "notifications") ||
+                            equalsTrimmedIgnoreCase(descCs, "downloads") || equalsTrimmedIgnoreCase(textCs, "downloads")
                         ) {
                             selectedNonShortsTab = true
                         }
                     }
 
-                    val hasBounds = rawText.isNotEmpty() || rawDesc.isNotEmpty() || viewId.isNotEmpty() ||
-                        nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")
+                    val isViewPagerClass = containsIgnoreCase(nodeClass, "viewpager")
+                    val isRecyclerViewClass = containsIgnoreCase(nodeClass, "recyclerview")
+                    val hasBounds = hasText || hasDesc || hasViewId || isViewPagerClass || isRecyclerViewClass
                     if (hasBounds) {
                         node.getBoundsInScreen(rect)
                     } else {
@@ -1165,17 +1579,37 @@ object ReelDetector {
                     }
                     val onscreen = isOnscreenRect(rect, screenWidthPx, screenHeightPx)
 
+                    // Lazily materialize trimmed/lowercased strings ONLY for onscreen nodes with text/desc
+                    var rawText = ""
+                    var rawDesc = ""
+                    var textLower = ""
+                    var descLower = ""
+                    if (onscreen && (hasText || hasDesc)) {
+                        if (hasText) {
+                            rawText = textCs!!.toString().trim()
+                            textLower = rawText.lowercase()
+                        }
+                        if (hasDesc) {
+                            rawDesc = descCs!!.toString().trim()
+                            descLower = rawDesc.lowercase()
+                        }
+                    }
+
                     // Detect Profile / You / Account / Channel / Home-carousel / Feed non-Shorts surfaces
                     if (onscreen) {
-                        if (!isAccountOrProfileSurface && isYouTubeProfileOrAccountCue(textLower, descLower, viewId)) {
-                            isAccountOrProfileSurface = true
+                        if (!isAccountOrProfileSurface) {
+                            if (hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_PROFILE_ACCOUNT_IDS)) {
+                                isAccountOrProfileSurface = true
+                            } else if ((hasText || hasDesc) && isYouTubeProfileOrAccountCue(textLower, descLower, "")) {
+                                isAccountOrProfileSurface = true
+                            }
                         }
-                        if (!isNonShortsSurface && viewId.isNotEmpty() && isYouTubeNonShortsFeedViewId(viewId)) {
+                        if (!isNonShortsSurface && hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_NON_SHORTS_FEED_IDS)) {
                             isNonShortsSurface = true
                         }
                         if (textLower.isNotEmpty() || descLower.isNotEmpty()) {
                             val cue = textLower.ifEmpty { descLower }
-                            val isPlayerTitleNode = viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }
+                            val isPlayerTitleNode = hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_FINGERPRINT_IDS)
                             if (!isPlayerTitleNode && rect.top <= channelHeaderBottomLimit) {
                                 if (!hasChannelSubscriberCue && YOUTUBE_CHANNEL_SUBSCRIBER_REGEX.containsMatchIn(cue)) {
                                     hasChannelSubscriberCue = true
@@ -1221,15 +1655,17 @@ object ReelDetector {
 
                     // Exclude standard 16:9 horizontal YouTube watch page (require upper-player bounds so miniplayer/bottom controls never poison Shorts)
                     if (!isStandardWatchPage) {
-                        val watchIdHit = viewId.isNotEmpty() && YOUTUBE_WATCH_PAGE_IDS.any { viewId.contains(it) }
-                        val watchLabelHit = textLower == "enter fullscreen" || descLower == "enter fullscreen" ||
-                            descLower == "exit fullscreen" || descLower == "minimize player" ||
-                            descLower == "collapse player" || descLower.startsWith("autoplay is ")
+                        val watchIdHit = hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_WATCH_PAGE_IDS)
                         if (watchIdHit) {
                             if (rect.width() > 0 && rect.height() > 0 && rect.bottom <= watchUpperBottomLimit) {
                                 isStandardWatchPage = true
                             }
-                        } else if (watchLabelHit && onscreen) {
+                        } else if (onscreen && (
+                                textLower == "enter fullscreen" || descLower == "enter fullscreen" ||
+                                    descLower == "exit fullscreen" || descLower == "minimize player" ||
+                                    descLower == "collapse player" || descLower.startsWith("autoplay is ")
+                                )
+                        ) {
                             isStandardWatchPage = true
                         }
                     }
@@ -1237,23 +1673,23 @@ object ReelDetector {
                     // Only evaluate player containers, chrome IDs, right-rail actions, pagers, and tokens
                     // when the node is genuinely onscreen and NOT inside nav bars, shelves, carousels, or profile headers.
                     if (!inNonPlayerZone && onscreen) {
-                        if (viewId.isNotEmpty()) {
+                        if (hasViewId) {
                             if (!hasStrongContainer) {
-                                val isStrongCandidate = YOUTUBE_STRONG_CONTAINER_IDS.any { viewId.contains(it) } ||
-                                    YOUTUBE_SIZED_CONTAINER_IDS.any { viewId.contains(it) }
+                                val isStrongCandidate = containsAnyIgnoreCase(viewId, YOUTUBE_STRONG_CONTAINER_IDS) ||
+                                    containsAnyIgnoreCase(viewId, YOUTUBE_SIZED_CONTAINER_IDS)
                                 if (isStrongCandidate &&
                                     visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight)
                                 ) {
                                     hasStrongContainer = true
                                 }
                             }
-                            if (!hasShortsChromeId && YOUTUBE_SHORT_IDS.any { viewId.contains(it) }) {
-                                val isProgressBar = YOUTUBE_PROGRESS_BAR_IDS.any { viewId.contains(it) }
+                            if (!hasShortsChromeId && containsAnyIgnoreCase(viewId, YOUTUBE_SHORT_IDS)) {
+                                val isProgressBar = containsAnyIgnoreCase(viewId, YOUTUBE_PROGRESS_BAR_IDS)
                                 if (isProgressBar) {
                                     hasShortsChromeId = true
                                 } else if (rect.top < bottomChromeCutoff &&
-                                    (!YOUTUBE_STRONG_CONTAINER_IDS.any { viewId.contains(it) } &&
-                                        !YOUTUBE_SIZED_CONTAINER_IDS.any { viewId.contains(it) } ||
+                                    (!containsAnyIgnoreCase(viewId, YOUTUBE_STRONG_CONTAINER_IDS) &&
+                                        !containsAnyIgnoreCase(viewId, YOUTUBE_SIZED_CONTAINER_IDS) ||
                                         visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight))
                                 ) {
                                     hasShortsChromeId = true
@@ -1279,18 +1715,21 @@ object ReelDetector {
 
                         // Skip comments RecyclerView so scrolling comments doesn't become the active Shorts pager,
                         // but never skip an explicit Shorts pager ID.
-                        val isExplicitPagerId = viewId.contains("reel_recycler") || viewId.contains("shorts_pager")
+                        val isExplicitPagerId = hasViewId && (
+                            containsIgnoreCase(viewId, "reel_recycler") ||
+                                containsIgnoreCase(viewId, "shorts_pager")
+                            )
                         val isCommentsContainer = !isExplicitPagerId && (
-                            viewId.contains("comment") ||
-                                viewId.contains("engagement_panel") ||
+                            containsIgnoreCase(viewId, "comment") ||
+                                containsIgnoreCase(viewId, "engagement_panel") ||
                                 descLower == "comments"
                             )
-                        if (!isCommentsContainer && (isExplicitPagerId || nodeClass.contains("viewpager") || nodeClass.contains("recyclerview"))) {
+                        if (!isCommentsContainer && (isExplicitPagerId || isViewPagerClass || isRecyclerViewClass)) {
                             if (visibleIntersectionMeets(rect, screenWidthPx, screenHeightPx, minPagerWidth, minPagerHeight)) {
                                 foundFullScreenPager = true
                                 val priority = when {
                                     isExplicitPagerId -> 3
-                                    nodeClass.contains("viewpager") -> 2
+                                    isViewPagerClass -> 2
                                     else -> 1
                                 }
                                 if (priority > bestPagerPriority) {
@@ -1302,7 +1741,7 @@ object ReelDetector {
                         }
 
                         if (rawText.isNotEmpty() || rawDesc.isNotEmpty()) {
-                            val isPriorityNode = viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }
+                            val isPriorityNode = hasViewId && containsAnyIgnoreCase(viewId, YOUTUBE_FINGERPRINT_IDS)
                             val hasAtHandle = rawText.contains("@") || rawDesc.contains("@")
                             if (rect.bottom > 0 && rect.top < screenBottomLimit) {
                                 if (isPriorityNode || hasAtHandle) {
@@ -1622,23 +2061,25 @@ object ReelDetector {
                     visited++
                     if (node !== pageRoot && !node.isVisibleToUser) continue
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    if (viewId.isNotEmpty() && isYouTubeNonPlayerZoneViewId(viewId)) continue
+                    val viewId: String? = node.viewIdResourceName
+                    if (!viewId.isNullOrEmpty() && containsAnyIgnoreCase(viewId, YOUTUBE_NON_PLAYER_ZONE_IDS)) continue
 
-                    val text = node.text?.toString()?.trim().orEmpty()
-                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                    if (text.isNotEmpty() || desc.isNotEmpty()) {
-                        val isPriority = (viewId.isNotEmpty() && YOUTUBE_FINGERPRINT_IDS.any { viewId.contains(it) }) ||
-                            text.contains("@") || desc.contains("@")
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
+                    if (hasText || hasDesc) {
+                        val isPriority = (!viewId.isNullOrEmpty() && containsAnyIgnoreCase(viewId, YOUTUBE_FINGERPRINT_IDS)) ||
+                            containsIgnoreCase(textCs, "@") || containsIgnoreCase(descCs, "@")
                         node.getBoundsInScreen(rect)
                         if (isPriority) {
                             if (rect.bottom > 0 && rect.top < screenHeightPx) {
-                                if (text.length in 2..160) priorityOut.add(text)
-                                if (desc.length in 2..160) priorityOut.add(desc)
+                                if (hasText && trimmedLength(textCs) in 2..160) priorityOut.add(textCs!!.toString().trim())
+                                if (hasDesc && trimmedLength(descCs) in 2..160) priorityOut.add(descCs!!.toString().trim())
                             }
                         } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
-                            if (text.length in 3..140) fallbackOut.add(text)
-                            if (desc.length in 4..140) fallbackOut.add(desc)
+                            if (hasText && trimmedLength(textCs) in 3..140) fallbackOut.add(textCs!!.toString().trim())
+                            if (hasDesc && trimmedLength(descCs) in 4..140) fallbackOut.add(descCs!!.toString().trim())
                         }
                     }
                     val n = node.childCount.coerceAtMost(40)
@@ -1770,10 +2211,10 @@ object ReelDetector {
 
                 val winner = bestChild ?: return null
 
-                val cls = winner.className?.toString()?.lowercase().orEmpty()
+                val cls: CharSequence? = winner.className
                 val isInnerPager = visibleFullWidthCount == 1 &&
                     bestCov >= 0.90f &&
-                    (cls.contains("recyclerview") || cls.contains("viewpager"))
+                    (containsIgnoreCase(cls, "recyclerview") || containsIgnoreCase(cls, "viewpager"))
                 if (isInnerPager) {
                     container = winner
                     winner.getBoundsInScreen(containerRect)
@@ -1817,22 +2258,24 @@ object ReelDetector {
                     visited++
                     if (node !== pageRoot && !node.isVisibleToUser) continue
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    val text = node.text?.toString()?.trim().orEmpty()
-                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                    if (text.isNotEmpty() || desc.isNotEmpty()) {
+                    val viewId: String? = node.viewIdResourceName
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
+                    if (hasText || hasDesc) {
                         val isPriority = fingerprintIds.isNotEmpty() &&
-                            viewId.isNotEmpty() &&
-                            fingerprintIds.any { viewId.contains(it) }
+                            !viewId.isNullOrEmpty() &&
+                            containsAnyIgnoreCase(viewId, fingerprintIds)
                         node.getBoundsInScreen(rect)
                         if (isPriority) {
                             if (rect.bottom > 0 && rect.top < screenHeightPx) {
-                                if (text.length in 2..160) priorityOut.add(text)
-                                if (desc.length in 2..160) priorityOut.add(desc)
+                                if (hasText && trimmedLength(textCs) in 2..160) priorityOut.add(textCs!!.toString().trim())
+                                if (hasDesc && trimmedLength(descCs) in 2..160) priorityOut.add(descCs!!.toString().trim())
                             }
                         } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
-                            if (text.length in 3..120) fallbackOut.add(text)
-                            if (desc.length in 4..120) fallbackOut.add(desc)
+                            if (hasText && trimmedLength(textCs) in 3..120) fallbackOut.add(textCs!!.toString().trim())
+                            if (hasDesc && trimmedLength(descCs) in 4..120) fallbackOut.add(descCs!!.toString().trim())
                         }
                     }
                     val n = node.childCount.coerceAtMost(20)
@@ -1878,15 +2321,18 @@ object ReelDetector {
     ): Boolean = inspect(platform, root, className, screenHeightPx, screenWidthPx).inViewer
 
     internal fun isInstagramStoryClass(classNameLower: String): Boolean =
-        classNameLower.contains("reelviewer") ||
-            classNameLower.contains("reelviewactivity") ||
-            classNameLower.contains("reelviewfragment") ||
-            classNameLower.contains("storyviewer") ||
-            classNameLower.contains("storiesviewer") ||
-            classNameLower.contains("showreel") ||
-            classNameLower.contains("storiesactivity") ||
-            classNameLower.contains("storyactivity") ||
-            classNameLower.contains("highlightviewer")
+        isInstagramStoryClassCharSeq(classNameLower)
+
+    private fun isInstagramStoryClassCharSeq(className: CharSequence?): Boolean =
+        containsIgnoreCase(className, "reelviewer") ||
+            containsIgnoreCase(className, "reelviewactivity") ||
+            containsIgnoreCase(className, "reelviewfragment") ||
+            containsIgnoreCase(className, "storyviewer") ||
+            containsIgnoreCase(className, "storiesviewer") ||
+            containsIgnoreCase(className, "showreel") ||
+            containsIgnoreCase(className, "storiesactivity") ||
+            containsIgnoreCase(className, "storyactivity") ||
+            containsIgnoreCase(className, "highlightviewer")
 
     /**
      * Semantic + geometry fallback so Instagram Stories are excluded even when Instagram
@@ -1933,17 +2379,31 @@ object ReelDetector {
         heightPx: Int,
         screenHeightPx: Int,
         screenWidthPx: Int
+    ): Boolean = isInstagramHardStoryUiCueCharSeq(
+        textCs = textLower,
+        descCs = descLower,
+        isProgressLike = isProgressLike,
+        topPx = topPx,
+        bottomPx = bottomPx,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        screenHeightPx = screenHeightPx,
+        screenWidthPx = screenWidthPx
+    )
+
+    private fun isInstagramHardStoryUiCueCharSeq(
+        textCs: CharSequence?,
+        descCs: CharSequence?,
+        isProgressLike: Boolean,
+        topPx: Int,
+        bottomPx: Int,
+        widthPx: Int,
+        heightPx: Int,
+        screenHeightPx: Int,
+        screenWidthPx: Int
     ): Boolean {
         if (screenHeightPx <= 0) return false
-        val anyGlobalCue = listOf(textLower, descLower).any { s ->
-            s.contains("pause story") ||
-                s.contains("next story") ||
-                s.contains("previous story") ||
-                s.contains("mute story") ||
-                s.contains("unmute story") ||
-                s.contains("stop watching story")
-        }
-        if (anyGlobalCue) return true
+        if (hasHardStoryTextCue(textCs) || hasHardStoryTextCue(descCs)) return true
 
         // Stories ALWAYS have a thin horizontal progress bar across the top; Reels puts it at the bottom.
         if (isProgressLike && screenWidthPx > 0 &&
@@ -1956,27 +2416,44 @@ object ReelDetector {
 
         // Story-only bottom actions
         if (topPx >= (screenHeightPx * 0.70f).toInt()) {
-            if (listOf(textLower, descLower).any { it == "add to your story" || it == "share to story" }) {
+            if (hasHardStoryBottomActionCue(textCs) || hasHardStoryBottomActionCue(descCs)) {
                 return true
             }
         }
 
         // Top Story header markers
         if (topPx <= (screenHeightPx * 0.18f).toInt()) {
-            val headerCandidates = listOf(textLower, descLower)
-            if (headerCandidates.any {
-                    it == "your story" ||
-                        it == "close friends" ||
-                        it.startsWith("story of ") ||
-                        it == "sponsored story" ||
-                        it == "add to highlight"
-                }
-            ) {
+            if (hasHardStoryHeaderCue(textCs) || hasHardStoryHeaderCue(descCs)) {
                 return true
             }
         }
 
         return false
+    }
+
+    private fun hasHardStoryTextCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return containsIgnoreCase(cs, "pause story") ||
+            containsIgnoreCase(cs, "next story") ||
+            containsIgnoreCase(cs, "previous story") ||
+            containsIgnoreCase(cs, "mute story") ||
+            containsIgnoreCase(cs, "unmute story") ||
+            containsIgnoreCase(cs, "stop watching story")
+    }
+
+    private fun hasHardStoryBottomActionCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "add to your story") ||
+            equalsTrimmedIgnoreCase(cs, "share to story")
+    }
+
+    private fun hasHardStoryHeaderCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "your story") ||
+            equalsTrimmedIgnoreCase(cs, "close friends") ||
+            startsWithTrimmedIgnoreCase(cs, "story of ") ||
+            equalsTrimmedIgnoreCase(cs, "sponsored story") ||
+            equalsTrimmedIgnoreCase(cs, "add to highlight")
     }
 
     internal fun isInstagramBottomReplyUiCue(
@@ -1986,24 +2463,60 @@ object ReelDetector {
         isEditText: Boolean,
         topPx: Int,
         screenHeightPx: Int
+    ): Boolean = isInstagramBottomReplyUiCueCharSeq(
+        textCs = textLower,
+        descCs = descLower,
+        hintCs = hintLower,
+        isEditText = isEditText,
+        topPx = topPx,
+        screenHeightPx = screenHeightPx
+    )
+
+    private fun isInstagramBottomReplyUiCueCharSeq(
+        textCs: CharSequence?,
+        descCs: CharSequence?,
+        hintCs: CharSequence?,
+        isEditText: Boolean,
+        topPx: Int,
+        screenHeightPx: Int
     ): Boolean {
         if (screenHeightPx <= 0 || topPx < (screenHeightPx * 0.70f).toInt()) return false
-        val replyCandidates = listOf(textLower, descLower, hintLower)
-        if (isEditText && replyCandidates.any { it.contains("send message") || it.contains("reply") }) {
+        if (isEditText && (
+                hasBottomReplyEditTextCue(textCs) ||
+                    hasBottomReplyEditTextCue(descCs) ||
+                    hasBottomReplyEditTextCue(hintCs)
+                )
+        ) {
             return true
         }
-        return replyCandidates.any {
-            it == "send message" ||
-                it.startsWith("send message ") ||
-                it.startsWith("reply to ")
-        }
+        return hasBottomReplyLabelCue(textCs) ||
+            hasBottomReplyLabelCue(descCs) ||
+            hasBottomReplyLabelCue(hintCs)
+    }
+
+    private fun hasBottomReplyEditTextCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return containsIgnoreCase(cs, "send message") || containsIgnoreCase(cs, "reply")
+    }
+
+    private fun hasBottomReplyLabelCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "send message") ||
+            startsWithTrimmedIgnoreCase(cs, "send message ") ||
+            startsWithTrimmedIgnoreCase(cs, "reply to ")
     }
 
     internal fun isInstagramHardStoryViewId(viewIdLower: String): Boolean =
-        INSTAGRAM_HARD_STORY_VIEWER_IDS.any { viewIdLower.contains(it) }
+        isInstagramHardStoryViewIdCharSeq(viewIdLower)
+
+    private fun isInstagramHardStoryViewIdCharSeq(viewId: CharSequence?): Boolean =
+        containsAnyIgnoreCase(viewId, INSTAGRAM_HARD_STORY_VIEWER_IDS)
 
     internal fun isInstagramReplyComposerViewId(viewIdLower: String): Boolean =
-        INSTAGRAM_REPLY_COMPOSER_IDS.any { viewIdLower.contains(it) }
+        isInstagramReplyComposerViewIdCharSeq(viewIdLower)
+
+    private fun isInstagramReplyComposerViewIdCharSeq(viewId: CharSequence?): Boolean =
+        containsAnyIgnoreCase(viewId, INSTAGRAM_REPLY_COMPOSER_IDS)
 
     internal fun isInstagramStoryViewId(viewIdLower: String): Boolean =
         INSTAGRAM_STORY_VIEWER_IDS.any { viewIdLower.contains(it) }
@@ -2047,6 +2560,7 @@ object ReelDetector {
     private const val IG_FLAG_SMALL_CLICKABLE_BTN = 2
 
     private class InstagramExclusionState {
+        var hasHardStoryCue = false
         var hasAdViewId = false
         var hasSponsoredLabel = false
         var hasAdCta = false
@@ -2086,7 +2600,8 @@ object ReelDetector {
         screenWidthPx: Int,
         bottomChromeCutoff: Int,
         priorityOut: LinkedHashSet<String>,
-        fallbackOut: LinkedHashSet<String>
+        fallbackOut: LinkedHashSet<String>,
+        checkHardStory: Boolean = false
     ): InstagramExclusionState {
         val state = InstagramExclusionState()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -2103,37 +2618,89 @@ object ReelDetector {
                     visited++
                     if (node !== pageRoot && !node.isVisibleToUser) continue
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    val nodeClass = node.className?.toString()?.lowercase().orEmpty()
-                    val text = node.text?.toString()?.trim().orEmpty()
-                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val viewId: String? = node.viewIdResourceName
+                    val hasViewId = !viewId.isNullOrEmpty()
+                    val nodeClass: CharSequence? = node.className
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
                     node.getBoundsInScreen(rect)
+
+                    if (checkHardStory) {
+                        if (hasViewId && isInstagramHardStoryViewIdCharSeq(viewId)) {
+                            state.hasHardStoryCue = true
+                            return state
+                        }
+                        val isProgressLike = containsIgnoreCase(nodeClass, "progressbar") || containsIgnoreCase(viewId, "progress")
+                        if ((hasText || hasDesc || isProgressLike) &&
+                            isInstagramHardStoryUiCueCharSeq(
+                                textCs = textCs,
+                                descCs = descCs,
+                                isProgressLike = isProgressLike,
+                                topPx = rect.top,
+                                bottomPx = rect.bottom,
+                                widthPx = rect.width(),
+                                heightPx = rect.height(),
+                                screenHeightPx = screenHeightPx,
+                                screenWidthPx = screenWidthPx
+                            )
+                        ) {
+                            state.hasHardStoryCue = true
+                            return state
+                        }
+                    }
+
+                    val visibleInY = screenHeightPx <= 0 || (rect.bottom > 0 && rect.top < screenHeightPx)
+                    val visibleInX = screenWidthPx <= 0 || (rect.right > 0 && rect.left < screenWidthPx)
+                    var rawText: String? = null
+                    var rawDesc: String? = null
+                    var textLower = ""
+                    var descLower = ""
+                    if (visibleInY && visibleInX && (hasText || hasDesc)) {
+                        if (hasText) {
+                            rawText = textCs!!.toString().trim()
+                            textLower = rawText.lowercase()
+                        }
+                        if (hasDesc) {
+                            rawDesc = descCs!!.toString().trim()
+                            descLower = rawDesc.lowercase()
+                        }
+                    }
 
                     val childFlags = updateInstagramExclusionState(
                         state = state,
                         node = node,
-                        viewIdLower = viewId,
-                        nodeClassLower = nodeClass,
-                        textLower = text.lowercase(),
-                        descLower = desc.lowercase(),
+                        viewId = viewId,
+                        nodeClass = nodeClass,
+                        textLower = textLower,
+                        descLower = descLower,
                         rect = rect,
                         screenHeightPx = screenHeightPx,
                         screenWidthPx = screenWidthPx,
                         ancestorFlags = ancestorFlags
                     )
 
-                    if (text.isNotEmpty() || desc.isNotEmpty()) {
+                    if (hasText || hasDesc) {
                         val isPriority = fingerprintIds.isNotEmpty() &&
-                            viewId.isNotEmpty() &&
-                            fingerprintIds.any { viewId.contains(it) }
+                            hasViewId &&
+                            containsAnyIgnoreCase(viewId, fingerprintIds)
                         if (isPriority) {
                             if (rect.bottom > 0 && rect.top < screenHeightPx) {
-                                if (text.length in 2..160) priorityOut.add(text)
-                                if (desc.length in 2..160) priorityOut.add(desc)
+                                if (hasText && trimmedLength(textCs) in 2..160) {
+                                    priorityOut.add(rawText ?: textCs!!.toString().trim())
+                                }
+                                if (hasDesc && trimmedLength(descCs) in 2..160) {
+                                    priorityOut.add(rawDesc ?: descCs!!.toString().trim())
+                                }
                             }
                         } else if (rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx) {
-                            if (text.length in 3..120) fallbackOut.add(text)
-                            if (desc.length in 4..120) fallbackOut.add(desc)
+                            if (hasText && trimmedLength(textCs) in 3..120) {
+                                fallbackOut.add(rawText ?: textCs!!.toString().trim())
+                            }
+                            if (hasDesc && trimmedLength(descCs) in 4..120) {
+                                fallbackOut.add(rawDesc ?: descCs!!.toString().trim())
+                            }
                         }
                     }
 
@@ -2157,8 +2724,8 @@ object ReelDetector {
     private fun updateInstagramExclusionState(
         state: InstagramExclusionState,
         node: AccessibilityNodeInfo,
-        viewIdLower: String,
-        nodeClassLower: String,
+        viewId: CharSequence?,
+        nodeClass: CharSequence?,
         textLower: String,
         descLower: String,
         rect: Rect,
@@ -2187,31 +2754,32 @@ object ReelDetector {
         }
         if (!visibleInY || !visibleInX) return nextFlags
 
-        if (viewIdLower.isNotEmpty()) {
-            if (!state.hasAdViewId && isInstagramAdViewId(viewIdLower)) {
+        val hasViewId = !viewId.isNullOrEmpty()
+        if (hasViewId) {
+            if (!state.hasAdViewId && isInstagramAdViewIdCharSeq(viewId)) {
                 state.hasAdViewId = true
             }
-            if (!state.hasSuggestionViewId && isInstagramSuggestionViewId(viewIdLower)) {
+            if (!state.hasSuggestionViewId && isInstagramSuggestionViewIdCharSeq(viewId)) {
                 state.hasSuggestionViewId = true
             }
-            if (!state.hasReelUfiAction && isInstagramReelUfiViewId(viewIdLower)) {
+            if (!state.hasReelUfiAction && isInstagramReelUfiViewIdCharSeq(viewId)) {
                 state.hasReelUfiAction = true
             }
         }
 
         if (textLower.isEmpty() && descLower.isEmpty()) return nextFlags
 
-        val isButtonClass = nodeClassLower.contains("button")
+        val isButtonClass = containsIgnoreCase(nodeClass, "button")
         val inWideBtn = (ancestorFlags and IG_FLAG_WIDE_CLICKABLE_BTN) != 0
         val inSmallBtn = (ancestorFlags and IG_FLAG_SMALL_CLICKABLE_BTN) != 0
 
-        if (!state.hasSponsoredLabel && isInstagramSponsoredLabel(textLower, descLower, viewIdLower)) {
+        if (!state.hasSponsoredLabel && isInstagramSponsoredLabelCharSeq(textLower, descLower, viewId)) {
             state.hasSponsoredLabel = true
         }
-        if (!state.hasAdCta && isInstagramAdCtaCue(
+        if (!state.hasAdCta && isInstagramAdCtaCueCharSeq(
                 textLower = textLower,
                 descLower = descLower,
-                viewIdLower = viewIdLower,
+                viewId = viewId,
                 isButtonLike = isButtonClass || isClickable || inWideBtn,
                 topPx = rect.top,
                 bottomPx = rect.bottom,
@@ -2223,45 +2791,17 @@ object ReelDetector {
             state.hasAdCta = true
         }
 
-        val isCaptionOrComment = viewIdLower.contains("caption") || viewIdLower.contains("comment")
+        val isCaptionOrComment = containsIgnoreCase(viewId, "caption") || containsIgnoreCase(viewId, "comment")
         if (!isCaptionOrComment) {
-            val isTabNode = viewIdLower.contains("_tab") || viewIdLower.contains("tab_")
+            val isTabNode = containsIgnoreCase(viewId, "_tab") || containsIgnoreCase(viewId, "tab_")
             if (!isTabNode) {
-                for (candidate in listOf(textLower, descLower)) {
-                    if (candidate.isEmpty()) continue
-                    if (!state.hasSuggestionStrongHeader && isInstagramSuggestionHeader(candidate)) {
-                        state.hasSuggestionStrongHeader = true
-                    }
-                    if (!state.hasSuggestedForYouCue &&
-                        (candidate == "suggested for you" || candidate == "suggested accounts for you" ||
-                            candidate.startsWith("suggested for you ·") || candidate.startsWith("suggested for you •"))
-                    ) {
-                        state.hasSuggestedForYouCue = true
-                    }
-                    if (!state.hasSeeAllCue && (candidate == "see all" || candidate == "see all suggestions")) {
-                        state.hasSeeAllCue = true
-                    }
-                    if (!state.hasFollowSuggestionContext && (
-                            candidate.startsWith("followed by ") ||
-                                candidate == "follows you" ||
-                                candidate == "new to instagram" ||
-                                candidate.contains("mutual friend") ||
-                                candidate.startsWith("suggested because") ||
-                                candidate.startsWith("similar to ") ||
-                                candidate == "in your contacts"
-                            )
-                    ) {
-                        state.hasFollowSuggestionContext = true
-                    }
-                    if (!state.hasReelUfiAction && isInstagramReelUfiLabel(candidate)) {
-                        state.hasReelUfiAction = true
-                    }
-                }
+                if (textLower.isNotEmpty()) updateInstagramCandidateState(state, textLower)
+                if (descLower.isNotEmpty()) updateInstagramCandidateState(state, descLower)
             }
             val isFollowBtnLike = isButtonClass || isClickable || inSmallBtn ||
-                viewIdLower.contains("follow_button") || viewIdLower.contains("follow_btn")
+                containsIgnoreCase(viewId, "follow_button") || containsIgnoreCase(viewId, "follow_btn")
             if (isFollowBtnLike && !isTabNode &&
-                isInstagramFollowButtonCue(textLower, descLower, viewIdLower) &&
+                isInstagramFollowButtonCueCharSeq(textLower, descLower, viewId) &&
                 rect.width() > 0 && rect.height() > 0
             ) {
                 state.recordFollowButton(rect.centerX(), rect.centerY())
@@ -2270,41 +2810,91 @@ object ReelDetector {
         return nextFlags
     }
 
-    internal fun isInstagramAdViewId(viewIdLower: String): Boolean {
-        val idName = viewIdLower.substringAfter(":id/")
-        return INSTAGRAM_AD_VIEW_ID_REGEX.containsMatchIn(idName)
+    private fun updateInstagramCandidateState(state: InstagramExclusionState, candidate: String) {
+        if (!state.hasSuggestionStrongHeader && isInstagramSuggestionHeader(candidate)) {
+            state.hasSuggestionStrongHeader = true
+        }
+        if (!state.hasSuggestedForYouCue &&
+            (candidate == "suggested for you" || candidate == "suggested accounts for you" ||
+                candidate.startsWith("suggested for you ·") || candidate.startsWith("suggested for you •"))
+        ) {
+            state.hasSuggestedForYouCue = true
+        }
+        if (!state.hasSeeAllCue && (candidate == "see all" || candidate == "see all suggestions")) {
+            state.hasSeeAllCue = true
+        }
+        if (!state.hasFollowSuggestionContext && (
+                candidate.startsWith("followed by ") ||
+                    candidate == "follows you" ||
+                    candidate == "new to instagram" ||
+                    candidate.contains("mutual friend") ||
+                    candidate.startsWith("suggested because") ||
+                    candidate.startsWith("similar to ") ||
+                    candidate == "in your contacts"
+                )
+        ) {
+            state.hasFollowSuggestionContext = true
+        }
+        if (!state.hasReelUfiAction && isInstagramReelUfiLabel(candidate)) {
+            state.hasReelUfiAction = true
+        }
     }
 
-    internal fun isInstagramSuggestionViewId(viewIdLower: String): Boolean {
-        val idName = viewIdLower.substringAfter(":id/")
-        return INSTAGRAM_SUGGESTION_VIEW_IDS.any { idName.contains(it) }
+    internal fun isInstagramAdViewId(viewIdLower: String): Boolean =
+        isInstagramAdViewIdCharSeq(viewIdLower)
+
+    private fun isInstagramAdViewIdCharSeq(viewId: CharSequence?): Boolean {
+        if (viewId.isNullOrEmpty()) return false
+        if (!containsIgnoreCase(viewId, "ad") && !containsIgnoreCase(viewId, "sponsored")) {
+            return false
+        }
+        val start = idNameStartIndex(viewId)
+        val sub = if (start > 0) viewId.subSequence(start, viewId.length) else viewId
+        return INSTAGRAM_AD_VIEW_ID_REGEX.containsMatchIn(sub)
+    }
+
+    internal fun isInstagramSuggestionViewId(viewIdLower: String): Boolean =
+        isInstagramSuggestionViewIdCharSeq(viewIdLower)
+
+    private fun isInstagramSuggestionViewIdCharSeq(viewId: CharSequence?): Boolean {
+        if (viewId.isNullOrEmpty()) return false
+        val start = idNameStartIndex(viewId)
+        return containsAnyIgnoreCase(viewId, INSTAGRAM_SUGGESTION_VIEW_IDS, start)
     }
 
     internal fun isInstagramSponsoredLabel(
         textLower: String,
         descLower: String,
         viewIdLower: String
+    ): Boolean = isInstagramSponsoredLabelCharSeq(textLower, descLower, viewIdLower)
+
+    private fun isInstagramSponsoredLabelCharSeq(
+        textLower: String,
+        descLower: String,
+        viewId: CharSequence?
     ): Boolean {
-        if (viewIdLower.contains("caption") || viewIdLower.contains("comment")) return false
-        for (raw in listOf(textLower, descLower)) {
-            val s = raw.trim()
-            if (s.isEmpty() || s.length > 80) continue
-            if (s.contains("not sponsored") ||
-                s.contains("isn't sponsored") ||
-                s.contains("isnt sponsored") ||
-                s.contains("never sponsored") ||
-                s.contains("no sponsored") ||
-                s.contains("unsponsored") ||
-                s.contains("un-sponsored") ||
-                s.contains("paid partnership")
-            ) {
-                continue
-            }
-            if (s in INSTAGRAM_AD_EXACT_LABELS) return true
-            if (INSTAGRAM_SPONSORED_PREFIX_REGEX.matches(s)) return true
-            if (INSTAGRAM_SPONSORED_SUFFIX_REGEX.matches(s)) return true
-            if (INSTAGRAM_AD_PREFIX_REGEX.matches(s)) return true
+        if (containsIgnoreCase(viewId, "caption") || containsIgnoreCase(viewId, "comment")) return false
+        return matchesSponsoredLabel(textLower) || matchesSponsoredLabel(descLower)
+    }
+
+    private fun matchesSponsoredLabel(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty() || s.length > 80) return false
+        if (s.contains("not sponsored") ||
+            s.contains("isn't sponsored") ||
+            s.contains("isnt sponsored") ||
+            s.contains("never sponsored") ||
+            s.contains("no sponsored") ||
+            s.contains("unsponsored") ||
+            s.contains("un-sponsored") ||
+            s.contains("paid partnership")
+        ) {
+            return false
         }
+        if (s in INSTAGRAM_AD_EXACT_LABELS) return true
+        if (INSTAGRAM_SPONSORED_PREFIX_REGEX.matches(s)) return true
+        if (INSTAGRAM_SPONSORED_SUFFIX_REGEX.matches(s)) return true
+        if (INSTAGRAM_AD_PREFIX_REGEX.matches(s)) return true
         return false
     }
 
@@ -2318,22 +2908,46 @@ object ReelDetector {
         widthPx: Int,
         screenHeightPx: Int,
         screenWidthPx: Int
+    ): Boolean = isInstagramAdCtaCueCharSeq(
+        textLower = textLower,
+        descLower = descLower,
+        viewId = viewIdLower,
+        isButtonLike = isButtonLike,
+        topPx = topPx,
+        bottomPx = bottomPx,
+        widthPx = widthPx,
+        screenHeightPx = screenHeightPx,
+        screenWidthPx = screenWidthPx
+    )
+
+    private fun isInstagramAdCtaCueCharSeq(
+        textLower: String,
+        descLower: String,
+        viewId: CharSequence?,
+        isButtonLike: Boolean,
+        topPx: Int,
+        bottomPx: Int,
+        widthPx: Int,
+        screenHeightPx: Int,
+        screenWidthPx: Int
     ): Boolean {
-        if (viewIdLower.contains("caption") || viewIdLower.contains("comment")) return false
+        if (containsIgnoreCase(viewId, "caption") || containsIgnoreCase(viewId, "comment")) return false
         if (screenHeightPx > 0 && (topPx < (screenHeightPx * 0.42f).toInt() || bottomPx > (screenHeightPx * 0.96f).toInt())) {
             return false
         }
         val wideEnough = screenWidthPx > 0 && widthPx >= (screenWidthPx * 0.40f).toInt()
         if (!isButtonLike && !wideEnough) return false
-        for (raw in listOf(textLower, descLower)) {
-            val cleaned = raw.trim()
-                .removeSuffix(", button")
-                .removeSuffix(". button")
-                .removeSuffix(" button")
-                .trim()
-            if (cleaned in INSTAGRAM_AD_CTA_EXACT) return true
-        }
-        return false
+        return matchesAdCtaExact(textLower) || matchesAdCtaExact(descLower)
+    }
+
+    private fun matchesAdCtaExact(raw: String): Boolean {
+        if (raw.isEmpty()) return false
+        val cleaned = raw.trim()
+            .removeSuffix(", button")
+            .removeSuffix(". button")
+            .removeSuffix(" button")
+            .trim()
+        return cleaned in INSTAGRAM_AD_CTA_EXACT
     }
 
     internal fun isInstagramSuggestionHeader(candidateLower: String): Boolean {
@@ -2348,33 +2962,45 @@ object ReelDetector {
         textLower: String,
         descLower: String,
         viewIdLower: String
+    ): Boolean = isInstagramFollowButtonCueCharSeq(textLower, descLower, viewIdLower)
+
+    private fun isInstagramFollowButtonCueCharSeq(
+        textLower: String,
+        descLower: String,
+        viewId: CharSequence?
     ): Boolean {
-        if (viewIdLower.contains("caption") || viewIdLower.contains("comment") || viewIdLower.contains("tab")) {
+        if (containsIgnoreCase(viewId, "caption") ||
+            containsIgnoreCase(viewId, "comment") ||
+            containsIgnoreCase(viewId, "tab")
+        ) {
             return false
         }
-        for (raw in listOf(textLower, descLower)) {
-            val cleaned = raw.trim()
-                .removeSuffix(", button")
-                .removeSuffix(". button")
-                .removeSuffix(" button")
-                .trim()
-            if (cleaned == "follow" || cleaned == "follow back") return true
-            if (INSTAGRAM_FOLLOW_USER_REGEX.matches(cleaned)) {
-                val target = cleaned.removePrefix("follow").trim().removePrefix("@")
-                if (target !in INSTAGRAM_FOLLOW_STOP_TARGETS) return true
-            }
+        return matchesFollowButton(textLower) || matchesFollowButton(descLower)
+    }
+
+    private fun matchesFollowButton(raw: String): Boolean {
+        if (raw.isEmpty()) return false
+        val cleaned = raw.trim()
+            .removeSuffix(", button")
+            .removeSuffix(". button")
+            .removeSuffix(" button")
+            .trim()
+        if (cleaned == "follow" || cleaned == "follow back") return true
+        if (INSTAGRAM_FOLLOW_USER_REGEX.matches(cleaned)) {
+            val target = cleaned.removePrefix("follow").trim().removePrefix("@")
+            if (target !in INSTAGRAM_FOLLOW_STOP_TARGETS) return true
         }
         return false
     }
 
-    private fun isInstagramReelUfiViewId(viewIdLower: String): Boolean =
-        viewIdLower.contains("clips_ufi") ||
-            viewIdLower.contains("clips_caption") ||
-            viewIdLower.contains("clips_audio") ||
-            viewIdLower.contains("clips_music") ||
-            viewIdLower.contains("clips_like") ||
-            viewIdLower.contains("clips_comment") ||
-            viewIdLower.contains("clips_share")
+    private fun isInstagramReelUfiViewIdCharSeq(viewId: CharSequence?): Boolean =
+        containsIgnoreCase(viewId, "clips_ufi") ||
+            containsIgnoreCase(viewId, "clips_caption") ||
+            containsIgnoreCase(viewId, "clips_audio") ||
+            containsIgnoreCase(viewId, "clips_music") ||
+            containsIgnoreCase(viewId, "clips_like") ||
+            containsIgnoreCase(viewId, "clips_comment") ||
+            containsIgnoreCase(viewId, "clips_share")
 
     private fun isInstagramReelUfiLabel(candidateLower: String): Boolean =
         candidateLower == "like" ||
@@ -2434,7 +3060,7 @@ object ReelDetector {
     }
 
     internal fun isMessengerPackage(packageName: String): Boolean =
-        packageName.lowercase() in MESSENGER_PACKAGES
+        MESSENGER_PACKAGES.any { equalsIgnoreCase(packageName, it) }
 
     /**
      * Dedicated detector for Reels opened directly inside Facebook Messenger (com.facebook.orca /
@@ -2450,15 +3076,17 @@ object ReelDetector {
         if (screenWidthPx > 0 && screenHeightPx > 0 && screenWidthPx > screenHeightPx) {
             return ReelSnapshot(inViewer = false)
         }
-        val cls = className.orEmpty().lowercase()
-        val classHintMatch = cls.contains("reelsviewer") ||
-            cls.contains("fbshorts") ||
-            cls.contains("shortformvideo") ||
-            cls.contains("reelsactivity") ||
-            cls.contains("clipsviewer")
+        val classHintMatch = containsIgnoreCase(className, "reelsviewer") ||
+            containsIgnoreCase(className, "fbshorts") ||
+            containsIgnoreCase(className, "shortformvideo") ||
+            containsIgnoreCase(className, "reelsactivity") ||
+            containsIgnoreCase(className, "clipsviewer")
 
-        if (cls.contains("montage") || cls.contains("storyviewer") || cls.contains("storiesviewer") ||
-            cls.contains("incall") || cls.contains("callactivity")
+        if (containsIgnoreCase(className, "montage") ||
+            containsIgnoreCase(className, "storyviewer") ||
+            containsIgnoreCase(className, "storiesviewer") ||
+            containsIgnoreCase(className, "incall") ||
+            containsIgnoreCase(className, "callactivity")
         ) {
             return ReelSnapshot(inViewer = false)
         }
@@ -2490,6 +3118,7 @@ object ReelDetector {
         val rightRailLeftCutoff = if (screenWidthPx > 0) (screenWidthPx * 0.65f).toInt() else 0
         val rightRailTopCutoff = (screenHeightPx * 0.25f).toInt()
         val bottomChromeCutoff = (screenHeightPx * 0.94f).toInt()
+        val bottomComposerCutoff = (screenHeightPx * 0.70f).toInt()
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         val acquiredNodes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -2506,40 +3135,32 @@ object ReelDetector {
                     visited++
                     if (node !== root && !node.isVisibleToUser) continue
 
-                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-                    val nodeClass = node.className?.toString()?.lowercase().orEmpty()
-                    val rawText = node.text?.toString()?.trim().orEmpty()
-                    val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
-                    val rawHint = node.hintText?.toString()?.trim().orEmpty()
-                    val textLower = rawText.lowercase()
-                    val descLower = rawDesc.lowercase()
-                    val hintLower = rawHint.lowercase()
+                    val viewId: String? = node.viewIdResourceName
+                    val hasViewId = !viewId.isNullOrEmpty()
+                    val nodeClass: CharSequence? = node.className
+                    val textCs: CharSequence? = node.text
+                    val descCs: CharSequence? = node.contentDescription
+                    val hasText = !isNullOrBlankCharSeq(textCs)
+                    val hasDesc = !isNullOrBlankCharSeq(descCs)
                     node.getBoundsInScreen(rect)
 
                     // Reject Messenger chats, inbox, calls, and Stories (montage)
-                    if (viewId.isNotEmpty() && MESSENGER_CHAT_OR_STORY_IDS.any { viewId.contains(it) }) {
+                    if (hasViewId && containsAnyIgnoreCase(viewId, MESSENGER_CHAT_OR_STORY_IDS)) {
                         isChatOrStory = true
                         return ReelSnapshot(inViewer = false)
                     }
-                    val isEditText = nodeClass.contains("edittext")
-                    if (isEditText && rect.top >= (screenHeightPx * 0.70f).toInt()) {
-                        val cues = listOf(textLower, descLower, hintLower)
-                        if (cues.any {
-                                it == "aa" ||
-                                    it == "message" ||
-                                    it == "message..." ||
-                                    it.startsWith("type a message") ||
-                                    it.startsWith("write a message") ||
-                                    it.startsWith("send message") ||
-                                    it.startsWith("send a message") ||
-                                    it.startsWith("reply")
-                            }
+                    val isEditText = containsIgnoreCase(nodeClass, "edittext")
+                    if (isEditText && rect.top >= bottomComposerCutoff) {
+                        val hintCs = node.hintText
+                        if (isMessengerComposerCue(textCs) ||
+                            isMessengerComposerCue(descCs) ||
+                            isMessengerComposerCue(hintCs)
                         ) {
                             isChatOrStory = true
                             return ReelSnapshot(inViewer = false)
                         }
                     }
-                    val isProgressLike = nodeClass.contains("progressbar") || viewId.contains("progress")
+                    val isProgressLike = containsIgnoreCase(nodeClass, "progressbar") || containsIgnoreCase(viewId, "progress")
                     if (isProgressLike && screenWidthPx > 0 &&
                         rect.top >= 0 && rect.bottom <= (screenHeightPx * 0.16f).toInt() &&
                         rect.width() >= (screenWidthPx * 0.55f).toInt() &&
@@ -2548,51 +3169,46 @@ object ReelDetector {
                         isChatOrStory = true
                         return ReelSnapshot(inViewer = false)
                     }
-                    if (listOf(textLower, descLower).any {
-                            it.contains("pause story") ||
-                                it.contains("next story") ||
-                                it.contains("previous story") ||
-                                it.contains("mute story") ||
-                                it == "your story" ||
-                                it == "add to your story" ||
-                                it == "share to story"
-                        }
-                    ) {
+                    if (isMessengerStoryCue(textCs) || isMessengerStoryCue(descCs)) {
                         isChatOrStory = true
                         return ReelSnapshot(inViewer = false)
                     }
 
                     if (node.isSelected) {
-                        val tabCue = descLower.ifEmpty { textLower }
-                        if (tabCue == "chats" || tabCue == "people" || tabCue == "stories" ||
-                            tabCue == "calls" || tabCue == "marketplace"
+                        val tabCue = if (hasDesc) descCs else textCs
+                        if (equalsTrimmedIgnoreCase(tabCue, "chats") ||
+                            equalsTrimmedIgnoreCase(tabCue, "people") ||
+                            equalsTrimmedIgnoreCase(tabCue, "stories") ||
+                            equalsTrimmedIgnoreCase(tabCue, "calls") ||
+                            equalsTrimmedIgnoreCase(tabCue, "marketplace")
                         ) {
                             selectedMessengerTab = true
                         }
                     }
 
                     // Strong Meta Reels viewer resource IDs
-                    if (!hasStrongViewerId && viewId.isNotEmpty() && MESSENGER_REEL_IDS.any { viewId.contains(it) }) {
+                    if (!hasStrongViewerId && hasViewId && containsAnyIgnoreCase(viewId, MESSENGER_REEL_IDS)) {
                         if (rect.height() >= (screenHeightPx * 0.50f).toInt().coerceAtLeast(350) ||
-                            viewId.contains("clips_viewer_view_pager") ||
-                            viewId.contains("clips_viewer_pager") ||
-                            viewId.contains("reel_player_page_container")
+                            containsIgnoreCase(viewId, "clips_viewer_view_pager") ||
+                            containsIgnoreCase(viewId, "clips_viewer_pager") ||
+                            containsIgnoreCase(viewId, "reel_player_page_container")
                         ) {
                             hasStrongViewerId = true
                         }
                     }
 
                     // Full-screen media surface / pager detection
-                    val isPagerClass = nodeClass.contains("viewpager") || nodeClass.contains("recyclerview")
+                    val isViewPagerClass = containsIgnoreCase(nodeClass, "viewpager")
+                    val isPagerClass = isViewPagerClass || containsIgnoreCase(nodeClass, "recyclerview")
                     val isMediaSurface = isPagerClass ||
-                        nodeClass.contains("webview") ||
-                        nodeClass.contains("surfaceview") ||
-                        nodeClass.contains("textureview") ||
-                        nodeClass.contains("videoview")
+                        containsIgnoreCase(nodeClass, "webview") ||
+                        containsIgnoreCase(nodeClass, "surfaceview") ||
+                        containsIgnoreCase(nodeClass, "textureview") ||
+                        containsIgnoreCase(nodeClass, "videoview")
                     if (isMediaSurface && rect.height() >= minMediaHeight && rect.width() >= minMediaWidth && rect.width() > 0) {
                         hasFullScreenMediaSurface = true
                         if (isPagerClass) {
-                            val priority = if (nodeClass.contains("viewpager")) 2 else 1
+                            val priority = if (isViewPagerClass) 2 else 1
                             if (priority > bestPagerPriority) {
                                 bestPagerPriority = priority
                                 bestPagerNode = node
@@ -2607,62 +3223,48 @@ object ReelDetector {
                     }
 
                     // Explicit Reels cues & right-rail actions (covers WebView / obfuscated single-Reel viewers)
-                    for (cue in listOf(textLower, descLower)) {
-                        if (cue.isEmpty()) continue
-                        if (!hasExplicitReelCue && (
-                                cue == "reel" ||
-                                    cue == "reels" ||
-                                    cue.contains("open in facebook") ||
-                                    cue.contains("open in instagram") ||
-                                    cue.contains("watch on facebook") ||
-                                    cue.contains("watch on instagram") ||
-                                    cue.contains("view on instagram") ||
-                                    cue.contains("view on facebook") ||
-                                    cue.contains("watch more reels") ||
-                                    cue.contains("see more reels") ||
-                                    cue.contains("original audio")
-                                )
-                        ) {
+                    val inRightRail = rightRailLeftCutoff > 0 &&
+                        rect.left >= rightRailLeftCutoff &&
+                        rect.top >= rightRailTopCutoff &&
+                        rect.bottom <= screenHeightPx
+                    if (hasText) {
+                        if (!hasExplicitReelCue && isMessengerExplicitReelCue(textCs)) {
                             hasExplicitReelCue = true
                         }
-                        if (!hasFollowOrAudioCue && (
-                                cue == "follow" ||
-                                    cue == "follow back" ||
-                                    cue == "original audio" ||
-                                    cue.startsWith("audio by ") ||
-                                    cue.contains("use audio")
-                                )
-                        ) {
+                        if (!hasFollowOrAudioCue && isMessengerFollowOrAudioCue(textCs)) {
                             hasFollowOrAudioCue = true
                         }
-                        if (rightRailLeftCutoff > 0 &&
-                            rect.left >= rightRailLeftCutoff &&
-                            rect.top >= rightRailTopCutoff &&
-                            rect.bottom <= screenHeightPx
-                        ) {
-                            val actionKey = when {
-                                cue.startsWith("like") -> "like"
-                                cue.startsWith("react") -> "react"
-                                cue.contains("comment") -> "comment"
-                                cue.startsWith("share") -> "share"
-                                cue.startsWith("send") -> "send"
-                                cue.contains("remix") -> "remix"
-                                cue == "save" || cue.startsWith("save ") -> "save"
-                                cue == "follow" -> "follow"
-                                cue.contains("more options") || cue.contains("more actions") -> "more"
-                                else -> null
+                        if (inRightRail) {
+                            val actionKey = messengerRightRailActionKey(textCs)
+                            if (actionKey != null && rightRailSeen.add(actionKey)) {
+                                rightRailActionCount++
                             }
+                        }
+                    }
+                    if (hasDesc) {
+                        if (!hasExplicitReelCue && isMessengerExplicitReelCue(descCs)) {
+                            hasExplicitReelCue = true
+                        }
+                        if (!hasFollowOrAudioCue && isMessengerFollowOrAudioCue(descCs)) {
+                            hasFollowOrAudioCue = true
+                        }
+                        if (inRightRail) {
+                            val actionKey = messengerRightRailActionKey(descCs)
                             if (actionKey != null && rightRailSeen.add(actionKey)) {
                                 rightRailActionCount++
                             }
                         }
                     }
 
-                    if ((rawText.isNotEmpty() || rawDesc.isNotEmpty()) &&
+                    if ((hasText || hasDesc) &&
                         rect.top >= 0 && rect.top < bottomChromeCutoff && rect.bottom <= screenHeightPx
                     ) {
-                        if (rawText.length in 3..120) fallbackParts.add(rawText)
-                        if (rawDesc.length in 4..120) fallbackParts.add(rawDesc)
+                        if (hasText && trimmedLength(textCs) in 3..120) {
+                            fallbackParts.add(textCs!!.toString().trim())
+                        }
+                        if (hasDesc && trimmedLength(descCs) in 4..120) {
+                            fallbackParts.add(descCs!!.toString().trim())
+                        }
                     }
 
                     val count = node.childCount.coerceAtMost(24)
@@ -2788,6 +3390,69 @@ object ReelDetector {
         hasFullScreenMediaSurface && rightRailActionCount >= 3 -> true
         hasFullScreenMediaSurface && hasExplicitReelCue && (hasFollowOrAudioCue || rightRailActionCount >= 1) -> true
         else -> false
+    }
+
+    private fun isMessengerComposerCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "aa") ||
+            equalsTrimmedIgnoreCase(cs, "message") ||
+            equalsTrimmedIgnoreCase(cs, "message...") ||
+            startsWithTrimmedIgnoreCase(cs, "type a message") ||
+            startsWithTrimmedIgnoreCase(cs, "write a message") ||
+            startsWithTrimmedIgnoreCase(cs, "send message") ||
+            startsWithTrimmedIgnoreCase(cs, "send a message") ||
+            startsWithTrimmedIgnoreCase(cs, "reply")
+    }
+
+    private fun isMessengerStoryCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return containsIgnoreCase(cs, "pause story") ||
+            containsIgnoreCase(cs, "next story") ||
+            containsIgnoreCase(cs, "previous story") ||
+            containsIgnoreCase(cs, "mute story") ||
+            equalsTrimmedIgnoreCase(cs, "your story") ||
+            equalsTrimmedIgnoreCase(cs, "add to your story") ||
+            equalsTrimmedIgnoreCase(cs, "share to story")
+    }
+
+    private fun isMessengerExplicitReelCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "reel") ||
+            equalsTrimmedIgnoreCase(cs, "reels") ||
+            containsIgnoreCase(cs, "open in facebook") ||
+            containsIgnoreCase(cs, "open in instagram") ||
+            containsIgnoreCase(cs, "watch on facebook") ||
+            containsIgnoreCase(cs, "watch on instagram") ||
+            containsIgnoreCase(cs, "view on instagram") ||
+            containsIgnoreCase(cs, "view on facebook") ||
+            containsIgnoreCase(cs, "watch more reels") ||
+            containsIgnoreCase(cs, "see more reels") ||
+            containsIgnoreCase(cs, "original audio")
+    }
+
+    private fun isMessengerFollowOrAudioCue(cs: CharSequence?): Boolean {
+        if (cs == null || cs.isEmpty()) return false
+        return equalsTrimmedIgnoreCase(cs, "follow") ||
+            equalsTrimmedIgnoreCase(cs, "follow back") ||
+            equalsTrimmedIgnoreCase(cs, "original audio") ||
+            startsWithTrimmedIgnoreCase(cs, "audio by ") ||
+            containsIgnoreCase(cs, "use audio")
+    }
+
+    private fun messengerRightRailActionKey(cs: CharSequence?): String? {
+        if (cs == null || cs.isEmpty()) return null
+        return when {
+            startsWithTrimmedIgnoreCase(cs, "like") -> "like"
+            startsWithTrimmedIgnoreCase(cs, "react") -> "react"
+            containsIgnoreCase(cs, "comment") -> "comment"
+            startsWithTrimmedIgnoreCase(cs, "share") -> "share"
+            startsWithTrimmedIgnoreCase(cs, "send") -> "send"
+            containsIgnoreCase(cs, "remix") -> "remix"
+            equalsTrimmedIgnoreCase(cs, "save") || startsWithTrimmedIgnoreCase(cs, "save ") -> "save"
+            equalsTrimmedIgnoreCase(cs, "follow") -> "follow"
+            containsIgnoreCase(cs, "more options") || containsIgnoreCase(cs, "more actions") -> "more"
+            else -> null
+        }
     }
 
     private fun sha256Short(input: String): String {
