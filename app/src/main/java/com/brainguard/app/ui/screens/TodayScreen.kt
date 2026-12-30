@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +96,8 @@ fun TodayScreen(
     onOpenSettings: () -> Unit,
     onLockReels: () -> Unit,
     onOpenFocus: () -> Unit = {},
-    onAdjustDailyLimit: () -> Unit
+    onAdjustDailyLimit: () -> Unit,
+    onRefreshFocusDay: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -419,7 +421,8 @@ fun TodayScreen(
                             TodayFocusSummaryKicker(
                                 storedTodayMillis = focusTodayMillis,
                                 activeState = focusActiveState,
-                                inverted = focusTimerActive
+                                inverted = focusTimerActive,
+                                onRefreshFocusDay = onRefreshFocusDay
                             )
                         }
                         Row(
@@ -574,14 +577,17 @@ private fun formatCountdownShort(remainingMs: Long): String {
 private fun TodayFocusSummaryKicker(
     storedTodayMillis: Long,
     activeState: PomodoroActiveState?,
-    inverted: Boolean
+    inverted: Boolean,
+    onRefreshFocusDay: () -> Unit = {}
 ) {
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnRefreshFocusDay by rememberUpdatedState(onRefreshFocusDay)
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                currentOnRefreshFocusDay()
                 nowMillis = System.currentTimeMillis()
             }
         }
@@ -590,25 +596,17 @@ private fun TodayFocusSummaryKicker(
     }
 
     val isRunningFocus = activeState?.status == PomodoroStatus.RUNNING &&
-        activeState.currentSegment?.phase == PomodoroPhase.FOCUS &&
-        activeState.focusRunStartedAtMillis > 0L
+        activeState.currentSegment?.phase == PomodoroPhase.FOCUS
 
     LaunchedEffect(
-        storedTodayMillis,
         activeState?.status,
-        activeState?.segmentIndex,
-        activeState?.focusRunStartedAtMillis,
-        activeState?.focusSegmentCreditedMillis,
-        activeState?.extraSegmentMillis
+        activeState?.segmentIndex
     ) {
         nowMillis = System.currentTimeMillis()
         if (!isRunningFocus) return@LaunchedEffect
         while (true) {
-            val now = System.currentTimeMillis()
-            nowMillis = now
-            val liveMs = liveTodayFocusMillis(storedTodayMillis, activeState, now)
-            val waitMs = (60_000L - (liveMs % 60_000L)).coerceIn(250L, 60_000L) + 50L
-            delay(waitMs)
+            delay(5_000L)
+            nowMillis = System.currentTimeMillis()
         }
     }
 

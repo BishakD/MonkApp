@@ -26,6 +26,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -98,6 +101,7 @@ import com.brainguard.app.ui.screens.AppPickerSheet
 import com.brainguard.app.ui.screens.BlocksScreen
 import com.brainguard.app.ui.screens.DailyLimitSheet
 import com.brainguard.app.pomodoro.PomodoroPreset
+import com.brainguard.app.ui.screens.FocusDockedMiniPlayerSlot
 import com.brainguard.app.ui.screens.FocusScreen
 import com.brainguard.app.ui.screens.GlobalFocusOverlayHost
 import com.brainguard.app.ui.screens.FocusTimersPanelController
@@ -239,13 +243,18 @@ private fun BrainGuardRoot(
     var showFocusAddDialog by remember { mutableStateOf(false) }
     var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
     var isFocusOverlayOpen by remember { mutableStateOf(false) }
+    var isTimerFullExpanded by remember { mutableStateOf(false) }
+    var isMiniBarDragging by remember { mutableStateOf(false) }
     val focusPlayerProgress = remember { Animatable(0f) }
     val focusAmbientProgress = remember { Animatable(0f) }
     val focusMiniPlayerPresence = remember { Animatable(0f) }
     var expandFocusTimerTrigger by remember { mutableIntStateOf(0) }
+    var collapseFocusTimerTrigger by remember { mutableIntStateOf(0) }
     var openAmbientTrigger by remember { mutableIntStateOf(0) }
     var closeAmbientTrigger by remember { mutableIntStateOf(0) }
     var isAmbientDraggingFromHome by remember { mutableStateOf(false) }
+    var rootWidthPx by remember { mutableIntStateOf(0) }
+    var rootHeightPx by remember { mutableIntStateOf(0) }
     val hasActiveMiniPlayer = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED
 
     LaunchedEffect(bottomNotice) {
@@ -561,7 +570,14 @@ private fun BrainGuardRoot(
                 }
 
                 SubScreen.NONE -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { sz ->
+                                if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
+                                if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
+                            }
+                    ) {
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
@@ -699,7 +715,58 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Global pure-AMOLED Pomodoro Mini-Player, Full-Screen Timer, and Ambient Sounds Overlay
+                        // Bottom-anchored dock containing compact mini-player flush above bottom navigation bar
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .zIndex(5f)
+                        ) {
+                            FocusDockedMiniPlayerSlot(
+                                pomodoroManager = app.pomodoroManager,
+                                playerExpandProgress = focusPlayerProgress,
+                                miniPlayerPresence = focusMiniPlayerPresence,
+                                isTimerFullExpanded = isTimerFullExpanded,
+                                isDraggingFromMini = isMiniBarDragging,
+                                rootHeightPx = rootHeightPx,
+                                onDragStart = { isMiniBarDragging = true },
+                                onDragEnd = { velocityY, _, currentProgress ->
+                                    isMiniBarDragging = false
+                                    val shouldExpand = when {
+                                        velocityY < -500f -> true
+                                        velocityY > 500f -> false
+                                        else -> currentProgress >= 0.35f
+                                    }
+                                    if (shouldExpand) {
+                                        expandFocusTimerTrigger += 1
+                                    } else {
+                                        collapseFocusTimerTrigger += 1
+                                    }
+                                },
+                                onExpand = { expandFocusTimerTrigger += 1 },
+                                modifier = Modifier.zIndex(0f)
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(1f)
+                                    .graphicsLayer {
+                                        val hideP = maxOf(focusPlayerProgress.value, focusAmbientProgress.value).coerceIn(0f, 1f)
+                                        translationY = hideP * size.height
+                                        alpha = (1f - hideP * 1.15f).coerceIn(0f, 1f)
+                                    }
+                            ) {
+                                BrainBottomNavBar(
+                                    selectedTab = selectedTab,
+                                    onSelect = selectTab,
+                                    friendsBadgeCount = incomingFriendCount,
+                                    focusBadgeActive = hasActiveMiniPlayer
+                                )
+                            }
+                        }
+
+                        // Global Full-Screen Timer & Ambient Sounds overlay (mounts zero fillMaxSize nodes when collapsed)
                         GlobalFocusOverlayHost(
                             pomodoroManager = app.pomodoroManager,
                             ambientSoundManager = app.ambientSoundManager,
@@ -710,26 +777,14 @@ private fun BrainGuardRoot(
                             openAmbientRequestCount = openAmbientTrigger,
                             closeAmbientRequestCount = closeAmbientTrigger,
                             isAmbientDraggingFromHome = isAmbientDraggingFromHome,
-                            onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen }
+                            onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen },
+                            isDraggingFromMini = isMiniBarDragging,
+                            collapseTimerRequestCount = collapseFocusTimerTrigger,
+                            onTimerExpandedChanged = { expanded -> isTimerFullExpanded = expanded },
+                            rootWidthPx = rootWidthPx,
+                            rootHeightPx = rootHeightPx,
+                            modifier = Modifier.zIndex(10f)
                         )
-
-                        // Clean flat docked AMOLED bottom navigation bar synced smoothly to global player expansion
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .graphicsLayer {
-                                    val hideP = maxOf(focusPlayerProgress.value, focusAmbientProgress.value).coerceIn(0f, 1f)
-                                    translationY = hideP * size.height
-                                    alpha = (1f - hideP * 1.15f).coerceIn(0f, 1f)
-                                }
-                        ) {
-                            BrainBottomNavBar(
-                                selectedTab = selectedTab,
-                                onSelect = selectTab,
-                                friendsBadgeCount = incomingFriendCount,
-                                focusBadgeActive = hasActiveMiniPlayer
-                            )
-                        }
                     }
                 }
             }
@@ -986,6 +1041,8 @@ private fun TodayScreenHost(
     onAdjustDailyLimit: () -> Unit
 ) {
     val history = rememberScopedHistory(app, today, dailyLimit, setupEpochDay, storedBestStreak)
+    val focusTodayMillis by app.pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
+    val focusActiveState by app.pomodoroManager.activeState.collectAsStateWithLifecycle()
     TodayScreen(
         todayReels = history.todayReels,
         dailyLimit = dailyLimit,
@@ -998,6 +1055,8 @@ private fun TodayScreenHost(
         missingPermissionText = missingPermissionText,
         focusTimerActive = focusTimerActive,
         focusStatusLabel = focusStatusLabel,
+        focusTodayMillis = focusTodayMillis,
+        focusActiveState = focusActiveState,
         isVisible = true,
         onFixPermissions = onFixPermissions,
         onTurnOnCounter = onTurnOnCounter,
@@ -1005,7 +1064,8 @@ private fun TodayScreenHost(
         onOpenSettings = onOpenSettings,
         onLockReels = onLockReels,
         onOpenFocus = onOpenFocus,
-        onAdjustDailyLimit = onAdjustDailyLimit
+        onAdjustDailyLimit = onAdjustDailyLimit,
+        onRefreshFocusDay = { app.pomodoroManager.refreshTodayFocusDay() }
     )
 }
 

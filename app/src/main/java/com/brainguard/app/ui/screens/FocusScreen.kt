@@ -276,7 +276,7 @@ private val EmptyStringSet: Set<String> = emptySet()
 
 private val FOCUS_NAV_BAR_HEIGHT_DP: Dp = 59.dp
 private val FOCUS_HOME_NAV_CLEARANCE_DP: Dp = 74.dp
-private val FOCUS_MINI_PLAYER_HEIGHT_DP: Dp = 60.dp
+private val FOCUS_MINI_PLAYER_SLOT_HEIGHT_DP: Dp = 59.dp
 private val FOCUS_CORNER_LIFT_DELTA_DP: Dp = 59.dp
 private val FULL_PLAYER_DIAL_DIAMETER_DP: Dp = 220.dp
 private val FULL_PLAYER_CONTROL_DIAMETER_DP: Dp = 56.dp
@@ -433,13 +433,17 @@ fun FocusScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val sharedTickKey = currentActive?.let {
-        Triple(it.status, it.presetId, it.segmentEndTimeMillis)
+        Triple(it.status, it.segmentIndex, it.segmentEndTimeMillis)
     }
     LaunchedEffect(sharedTickKey) {
         val snap = activeStateState.value
         sharedNowMillisState.longValue = System.currentTimeMillis()
-        while (snap != null && snap.status == PomodoroStatus.RUNNING) {
-            delay(60_000L)
+        if (snap == null ||
+            snap.status != PomodoroStatus.RUNNING ||
+            snap.currentSegment?.phase != PomodoroPhase.FOCUS
+        ) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
             sharedNowMillisState.longValue = System.currentTimeMillis()
         }
     }
@@ -800,9 +804,11 @@ fun FocusScreen(
 
 /**
  * Root-scoped global overlay hosting:
- * - The pure-AMOLED (#000000) flush square-cornered Pomodoro Mini-Player docked across all tabs.
- * - The continuous finger-tracking Full-Screen Active Timer Player.
- * - The full-screen Ambient Sounds overlay (so tapping ♪ inside the timer works from any tab).
+ * - The continuous finger-tracking Full-Screen Active Timer Player (ONLY mounted while expanding/expanded).
+ * - The full-screen Ambient Sounds overlay (ONLY mounted while opening/open).
+ *
+ * When both overlays are collapsed (`progress <= 0.001f` and not dragging), NO `fillMaxSize()`
+ * container, scrim, `clickable`, or `pointerInput` node is composed above tab content.
  */
 @Composable
 fun GlobalFocusOverlayHost(
@@ -816,7 +822,12 @@ fun GlobalFocusOverlayHost(
     closeAmbientRequestCount: Int,
     isAmbientDraggingFromHome: Boolean,
     onFullScreenOverlayChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDraggingFromMini: Boolean = false,
+    collapseTimerRequestCount: Int = 0,
+    onTimerExpandedChanged: (Boolean) -> Unit = {},
+    rootWidthPx: Int = 0,
+    rootHeightPx: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -830,17 +841,14 @@ fun GlobalFocusOverlayHost(
     var isTimerDragging by remember { mutableStateOf(false) }
     var isAmbientOverlayOpen by rememberSaveable { mutableStateOf(false) }
     var lastHandledExpandTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var lastHandledCollapseTrigger by rememberSaveable { mutableIntStateOf(0) }
     var lastHandledOpenAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
     var lastHandledCloseAmbientTrigger by rememberSaveable { mutableIntStateOf(0) }
     var showPresetsDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
-    var rootWidthPx by remember { mutableIntStateOf(0) }
-    var rootHeightPx by remember { mutableIntStateOf(0) }
-
     var ambientTransitionJob by remember { mutableStateOf<Job?>(null) }
     var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
-    var miniPlayerExitSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var exitingFullPlayerSnapshot by remember { mutableStateOf<PomodoroActiveState?>(null) }
     var prevHadActiveTimer by remember {
         val initial = activeStateState.value
@@ -848,12 +856,24 @@ fun GlobalFocusOverlayHost(
     }
     var prevActiveStatus by remember { mutableStateOf(activeStateState.value?.status) }
 
-    val isAnyFullScreenOverlay = isTimerExpanded || isTimerDragging || isAmbientOverlayOpen || isAmbientDraggingFromHome
+    val isAnyFullScreenOverlay = isTimerExpanded || isTimerDragging || isDraggingFromMini || isAmbientOverlayOpen || isAmbientDraggingFromHome
     LaunchedEffect(isAnyFullScreenOverlay) {
         onFullScreenOverlayChanged(isAnyFullScreenOverlay)
     }
+    LaunchedEffect(isTimerExpanded) {
+        onTimerExpandedChanged(isTimerExpanded)
+    }
+    LaunchedEffect(isDraggingFromMini) {
+        if (isDraggingFromMini) {
+            playerTransitionJob?.cancel()
+            exitingFullPlayerSnapshot = null
+        }
+    }
     DisposableEffect(Unit) {
-        onDispose { onFullScreenOverlayChanged(false) }
+        onDispose {
+            onFullScreenOverlayChanged(false)
+            onTimerExpandedChanged(false)
+        }
     }
 
     val currentActive = activeStateState.value
@@ -939,7 +959,6 @@ fun GlobalFocusOverlayHost(
     fun expandFullPlayer() {
         playerTransitionJob?.cancel()
         ambientTransitionJob?.cancel()
-        miniPlayerExitSnapshot = null
         exitingFullPlayerSnapshot = null
         isTimerDragging = false
         isAmbientOverlayOpen = false
@@ -997,7 +1016,6 @@ fun GlobalFocusOverlayHost(
             // Precision rule: NO downward corner-button animation on manual stop inside full screen
             exitingFullPlayerSnapshot = cur
             miniPlayerPresence.snapTo(0f)
-            miniPlayerExitSnapshot = null
             pomodoroManager.stopAndDismiss()
             playerExpandProgress.animateTo(
                 targetValue = 0f,
@@ -1015,6 +1033,13 @@ fun GlobalFocusOverlayHost(
             if (cur != null && cur.status != PomodoroStatus.COMPLETED) {
                 expandFullPlayer()
             }
+        }
+    }
+
+    LaunchedEffect(collapseTimerRequestCount) {
+        if (collapseTimerRequestCount > lastHandledCollapseTrigger) {
+            lastHandledCollapseTrigger = collapseTimerRequestCount
+            collapseFullPlayer()
         }
     }
 
@@ -1039,24 +1064,19 @@ fun GlobalFocusOverlayHost(
         val previousStatus = prevActiveStatus
         when {
             hasActiveUncompleted -> {
-                miniPlayerExitSnapshot = null
                 miniPlayerPresence.snapTo(1f)
             }
             !isTimerExpanded && wasActive && previousStatus != PomodoroStatus.COMPLETED && activeStatus == PomodoroStatus.COMPLETED -> {
-                miniPlayerExitSnapshot = currentActive
                 miniPlayerPresence.snapTo(1f)
                 miniPlayerPresence.animateTo(
                     targetValue = 0f,
                     animationSpec = tween(durationMillis = 280, easing = NothingMotion.StandardEase)
                 )
-                miniPlayerExitSnapshot = null
             }
             isTimerExpanded && activeStatus == PomodoroStatus.COMPLETED -> {
-                miniPlayerExitSnapshot = null
                 miniPlayerPresence.snapTo(0f)
             }
             else -> {
-                miniPlayerExitSnapshot = null
                 miniPlayerPresence.snapTo(0f)
                 if (isTimerExpanded && currentActive == null && playerTransitionJob?.isActive != true) {
                     playerExpandProgress.snapTo(0f)
@@ -1086,107 +1106,92 @@ fun GlobalFocusOverlayHost(
     val screenWidthPx = (if (rootWidthPx > 0) rootWidthPx.toFloat() else with(density) { maxWidthDp.toPx() }).coerceAtLeast(1f)
     val screenHeightPx = if (rootHeightPx > 0) rootHeightPx.toFloat() else with(density) { maxHeightDp.toPx() }
     val navBarContentPx = remember(density) { with(density) { FOCUS_NAV_BAR_HEIGHT_DP.toPx() } }
-    val navOverlapPx = remember(density) { with(density) { 1.dp.toPx() } }
-    val miniHeightPx = remember(density) { with(density) { FOCUS_MINI_PLAYER_HEIGHT_DP.toPx() } }
+    val miniSlotHeightPx = remember(density) { with(density) { FOCUS_MINI_PLAYER_SLOT_HEIGHT_DP.toPx() } }
     val navInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
     val navBarTotalPx = navBarContentPx + navInsetPx
-    val miniRestTopPx = (screenHeightPx - navBarTotalPx - miniHeightPx + navOverlapPx).coerceAtLeast(0f)
+    val miniRestTopPx = (screenHeightPx - navBarTotalPx - miniSlotHeightPx).coerceAtLeast(0f)
 
     val ambientState = ambientStateState.value
     val activePlayerState = when {
         hasActiveUncompleted -> currentActive
         isTimerExpanded && currentActive != null -> currentActive
-        exitingFullPlayerSnapshot != null -> exitingFullPlayerSnapshot
-        else -> miniPlayerExitSnapshot
+        else -> exitingFullPlayerSnapshot
     }
-    val shouldRenderExpandablePlayer by remember {
+    val shouldRenderFullPlayer by remember(playerExpandProgress, isTimerExpanded, isTimerDragging, isDraggingFromMini) {
         derivedStateOf {
-            isTimerExpanded || isTimerDragging || playerExpandProgress.value > 0.002f || miniPlayerPresence.value > 0.005f
+            isTimerExpanded || isTimerDragging || isDraggingFromMini || playerExpandProgress.value > 0.001f
         }
     }
-    val shouldRenderAmbient by remember {
+    val shouldRenderAmbient by remember(ambientExpandProgress, isAmbientOverlayOpen, isAmbientDraggingFromHome) {
         derivedStateOf {
-            isAmbientOverlayOpen || isAmbientDraggingFromHome || ambientExpandProgress.value > 0.002f
+            isAmbientOverlayOpen || isAmbientDraggingFromHome || ambientExpandProgress.value > 0.001f
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .onSizeChanged { sz ->
-                if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
-                if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
-            }
-    ) {
-        if (shouldRenderExpandablePlayer) {
-            activePlayerState?.let { safePlayerState ->
-                FocusExpandableTimerSheet(
-                    state = safePlayerState,
-                    ambientIsPlaying = ambientState.isPlaying,
-                    nowMillisProvider = sharedNowMillisProvider,
-                    progressAnim = playerExpandProgress,
-                    miniPresenceAnim = miniPlayerPresence,
-                    screenHeightPx = screenHeightPx,
-                    miniRestTopPx = miniRestTopPx,
-                    miniHeightPx = miniHeightPx,
-                    canInteract = !isAmbientOverlayOpen && !isAmbientDraggingFromHome,
-                    onDragStart = {
-                        playerTransitionJob?.cancel()
-                        isTimerDragging = true
-                    },
-                    onDragEnd = { velocityY, startProgress, currentProgress ->
-                        settlePlayerAfterDrag(velocityY, startProgress, currentProgress)
-                    },
-                    onExpand = {
-                        if (safePlayerState.status != PomodoroStatus.COMPLETED) {
-                            expandFullPlayer()
-                        }
-                    },
-                    onCollapse = { collapseFullPlayer() },
-                    onTogglePlayPause = {
-                        val cur = pomodoroManager.activeState.value ?: return@FocusExpandableTimerSheet
-                        if (cur.status == PomodoroStatus.RUNNING) pomodoroManager.pause()
-                        else if (cur.status == PomodoroStatus.PAUSED) pomodoroManager.resume()
-                    },
-                    onOpenAmbientSounds = { openAmbientOverlay() },
-                    onReset = { pomodoroManager.reset() },
-                    onPause = { pomodoroManager.pause() },
-                    onResume = { pomodoroManager.resume() },
-                    onSkip = { pomodoroManager.skipSegment() },
-                    onAddOneMinute = { pomodoroManager.addOneMinute() },
-                    onStop = { stopAndCollapseFullPlayer() },
-                    onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() },
-                    onRestart = {
-                        pomodoroManager.startPreset(
-                            PomodoroPreset(
-                                id = safePlayerState.presetId,
-                                label = safePlayerState.label,
-                                focusMinutes = safePlayerState.focusMinutes,
-                                breakMinutes = safePlayerState.breakMinutes,
-                                totalMinutes = safePlayerState.totalMinutes
+    // Strict Hit-Test Rule: mount zero fillMaxSize() containers when both overlays are collapsed
+    if (shouldRenderFullPlayer || shouldRenderAmbient) {
+        Box(modifier = modifier.fillMaxSize()) {
+            if (shouldRenderFullPlayer) {
+                activePlayerState?.let { safePlayerState ->
+                    FocusFullScreenTimerOverlay(
+                        state = safePlayerState,
+                        ambientIsPlaying = ambientState.isPlaying,
+                        nowMillisProvider = sharedNowMillisProvider,
+                        progressAnim = playerExpandProgress,
+                        miniPresenceAnim = miniPlayerPresence,
+                        screenHeightPx = screenHeightPx,
+                        miniRestTopPx = miniRestTopPx,
+                        miniHeightPx = miniSlotHeightPx,
+                        canInteract = !isAmbientOverlayOpen && !isAmbientDraggingFromHome,
+                        isDraggingFromMini = isDraggingFromMini,
+                        onDragStart = {
+                            playerTransitionJob?.cancel()
+                            isTimerDragging = true
+                        },
+                        onDragEnd = { velocityY, startProgress, currentProgress ->
+                            settlePlayerAfterDrag(velocityY, startProgress, currentProgress)
+                        },
+                        onCollapse = { collapseFullPlayer() },
+                        onOpenAmbientSounds = { openAmbientOverlay() },
+                        onReset = { pomodoroManager.reset() },
+                        onPause = { pomodoroManager.pause() },
+                        onResume = { pomodoroManager.resume() },
+                        onSkip = { pomodoroManager.skipSegment() },
+                        onAddOneMinute = { pomodoroManager.addOneMinute() },
+                        onStop = { stopAndCollapseFullPlayer() },
+                        onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() },
+                        onRestart = {
+                            pomodoroManager.startPreset(
+                                PomodoroPreset(
+                                    id = safePlayerState.presetId,
+                                    label = safePlayerState.label,
+                                    focusMinutes = safePlayerState.focusMinutes,
+                                    breakMinutes = safePlayerState.breakMinutes,
+                                    totalMinutes = safePlayerState.totalMinutes
+                                )
                             )
-                        )
-                    },
-                    onDoneCompleted = { collapseFullPlayer() },
-                    modifier = Modifier.zIndex(10f)
+                        },
+                        onDoneCompleted = { collapseFullPlayer() },
+                        modifier = Modifier.zIndex(10f)
+                    )
+                }
+            }
+
+            if (shouldRenderAmbient) {
+                FocusAmbientSoundsOverlay(
+                    ambientSoundManager = ambientSoundManager,
+                    ambientStateState = ambientStateState,
+                    maxWidthDp = maxWidthDp,
+                    maxHeightDp = maxHeightDp,
+                    screenWidthPx = screenWidthPx,
+                    progressAnim = ambientExpandProgress,
+                    onKeepOpen = { openAmbientOverlay() },
+                    onDismiss = { closeAmbientOverlay() },
+                    onOpenPresetsDialog = { showPresetsDialog = true },
+                    onOpenSleepTimerDialog = { showSleepTimerDialog = true },
+                    modifier = Modifier.zIndex(20f)
                 )
             }
-        }
-
-        if (shouldRenderAmbient) {
-            FocusAmbientSoundsOverlay(
-                ambientSoundManager = ambientSoundManager,
-                ambientStateState = ambientStateState,
-                maxWidthDp = maxWidthDp,
-                maxHeightDp = maxHeightDp,
-                screenWidthPx = screenWidthPx,
-                progressAnim = ambientExpandProgress,
-                onKeepOpen = { openAmbientOverlay() },
-                onDismiss = { closeAmbientOverlay() },
-                onOpenPresetsDialog = { showPresetsDialog = true },
-                onOpenSleepTimerDialog = { showSleepTimerDialog = true },
-                modifier = Modifier.zIndex(20f)
-            )
         }
     }
 
@@ -1204,6 +1209,224 @@ fun GlobalFocusOverlayHost(
             ambientState = ambientStateState.value,
             onDismiss = { showSleepTimerDialog = false }
         )
+    }
+}
+
+/**
+ * Compact single-bar pure-AMOLED (`#000000`) Pomodoro Mini-Player docked flush inside the bottom
+ * navigation bar `Column`. Never uses `fillMaxSize()`, guaranteeing zero hit-test interference over
+ * tab content, scrolling, or the yellow inline To-Do notepad while collapsed.
+ */
+@Composable
+fun FocusDockedMiniPlayerSlot(
+    pomodoroManager: PomodoroManager,
+    playerExpandProgress: Animatable<Float, AnimationVector1D>,
+    miniPlayerPresence: Animatable<Float, AnimationVector1D>,
+    isTimerFullExpanded: Boolean,
+    isDraggingFromMini: Boolean,
+    rootHeightPx: Int,
+    onDragStart: () -> Unit,
+    onDragEnd: (velocityY: Float, startProgress: Float, currentProgress: Float) -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+
+    val activeState by pomodoroManager.activeState.collectAsStateWithLifecycle()
+    val shouldMount by remember(playerExpandProgress, miniPlayerPresence, isTimerFullExpanded, isDraggingFromMini) {
+        derivedStateOf {
+            isDraggingFromMini || (
+                miniPlayerPresence.value > 0.005f &&
+                    !(isTimerFullExpanded && playerExpandProgress.value >= 0.99f)
+                )
+        }
+    }
+    if (!shouldMount) return
+
+    // Preserve last non-completed snapshot during the natural-completion tuck animation
+    var cachedState by remember { mutableStateOf<PomodoroActiveState?>(null) }
+    val displayState = when {
+        activeState != null && activeState?.status != PomodoroStatus.COMPLETED -> activeState
+        activeState?.status == PomodoroStatus.COMPLETED -> activeState
+        else -> cachedState
+    }
+    LaunchedEffect(activeState) {
+        val s = activeState
+        if (s != null && s.status != PomodoroStatus.COMPLETED) {
+            cachedState = s
+        }
+    }
+    val safeState = displayState ?: return
+
+    val miniSlotHeightPx = remember(density) { with(density) { FOCUS_MINI_PLAYER_SLOT_HEIGHT_DP.toPx() } }
+    val navBarContentPx = remember(density) { with(density) { FOCUS_NAV_BAR_HEIGHT_DP.toPx() } }
+    val navInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val screenHeightPx = if (rootHeightPx > 0) rootHeightPx.toFloat() else with(density) { configuration.screenHeightDp.dp.toPx() }
+    val dragTravelPx = (screenHeightPx - navBarContentPx - navInsetPx - miniSlotHeightPx).coerceAtLeast(1f)
+
+    // Lightweight 1s tick only while the compact mini-bar is mounted and RUNNING
+    val nowMillisState = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val tickKey = Triple(safeState.status, safeState.presetId, safeState.segmentEndTimeMillis)
+    LaunchedEffect(tickKey) {
+        nowMillisState.longValue = System.currentTimeMillis()
+        while (safeState.status == PomodoroStatus.RUNNING) {
+            val now = System.currentTimeMillis()
+            nowMillisState.longValue = now
+            val rem = safeState.segmentRemainingAt(now)
+            if (rem <= 0L) break
+            val delayMs = (rem % 1000L).let { if (it in 50L..1000L) it else 1000L }
+            delay(delayMs)
+        }
+        nowMillisState.longValue = System.currentTimeMillis()
+    }
+    val nowMillisProvider: () -> Long = remember(nowMillisState) { { nowMillisState.longValue } }
+
+    val isRinging = safeState.status == PomodoroStatus.RINGING
+    val isCompleted = safeState.status == PomodoroStatus.COMPLETED
+    val interactive by remember(playerExpandProgress, miniPlayerPresence, isCompleted) {
+        derivedStateOf { !isCompleted && playerExpandProgress.value < 0.5f && miniPlayerPresence.value >= 0.5f }
+    }
+
+    val currentDragTravelPx by rememberUpdatedState(dragTravelPx)
+    val currentIsCompleted by rememberUpdatedState(isCompleted)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    // Strictly compact stationary slot height (59.dp) — never fillMaxSize()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(FOCUS_MINI_PLAYER_SLOT_HEIGHT_DP)
+            .clipToBounds()
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (currentIsCompleted || miniPlayerPresence.value < 0.5f) return@awaitEachGesture
+                    var totalX = 0f
+                    var totalY = 0f
+                    var dragging = false
+                    var startProgress = playerExpandProgress.value.coerceIn(0f, 1f)
+                    var dragProgress = startProgress
+                    var velocityTracker: VelocityTracker? = null
+                    var dragChannel: Channel<Float>? = null
+                    var snapJob: Job? = null
+                    var released = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            var change: PointerInputChange? = null
+                            for (i in changes.indices) {
+                                if (changes[i].id == down.id) {
+                                    change = changes[i]
+                                    break
+                                }
+                            }
+                            if (change == null) break
+                            if (!change.pressed) {
+                                released = true
+                                if (dragging) {
+                                    val vy = velocityTracker?.calculateVelocity()?.y ?: 0f
+                                    dragChannel?.close()
+                                    dragChannel = null
+                                    snapJob?.cancel()
+                                    snapJob = null
+                                    currentOnDragEnd(vy, startProgress, dragProgress)
+                                }
+                                break
+                            }
+                            if (change.isConsumed && !dragging) break
+
+                            val delta = change.positionChange()
+                            totalX += delta.x
+                            totalY += delta.y
+
+                            if (!dragging) {
+                                if (abs(totalX) > slop && abs(totalX) > abs(totalY)) break
+                                if (totalY > slop && abs(totalY) > abs(totalX)) break
+                                if (totalY < -slop && abs(totalY) > abs(totalX) * 1.15f) {
+                                    dragging = true
+                                    startProgress = playerExpandProgress.value.coerceIn(0f, 1f)
+                                    val travel = currentDragTravelPx.coerceAtLeast(1f)
+                                    dragProgress = (startProgress - (change.position.y - down.position.y) / travel)
+                                        .coerceIn(0f, 1f)
+                                    currentOnDragStart()
+                                    change.consume()
+                                    velocityTracker = VelocityTracker().also {
+                                        it.addPosition(down.uptimeMillis, down.position)
+                                        it.addPosition(change.uptimeMillis, change.position)
+                                    }
+                                    val ch = Channel<Float>(Channel.CONFLATED)
+                                    dragChannel = ch
+                                    snapJob = scope.launch {
+                                        for (target in ch) {
+                                            playerExpandProgress.snapTo(target)
+                                        }
+                                    }
+                                    ch.trySend(dragProgress)
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                val travel = currentDragTravelPx.coerceAtLeast(1f)
+                                dragProgress = (startProgress - (change.position.y - down.position.y) / travel)
+                                    .coerceIn(0f, 1f)
+                                dragChannel?.trySend(dragProgress)
+                            }
+                        }
+                    } finally {
+                        dragChannel?.close()
+                        snapJob?.cancel()
+                        if (dragging && !released) {
+                            currentOnDragEnd(0f, startProgress, dragProgress)
+                        }
+                    }
+                }
+            }
+    ) {
+        // Hidden via alpha=0 the instant the rising full-screen overlay mounts (p > 0.001f) to prevent double ghosting
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = playerExpandProgress.value.coerceIn(0f, 1f)
+                    val miniP = miniPlayerPresence.value.coerceIn(0f, 1f)
+                    translationY = (1f - miniP) * miniSlotHeightPx
+                    alpha = if (p > 0.001f) 0f else miniP
+                }
+                .background(NothingColors.Black)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        if (isRinging) NothingColors.Red.copy(alpha = 0.70f)
+                        else MINI_PLAYER_HAIRLINE_COLOR
+                    )
+            )
+            FocusCollapsedMiniPlayer(
+                state = safeState,
+                nowMillisProvider = nowMillisProvider,
+                interactive = interactive,
+                onExpand = {
+                    performCrispHaptic(context, false)
+                    onExpand()
+                },
+                onTogglePlayPause = {
+                    val cur = pomodoroManager.activeState.value ?: return@FocusCollapsedMiniPlayer
+                    if (cur.status == PomodoroStatus.RUNNING) pomodoroManager.pause()
+                    else if (cur.status == PomodoroStatus.PAUSED) pomodoroManager.resume()
+                },
+                onSkip = { pomodoroManager.skipSegment() },
+                onStopRingAdvance = { pomodoroManager.stopRingAndAdvance() }
+            )
+        }
     }
 }
 
@@ -2086,8 +2309,13 @@ private fun FocusHomeTimerRow(
     }
 }
 
+/**
+ * Full-screen Pomodoro timer overlay mounted ONLY while expanding, dragging, or fully expanded.
+ * Owns downward drag-to-collapse in stationary screen coordinates while leaving all resting
+ * collapsed interactions exclusively to [FocusDockedMiniPlayerSlot].
+ */
 @Composable
-private fun FocusExpandableTimerSheet(
+private fun FocusFullScreenTimerOverlay(
     state: PomodoroActiveState,
     ambientIsPlaying: Boolean,
     nowMillisProvider: () -> Long,
@@ -2097,11 +2325,10 @@ private fun FocusExpandableTimerSheet(
     miniRestTopPx: Float,
     miniHeightPx: Float,
     canInteract: Boolean,
+    isDraggingFromMini: Boolean,
     onDragStart: () -> Unit,
     onDragEnd: (velocityY: Float, startProgress: Float, currentProgress: Float) -> Unit,
-    onExpand: () -> Unit,
     onCollapse: () -> Unit,
-    onTogglePlayPause: () -> Unit,
     onOpenAmbientSounds: () -> Unit,
     onReset: () -> Unit,
     onPause: () -> Unit,
@@ -2114,7 +2341,6 @@ private fun FocusExpandableTimerSheet(
     onDoneCompleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val safeHeightPx = screenHeightPx.coerceAtLeast(1f)
@@ -2122,6 +2348,7 @@ private fun FocusExpandableTimerSheet(
     val fullParallaxPx = remember(density) { with(density) { 28.dp.toPx() } }
 
     val currentCanInteract by rememberUpdatedState(canInteract)
+    val currentIsDraggingFromMini by rememberUpdatedState(isDraggingFromMini)
     val currentMiniRestTopPx by rememberUpdatedState(miniRestTopPx)
     val currentMiniHeightPx by rememberUpdatedState(miniHeightPx)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
@@ -2132,11 +2359,9 @@ private fun FocusExpandableTimerSheet(
     }
 
     val isRinging = state.status == PomodoroStatus.RINGING
-    val isCompleted = state.status == PomodoroStatus.COMPLETED
-    val miniInteractive = canInteract && !isInteractiveFullPlayer && !isCompleted
     val fullInteractive = canInteract && isInteractiveFullPlayer
 
-    // Stationary screen-space gesture host so VelocityTracker & 1:1 finger tracking never fight moving graphicsLayer coords
+    // Stationary screen-space gesture host for downward drag-to-collapse while full-screen overlay is mounted
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -2144,17 +2369,9 @@ private fun FocusExpandableTimerSheet(
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!currentCanInteract) return@awaitEachGesture
+                    if (!currentCanInteract || currentIsDraggingFromMini) return@awaitEachGesture
                     val pNow = progressAnim.value
-                    val miniBottomPx = currentMiniRestTopPx + currentMiniHeightPx
-                    if (pNow < 0.05f && (
-                            miniPresenceAnim.value < 0.5f ||
-                                down.position.y < currentMiniRestTopPx ||
-                                down.position.y > miniBottomPx
-                            )
-                    ) {
-                        return@awaitEachGesture
-                    }
+                    if (pNow < 0.05f) return@awaitEachGesture
 
                     var totalX = 0f
                     var totalY = 0f
@@ -2202,7 +2419,6 @@ private fun FocusExpandableTimerSheet(
                                     break
                                 }
                                 if (abs(totalY) > slop && abs(totalY) > abs(totalX) * 1.15f) {
-                                    if (pNow <= 0.001f && totalY > 0f) break
                                     if (pNow >= 0.999f && totalY < 0f) break
                                     dragging = true
                                     startProgress = progressAnim.value.coerceIn(0f, 1f)
@@ -2293,18 +2509,15 @@ private fun FocusExpandableTimerSheet(
                     }
             )
 
-            // Flush single-line Mini-Player row lifting and crossfading out as expandProgress rises
+            // Non-interactive fading mini-player ghost lifting out at the top edge as the sheet expands
             FocusCollapsedMiniPlayer(
                 state = state,
                 nowMillisProvider = nowMillisProvider,
-                interactive = miniInteractive,
-                onExpand = {
-                    performCrispHaptic(context, false)
-                    onExpand()
-                },
-                onTogglePlayPause = onTogglePlayPause,
-                onSkip = onSkip,
-                onStopRingAdvance = onStopRingAdvance,
+                interactive = false,
+                onExpand = {},
+                onTogglePlayPause = {},
+                onSkip = {},
+                onStopRingAdvance = {},
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 1.dp)
@@ -2316,7 +2529,7 @@ private fun FocusExpandableTimerSheet(
                     }
             )
 
-            // Crisp 1.dp top horizontal hairline (0.12f white, or signal red while ringing)
+            // Crisp 1.dp top horizontal hairline fading smoothly during expansion
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2331,21 +2544,6 @@ private fun FocusExpandableTimerSheet(
                         if (isRinging) NothingColors.Red.copy(alpha = 0.70f)
                         else MINI_PLAYER_HAIRLINE_COLOR
                     )
-            )
-
-            // Crisp 1.dp bottom seam hairline meeting the bottom navigation bar
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = FOCUS_MINI_PLAYER_HEIGHT_DP - 1.dp)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .graphicsLayer {
-                        val p = progressAnim.value.coerceIn(0f, 1f)
-                        val miniP = miniPresenceAnim.value.coerceIn(0f, 1f)
-                        alpha = ((1f - p * 3f).coerceIn(0f, 1f)) * miniP
-                    }
-                    .background(MINI_PLAYER_HAIRLINE_COLOR)
             )
         }
     }
@@ -2379,7 +2577,7 @@ private fun FocusCollapsedMiniPlayer(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(FOCUS_MINI_PLAYER_HEIGHT_DP - 1.dp)
+            .height(FOCUS_MINI_PLAYER_SLOT_HEIGHT_DP - 1.dp)
             .clickable(
                 enabled = interactive,
                 interactionSource = barInt,

@@ -455,4 +455,106 @@ class PomodoroModelsTest {
         )
         assertEquals(20_101L to 0L, zeroDeltaAfterRollover)
     }
+
+    @Test
+    fun `first-ever focus credit with stored epoch day 0L persists delta instead of zero`() {
+        val delta = 95_000L
+        val todayEpochDay = 20_817L
+        val (savedDay, savedMillis) = PomodoroSchedule.applyFocusDelta(
+            storedEpochDay = 0L,
+            storedMillis = 0L,
+            deltaMillis = delta,
+            todayEpochDay = todayEpochDay
+        )
+        assertEquals(todayEpochDay, savedDay)
+        assertEquals(delta, savedMillis)
+        assertEquals("1m", PomodoroSchedule.formatFocusDuration(savedMillis))
+    }
+
+    @Test
+    fun `liveTodayFocusMillis shows at least 1m after 65s of running FOCUS and 0 during BREAK`() {
+        val start = 10_000_000L
+        val runningFocus = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 60,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = 25 * 60_000L,
+            segmentEndTimeMillis = start + 25 * 60_000L,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = start
+        )
+        val liveAfter65s = liveTodayFocusMillis(0L, runningFocus, start + 65_000L)
+        assertTrue(liveAfter65s >= 60_000L)
+        assertEquals("1m", PomodoroSchedule.formatFocusDuration(liveAfter65s))
+
+        val runningBreak = runningFocus.copy(
+            segmentIndex = 1,
+            segmentRemainingMillis = 5 * 60_000L,
+            segmentEndTimeMillis = start + 5 * 60_000L,
+            focusRunStartedAtMillis = start
+        )
+        assertEquals(PomodoroPhase.BREAK, runningBreak.currentSegment?.phase)
+        assertEquals(0L, liveTodayFocusMillis(0L, runningBreak, start + 65_000L))
+    }
+
+    @Test
+    fun `start run 90s pause resume run 45s stop credits exact 135s total`() {
+        var storedDay = 0L
+        var storedMillis = 0L
+        val today = 20_817L
+        val t0 = 5_000_000L
+        val segDur = 25 * 60_000L
+
+        fun credit(state: PomodoroActiveState, now: Long): PomodoroActiveState {
+            val delta = computeFocusCreditDelta(state, now)
+            val (day, nextTotal) = PomodoroSchedule.applyFocusDelta(storedDay, storedMillis, delta, today)
+            storedDay = day
+            storedMillis = nextTotal
+            return state.copy(
+                focusSegmentCreditedMillis = state.focusSegmentCreditedMillis + delta,
+                focusRunStartedAtMillis = 0L
+            )
+        }
+
+        val started = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 60,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = segDur,
+            segmentEndTimeMillis = t0 + segDur,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = t0
+        )
+
+        val tPause = t0 + 90_000L
+        val paused = credit(started, tPause).copy(
+            status = PomodoroStatus.PAUSED,
+            segmentRemainingMillis = segDur - 90_000L,
+            segmentEndTimeMillis = 0L
+        )
+        assertEquals(90_000L, storedMillis)
+
+        // Wait 5 minutes paused — must not credit anything
+        val tResume = tPause + 300_000L
+        val resumed = paused.copy(
+            status = PomodoroStatus.RUNNING,
+            segmentRemainingMillis = segDur - 90_000L,
+            segmentEndTimeMillis = tResume + (segDur - 90_000L),
+            focusRunStartedAtMillis = tResume
+        )
+        assertEquals(90_000L, liveTodayFocusMillis(storedMillis, paused, tResume))
+
+        val tStop = tResume + 45_000L
+        credit(resumed, tStop)
+        assertEquals(135_000L, storedMillis)
+        assertEquals("2m", PomodoroSchedule.formatFocusDuration(storedMillis))
+    }
 }

@@ -30,17 +30,25 @@ class PomodoroManager private constructor(private val appContext: Context) {
     }
 
     private fun creditRunningFocus(state: PomodoroActiveState, nowMillis: Long): PomodoroActiveState {
-        if (state.status != PomodoroStatus.RUNNING || state.currentSegment?.phase != PomodoroPhase.FOCUS) {
-            return state
+        if (state.status != PomodoroStatus.RUNNING) return state
+        val seg = state.currentSegment ?: return state
+        if (seg.phase != PomodoroPhase.FOCUS) return state
+        val segCap = (seg.durationMillis + state.extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(0L)
+        val creditedSoFar = state.focusSegmentCreditedMillis.coerceAtLeast(0L)
+        val remainingCreditable = (segCap - creditedSoFar).coerceAtLeast(0L)
+        val rawElapsed = if (state.focusRunStartedAtMillis > 0L) {
+            (nowMillis - state.focusRunStartedAtMillis).coerceAtLeast(0L)
+        } else {
+            (segCap - state.segmentRemainingAt(nowMillis) - creditedSoFar).coerceAtLeast(0L)
         }
-        val delta = computeFocusCreditDelta(state, nowMillis)
+        val delta = rawElapsed.coerceIn(0L, remainingCreditable)
         if (delta > 0L) {
             store.addTodayFocusMillis(delta)
         } else {
             store.refreshTodayFocusDay()
         }
         return state.copy(
-            focusSegmentCreditedMillis = state.focusSegmentCreditedMillis.coerceAtLeast(0L) + delta,
+            focusSegmentCreditedMillis = creditedSoFar + delta,
             focusRunStartedAtMillis = 0L
         )
     }
