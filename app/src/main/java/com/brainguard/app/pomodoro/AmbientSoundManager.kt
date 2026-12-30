@@ -354,6 +354,48 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         _state.value = current.copy(todos = next)
     }
 
+    fun updateTodoText(id: String, rawText: String) {
+        val current = _state.value
+        val clean = rawText.trim()
+        val existing = current.todos.firstOrNull { it.id == id } ?: return
+        val next = if (clean.isEmpty()) {
+            current.todos.filterNot { it.id == id }
+        } else {
+            if (existing.text == clean) return
+            current.todos.map { if (it.id == id) it.copy(text = clean) else it }
+        }
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
+    /**
+     * Atomically applies inline text edits (deleting any entry whose trimmed text is blank)
+     * and optionally appends [newDraft] if non-blank and the list remains under [MAX_TODOS].
+     */
+    fun commitTodoEdits(edits: Map<String, String>, newDraft: String = "") {
+        val current = _state.value
+        val updated = current.todos.mapNotNull { item ->
+            val edited = edits[item.id] ?: return@mapNotNull item
+            val clean = edited.trim()
+            if (clean.isEmpty()) null else item.copy(text = clean)
+        }
+        val cleanDraft = newDraft.trim()
+        val next = if (cleanDraft.isNotEmpty() && updated.size < MAX_TODOS) {
+            listOf(
+                FocusTodoItem(
+                    id = UUID.randomUUID().toString().take(8),
+                    text = cleanDraft,
+                    done = false
+                )
+            ) + updated
+        } else {
+            updated
+        }
+        if (next == current.todos) return
+        persistTodos(next)
+        _state.value = current.copy(todos = next)
+    }
+
     fun toggleTodo(id: String) {
         val current = _state.value
         val next = current.todos.map { if (it.id == id) it.copy(done = !it.done) else it }

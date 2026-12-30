@@ -8,18 +8,23 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -158,11 +163,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -174,12 +181,14 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -418,7 +427,11 @@ fun FocusScreen(
     var openSwipePresetId by remember { mutableStateOf<String?>(null) }
     var isTodoEditing by remember { mutableStateOf(false) }
     var todoDraft by remember { mutableStateOf("") }
+    val todoEditDrafts = remember { mutableStateMapOf<String, TextFieldValue>() }
+    var activeTodoFocusKey by remember { mutableStateOf<String?>(null) }
     var lastTodoCommitMillis by remember { mutableLongStateOf(0L) }
+    var rootOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
+    var todoCardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     val todoFocusRequester = remember { FocusRequester() }
 
     var rootWidthPx by remember { mutableIntStateOf(0) }
@@ -458,17 +471,94 @@ fun FocusScreen(
         }
     }
 
-    fun exitTodoEditing(saveDraft: Boolean) {
-        val currentTodos = ambientSoundManager.state.value.todos
-        val trimmed = todoDraft.trim()
-        if (saveDraft && trimmed.isNotEmpty() && currentTodos.size < AmbientSoundManager.MAX_TODOS) {
-            ambientSoundManager.addTodo(trimmed)
-            performCrispHaptic(context, strong = false)
+    fun startTodoEditing(initialFocusKey: String? = null) {
+        val ordered = ambientSoundManager.state.value.todos
+            .asReversed()
+            .take(AmbientSoundManager.MAX_TODOS)
+        todoEditDrafts.clear()
+        ordered.forEach { item ->
+            todoEditDrafts[item.id] = TextFieldValue(
+                text = item.text,
+                selection = TextRange(item.text.length)
+            )
         }
         todoDraft = ""
+        activeTodoFocusKey = initialFocusKey ?: if (ordered.size < AmbientSoundManager.MAX_TODOS) {
+            NEW_TODO_FOCUS_KEY
+        } else {
+            ordered.firstOrNull()?.id
+        }
+        isTodoEditing = true
+    }
+
+    fun exitTodoEditing(saveDraft: Boolean) {
+        if (saveDraft) {
+            val currentTodos = ambientSoundManager.state.value.todos
+            val edits = todoEditDrafts.mapValues { it.value.text }
+            val hadExistingChange = edits.any { (id, text) ->
+                val existing = currentTodos.firstOrNull { it.id == id } ?: return@any false
+                existing.text != text.trim()
+            }
+            val hasNewDraft = todoDraft.trim().isNotEmpty() && currentTodos.size < AmbientSoundManager.MAX_TODOS
+            ambientSoundManager.commitTodoEdits(edits = edits, newDraft = todoDraft)
+            if (hadExistingChange || hasNewDraft) {
+                performCrispHaptic(context, strong = false)
+            }
+        }
+        todoEditDrafts.clear()
+        todoDraft = ""
+        activeTodoFocusKey = null
         isTodoEditing = false
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+    }
+
+    fun advanceFromExistingTodo(id: String) {
+        val ordered = ambientSoundManager.state.value.todos
+            .asReversed()
+            .take(AmbientSoundManager.MAX_TODOS)
+        val idx = ordered.indexOfFirst { it.id == id }
+        val nextExisting = if (idx >= 0) ordered.getOrNull(idx + 1) else null
+        when {
+            nextExisting != null -> activeTodoFocusKey = nextExisting.id
+            ordered.size < AmbientSoundManager.MAX_TODOS -> activeTodoFocusKey = NEW_TODO_FOCUS_KEY
+            else -> exitTodoEditing(saveDraft = true)
+        }
+    }
+
+    fun updateExistingTodoDraft(id: String, incoming: TextFieldValue) {
+        val currentTodos = ambientSoundManager.state.value.todos
+        val existingItem = currentTodos.firstOrNull { it.id == id } ?: return
+        val prevText = todoEditDrafts[id]?.text ?: existingItem.text
+        if ('\n' in incoming.text) {
+            val cleaned = incoming.text.replace("\n", "").take(120)
+            if (cleaned.isEmpty()) {
+                val ordered = currentTodos.asReversed().take(AmbientSoundManager.MAX_TODOS)
+                val idx = ordered.indexOfFirst { it.id == id }
+                val nextKey = ordered.getOrNull(idx + 1)?.id ?: NEW_TODO_FOCUS_KEY
+                todoEditDrafts.remove(id)
+                ambientSoundManager.deleteTodo(id)
+                performCrispHaptic(context, strong = false)
+                activeTodoFocusKey = nextKey
+            } else {
+                todoEditDrafts[id] = TextFieldValue(cleaned, TextRange(cleaned.length))
+                advanceFromExistingTodo(id)
+            }
+            return
+        }
+        if (incoming.text.length > 120) return
+        if (prevText.isNotEmpty() && incoming.text.isEmpty()) {
+            // Backspacing an existing task to empty deletes it immediately so remaining rows step up.
+            val ordered = currentTodos.asReversed().take(AmbientSoundManager.MAX_TODOS)
+            val idx = ordered.indexOfFirst { it.id == id }
+            val nextKey = ordered.getOrNull(idx + 1)?.id ?: NEW_TODO_FOCUS_KEY
+            todoEditDrafts.remove(id)
+            ambientSoundManager.deleteTodo(id)
+            performCrispHaptic(context, strong = false)
+            activeTodoFocusKey = nextKey
+            return
+        }
+        todoEditDrafts[id] = incoming
     }
 
     fun commitTodoLine() {
@@ -478,7 +568,7 @@ fun FocusScreen(
         if (trimmed.isEmpty()) {
             // Some IMEs send both '\n' and onNext/onDone for a single Enter press; ignore the trailing empty signal
             if (now - lastTodoCommitMillis < 200L) return
-            exitTodoEditing(saveDraft = false)
+            exitTodoEditing(saveDraft = true)
             return
         }
         if (currentTodos.size < AmbientSoundManager.MAX_TODOS) {
@@ -488,12 +578,25 @@ fun FocusScreen(
             todoDraft = ""
             performCrispHaptic(context, strong = false)
             if (nextCount >= AmbientSoundManager.MAX_TODOS) {
-                isTodoEditing = false
-                focusManager.clearFocus(force = true)
-                keyboardController?.hide()
+                exitTodoEditing(saveDraft = true)
+            } else {
+                activeTodoFocusKey = NEW_TODO_FOCUS_KEY
             }
         } else {
-            exitTodoEditing(saveDraft = false)
+            exitTodoEditing(saveDraft = true)
+        }
+    }
+
+    val currentIsTodoEditing by rememberUpdatedState(isTodoEditing)
+    val currentExitTodoEditing by rememberUpdatedState({ exitTodoEditing(saveDraft = true) })
+
+    // Auto-save pending edits if the user switches away from the Focus tab while editing.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (currentIsTodoEditing) {
+                val edits = todoEditDrafts.mapValues { it.value.text }
+                ambientSoundManager.commitTodoEdits(edits = edits, newDraft = todoDraft)
+            }
         }
     }
 
@@ -553,6 +656,23 @@ fun FocusScreen(
             .onSizeChanged { sz ->
                 if (sz.width > 0 && sz.width != rootWidthPx) rootWidthPx = sz.width
                 if (sz.height > 0 && sz.height != rootHeightPx) rootHeightPx = sz.height
+            }
+            .onGloballyPositioned { coords ->
+                rootOffsetInRoot = coords.positionInRoot()
+            }
+            .pointerInput(isTodoEditing) {
+                if (!isTodoEditing) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    val downInRoot = rootOffsetInRoot + down.position
+                    val cardBounds = todoCardBoundsInRoot
+                    if (cardBounds != null && !cardBounds.contains(downInRoot)) {
+                        currentExitTodoEditing()
+                    }
+                }
             }
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
@@ -654,23 +774,11 @@ fun FocusScreen(
             }
     ) {
         // 1. Minimal pure-AMOLED Focus Home screen
-        val outsideTapInt = remember { MutableInteractionSource() }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .then(
-                    if (isTodoEditing) {
-                        Modifier.clickable(
-                            interactionSource = outsideTapInt,
-                            indication = null,
-                            onClick = { exitTodoEditing(saveDraft = true) }
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
                 .padding(horizontal = 18.dp)
                 .padding(
                     top = 10.dp,
@@ -718,13 +826,14 @@ fun FocusScreen(
                 cardHeight = notepadHeightDp,
                 isEditing = isTodoEditing,
                 draft = todoDraft,
-                focusRequester = todoFocusRequester,
-                onStartEditing = {
-                    if (ambientSoundManager.state.value.todos.size < AmbientSoundManager.MAX_TODOS) {
-                        isTodoEditing = true
-                    }
-                },
+                editDrafts = todoEditDrafts,
+                activeFocusKey = activeTodoFocusKey,
+                newDraftFocusRequester = todoFocusRequester,
+                onStartEditing = { startTodoEditing() },
                 onExitEditing = { exitTodoEditing(saveDraft = true) },
+                onFocusKeyChange = { key -> activeTodoFocusKey = key },
+                onExistingDraftChange = { id, value -> updateExistingTodoDraft(id, value) },
+                onAdvanceFromExisting = { id -> advanceFromExistingTodo(id) },
                 onDraftChange = { incoming ->
                     if ('\n' in incoming) {
                         val cleaned = incoming.replace("\n", "")
@@ -736,7 +845,10 @@ fun FocusScreen(
                 },
                 onCommitLine = { commitTodoLine() },
                 onToggleTodo = { id -> ambientSoundManager.toggleTodo(id) },
-                onClearCompletedTodos = { ambientSoundManager.clearCompletedTodos() }
+                onClearCompletedTodos = { ambientSoundManager.clearCompletedTodos() },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    todoCardBoundsInRoot = coords.boundsInRoot()
+                }
             )
 
             Spacer(Modifier.height(16.dp))
@@ -1692,15 +1804,18 @@ private fun FocusBottomRightStack(
     }
 }
 
+private const val NEW_TODO_FOCUS_KEY = "__new_todo_draft__"
+
 /**
  * Yellow 5-line To-Do Notepad Card:
  * - Solid Nothing Yellow (#FFC700), rounded 22.dp, #000000 high-contrast ink.
  * - 5 equal horizontal sections separated by 4 dotted horizontal lines (remembered PathEffect).
- * - Tapping the top-right pencil icon enters inline typing directly on the first empty row with
- *   a blinking black cursor; pressing Enter/Next saves and auto-advances.
- * - Active todos render chronologically (top-to-bottom); tapping toggles done with haptics.
- *   When the last remaining unchecked item is checked off, fades and clears after ~350ms
- *   so the rotating empty-state phrase returns automatically in section 3 of 5.
+ * - Normal mode: top-right shows Pencil icon; tapping a task row toggles done/strikethrough.
+ * - Edit mode: top-right smoothly morphs Pencil → Check (zero-overshoot mechanical tween);
+ *   tapping any existing task focuses its inline BasicTextField (never strikes it through).
+ *   Backspacing an existing task until empty deletes it immediately and animates remaining rows
+ *   stepping up smoothly (240ms StandardEase, zero bounce).
+ * - Auto-saves on Check tap, Back, tab switch, or tapping anywhere outside the card bounds.
  */
 @Composable
 private fun FocusYellowNotepadCard(
@@ -1709,9 +1824,14 @@ private fun FocusYellowNotepadCard(
     cardHeight: Dp,
     isEditing: Boolean,
     draft: String,
-    focusRequester: FocusRequester,
+    editDrafts: Map<String, TextFieldValue>,
+    activeFocusKey: String?,
+    newDraftFocusRequester: FocusRequester,
     onStartEditing: () -> Unit,
     onExitEditing: () -> Unit,
+    onFocusKeyChange: (String?) -> Unit,
+    onExistingDraftChange: (String, TextFieldValue) -> Unit,
+    onAdvanceFromExisting: (String) -> Unit,
     onDraftChange: (String) -> Unit,
     onCommitLine: () -> Unit,
     onToggleTodo: (String) -> Unit,
@@ -1733,18 +1853,28 @@ private fun FocusYellowNotepadCard(
     val orderedTodos = remember(todos) { todos.asReversed().take(AmbientSoundManager.MAX_TODOS) }
     val hasTodos = orderedTodos.isNotEmpty()
     val allTodosDone = hasTodos && orderedTodos.all { it.done }
-    val editingSlotIndex = if (isEditing && orderedTodos.size < AmbientSoundManager.MAX_TODOS) {
-        orderedTodos.size
-    } else {
-        -1
-    }
+    val showNewDraftRow = isEditing && orderedTodos.size < AmbientSoundManager.MAX_TODOS
     var todoClearing by remember { mutableStateOf(false) }
     val todoBatchAlpha = remember { Animatable(1f) }
+    val itemFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
-    LaunchedEffect(editingSlotIndex) {
-        if (editingSlotIndex >= 0) {
-            delay(16L)
-            runCatching { focusRequester.requestFocus() }
+    // Prune stale FocusRequesters when tasks are deleted or cleared.
+    LaunchedEffect(orderedTodos) {
+        val liveIds = orderedTodos.mapTo(HashSet()) { it.id }
+        itemFocusRequesters.keys.retainAll(liveIds)
+    }
+
+    LaunchedEffect(isEditing, activeFocusKey, orderedTodos.size) {
+        if (!isEditing) return@LaunchedEffect
+        val target = activeFocusKey ?: return@LaunchedEffect
+        delay(24L)
+        val requester = if (target == NEW_TODO_FOCUS_KEY) {
+            if (showNewDraftRow) newDraftFocusRequester else null
+        } else {
+            itemFocusRequesters[target]
+        }
+        if (requester != null) {
+            runCatching { requester.requestFocus() }
             keyboardController?.show()
         }
     }
@@ -1792,57 +1922,151 @@ private fun FocusYellowNotepadCard(
             }
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            for (slot in 0 until AmbientSoundManager.MAX_TODOS) {
-                val item = orderedTodos.getOrNull(slot)
-                val isActiveEditRow = slot == editingSlotIndex
-                val showEmptyPrompt = !hasTodos && !isEditing && slot == 2
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val slotHeightDp = maxHeight / AmbientSoundManager.MAX_TODOS
+
+            if (!hasTodos && !isEditing) {
                 Box(
-                    contentAlignment = if (showEmptyPrompt) Alignment.Center else Alignment.CenterStart,
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f)
                         .fillMaxWidth()
+                        .padding(top = slotHeightDp * 2f)
+                        .height(slotHeightDp)
                 ) {
-                    when {
-                        item != null -> {
-                            val rowInteraction = remember(item.id) { MutableInteractionSource() }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { alpha = todoBatchAlpha.value }
-                                    .clickable(
-                                        interactionSource = rowInteraction,
-                                        indication = null,
-                                        enabled = !todoClearing,
-                                        onClick = {
+                    Text(
+                        text = promptPhrase,
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = 18.5.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    userScrollEnabled = false,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(
+                        items = orderedTodos,
+                        key = { _, item -> item.id },
+                        contentType = { _, _ -> "todo_row" }
+                    ) { index, item ->
+                        val rowEndPad by animateDpAsState(
+                            targetValue = if (index == 0) 54.dp else 18.dp,
+                            animationSpec = tween(
+                                durationMillis = NothingMotion.EXPAND_MS,
+                                easing = NothingMotion.StandardEase
+                            ),
+                            label = "todoRowEndPad"
+                        )
+                        val rowInteraction = remember(item.id) { MutableInteractionSource() }
+                        val itemRequester = remember(item.id) {
+                            itemFocusRequesters.getOrPut(item.id) { FocusRequester() }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillParentMaxWidth()
+                                .height(slotHeightDp)
+                                .animateItem(
+                                    fadeInSpec = tween(
+                                        durationMillis = 180,
+                                        easing = NothingMotion.DecelEase
+                                    ),
+                                    placementSpec = tween(
+                                        durationMillis = NothingMotion.EXPAND_MS,
+                                        easing = NothingMotion.StandardEase
+                                    ),
+                                    fadeOutSpec = tween(
+                                        durationMillis = 160,
+                                        easing = NothingMotion.StandardEase
+                                    )
+                                )
+                                .graphicsLayer { alpha = todoBatchAlpha.value }
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = null,
+                                    enabled = !todoClearing,
+                                    onClick = {
+                                        if (isEditing) {
+                                            // Edit mode: tapping focuses inline field without toggling done/strikethrough.
+                                            onFocusKeyChange(item.id)
+                                            runCatching { itemRequester.requestFocus() }
+                                            keyboardController?.show()
+                                        } else {
                                             performCrispHaptic(context, strong = false)
                                             onToggleTodo(item.id)
                                         }
-                                    )
-                                    .padding(
-                                        start = 18.dp,
-                                        end = if (slot == 0) 54.dp else 18.dp
+                                    }
+                                )
+                                .padding(
+                                    start = 18.dp,
+                                    end = rowEndPad
+                                )
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .clip(CircleShape)
+                                    .background(if (item.done) Color.Black else Color.Transparent)
+                                    .border(
+                                        1.8.dp,
+                                        if (isEditing && !item.done) Color.Black.copy(alpha = 0.65f) else Color.Black,
+                                        CircleShape
                                     )
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(19.dp)
-                                        .clip(CircleShape)
-                                        .background(if (item.done) Color.Black else Color.Transparent)
-                                        .border(1.8.dp, Color.Black, CircleShape)
-                                ) {
-                                    if (item.done) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Done",
-                                            tint = NothingColors.Yellow,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
+                                if (item.done) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Done",
+                                        tint = NothingColors.Yellow,
+                                        modifier = Modifier.size(13.dp)
+                                    )
                                 }
-                                Spacer(Modifier.width(12.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            if (isEditing) {
+                                val fieldValue = editDrafts[item.id] ?: TextFieldValue(
+                                    text = item.text,
+                                    selection = TextRange(item.text.length)
+                                )
+                                BasicTextField(
+                                    value = fieldValue,
+                                    onValueChange = { incoming -> onExistingDraftChange(item.id, incoming) },
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(Color.Black),
+                                    textStyle = TextStyle(
+                                        fontFamily = NothingFonts.Sans,
+                                        fontSize = 17.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (item.done) Color.Black.copy(alpha = 0.55f) else Color.Black
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = if (index < AmbientSoundManager.MAX_TODOS - 1) {
+                                            ImeAction.Next
+                                        } else {
+                                            ImeAction.Done
+                                        }
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { onAdvanceFromExisting(item.id) },
+                                        onDone = { onAdvanceFromExisting(item.id) }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(itemRequester)
+                                )
+                            } else {
                                 Text(
                                     text = item.text,
                                     fontFamily = NothingFonts.Sans,
@@ -1856,78 +2080,106 @@ private fun FocusYellowNotepadCard(
                                 )
                             }
                         }
+                    }
 
-                        isActiveEditRow -> {
+                    if (showNewDraftRow) {
+                        item(
+                            key = NEW_TODO_FOCUS_KEY,
+                            contentType = "todo_new_draft"
+                        ) {
+                            val draftSlotIndex = orderedTodos.size
+                            val draftEndPad by animateDpAsState(
+                                targetValue = if (draftSlotIndex == 0) 54.dp else 18.dp,
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.EXPAND_MS,
+                                    easing = NothingMotion.StandardEase
+                                ),
+                                label = "todoDraftEndPad"
+                            )
+                            val draftRowInt = remember { MutableInteractionSource() }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .fillMaxSize()
+                                    .fillParentMaxWidth()
+                                    .height(slotHeightDp)
+                                    .animateItem(
+                                        fadeInSpec = tween(
+                                            durationMillis = 180,
+                                            easing = NothingMotion.DecelEase
+                                        ),
+                                        placementSpec = tween(
+                                            durationMillis = NothingMotion.EXPAND_MS,
+                                            easing = NothingMotion.StandardEase
+                                        ),
+                                        fadeOutSpec = tween(
+                                            durationMillis = 160,
+                                            easing = NothingMotion.StandardEase
+                                        )
+                                    )
+                                    .clickable(
+                                        interactionSource = draftRowInt,
+                                        indication = null,
+                                        onClick = {
+                                            onFocusKeyChange(NEW_TODO_FOCUS_KEY)
+                                            runCatching { newDraftFocusRequester.requestFocus() }
+                                            keyboardController?.show()
+                                        }
+                                    )
                                     .padding(
                                         start = 18.dp,
-                                        end = if (slot == 0) 54.dp else 18.dp
+                                        end = draftEndPad
                                     )
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(19.dp)
                                         .clip(CircleShape)
-                                        .border(1.8.dp, Color.Black.copy(alpha = 0.55f), CircleShape)
+                                        .border(1.8.dp, Color.Black.copy(alpha = 0.50f), CircleShape)
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                BasicTextField(
-                                    value = draft,
-                                    onValueChange = onDraftChange,
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(Color.Black),
-                                    textStyle = TextStyle(
-                                        fontFamily = NothingFonts.Sans,
-                                        fontSize = 17.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.Black
-                                    ),
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Sentences,
-                                        imeAction = if (slot < AmbientSoundManager.MAX_TODOS - 1) {
-                                            ImeAction.Next
-                                        } else {
-                                            ImeAction.Done
-                                        }
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onNext = { onCommitLine() },
-                                        onDone = { onCommitLine() }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .focusRequester(focusRequester)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            text = "Add task",
+                                            fontFamily = NothingFonts.Sans,
+                                            fontSize = 17.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.Black.copy(alpha = 0.34f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = onDraftChange,
+                                        singleLine = true,
+                                        cursorBrush = SolidColor(Color.Black),
+                                        textStyle = TextStyle(
+                                            fontFamily = NothingFonts.Sans,
+                                            fontSize = 17.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.Black
+                                        ),
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Sentences,
+                                            imeAction = if (draftSlotIndex < AmbientSoundManager.MAX_TODOS - 1) {
+                                                ImeAction.Next
+                                            } else {
+                                                ImeAction.Done
+                                            }
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { onCommitLine() },
+                                            onDone = { onCommitLine() }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(newDraftFocusRequester)
+                                    )
+                                }
                             }
-                        }
-
-                        showEmptyPrompt -> {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Text(
-                                    text = promptPhrase,
-                                    fontFamily = NothingFonts.Sans,
-                                    fontSize = 18.5.sp,
-                                    lineHeight = 23.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.Black,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp)
-                                )
-                            }
-                        }
-
-                        else -> {
-                            Box(modifier = Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -1952,12 +2204,30 @@ private fun FocusYellowNotepadCard(
                     }
                 )
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = if (isEditing) "Finish editing notepad" else "Write on notepad",
-                tint = Color.Black,
-                modifier = Modifier.size(20.dp)
-            )
+            AnimatedContent(
+                targetState = isEditing,
+                transitionSpec = {
+                    (fadeIn(tween(durationMillis = 180, easing = NothingMotion.DecelEase)) +
+                        scaleIn(
+                            initialScale = 0.85f,
+                            animationSpec = tween(durationMillis = 180, easing = NothingMotion.DecelEase)
+                        )) togetherWith (
+                        fadeOut(tween(durationMillis = 140, easing = NothingMotion.StandardEase)) +
+                            scaleOut(
+                                targetScale = 0.85f,
+                                animationSpec = tween(durationMillis = 140, easing = NothingMotion.StandardEase)
+                            )
+                        )
+                },
+                label = "todoEditModeIcon"
+            ) { editing ->
+                Icon(
+                    imageVector = if (editing) Icons.Rounded.Check else Icons.Rounded.Edit,
+                    contentDescription = if (editing) "Save and finish editing" else "Edit notepad",
+                    tint = Color.Black,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
