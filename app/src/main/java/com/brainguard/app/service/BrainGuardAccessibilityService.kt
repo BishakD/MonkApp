@@ -30,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -274,10 +275,10 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             }
         }
         serviceScope.launch {
-            app.dao.observeRules().collectLatest { rules = it }
+            app.dao.observeRules().distinctUntilChanged().collectLatest { rules = it }
         }
         serviceScope.launch {
-            app.dao.observeBlockedApps().collectLatest { list ->
+            app.dao.observeBlockedApps().distinctUntilChanged().collectLatest { list ->
                 blockedApps = list
                 blockedPackageNames = list.map { it.packageName }.distinct().toTypedArray()
             }
