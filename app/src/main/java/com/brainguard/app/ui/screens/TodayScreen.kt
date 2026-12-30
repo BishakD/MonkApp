@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -44,8 +45,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.brainguard.app.pomodoro.PomodoroActiveState
+import com.brainguard.app.pomodoro.PomodoroPhase
+import com.brainguard.app.pomodoro.PomodoroSchedule
+import com.brainguard.app.pomodoro.PomodoroStatus
+import com.brainguard.app.pomodoro.liveTodayFocusMillis
 import com.brainguard.app.ui.components.FlameGlyph
 import com.brainguard.app.ui.components.InteractiveNekoCat
 import com.brainguard.app.ui.components.NothingBracketBadge
@@ -76,6 +86,8 @@ fun TodayScreen(
     missingPermissionText: String?,
     focusTimerActive: Boolean = false,
     focusStatusLabel: String = "POMODORO",
+    focusTodayMillis: Long = 0L,
+    focusActiveState: PomodoroActiveState? = null,
     isVisible: Boolean = true,
     onFixPermissions: () -> Unit,
     onTurnOnCounter: () -> Unit,
@@ -403,13 +415,11 @@ fun TodayScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (focusTimerActive) NothingColors.Black else NothingColors.White
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = focusStatusLabel,
-                                fontFamily = NothingFonts.Mono,
-                                fontSize = 10.sp,
-                                letterSpacing = 1.2.sp,
-                                color = if (focusTimerActive) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim
+                            Spacer(Modifier.height(3.dp))
+                            TodayFocusSummaryKicker(
+                                storedTodayMillis = focusTodayMillis,
+                                activeState = focusActiveState,
+                                inverted = focusTimerActive
                             )
                         }
                         Row(
@@ -558,4 +568,62 @@ private fun formatCountdownShort(remainingMs: Long): String {
         h > 0 -> "${h}h ${m}m"
         else -> "${m}m"
     }
+}
+
+@Composable
+private fun TodayFocusSummaryKicker(
+    storedTodayMillis: Long,
+    activeState: PomodoroActiveState?,
+    inverted: Boolean
+) {
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isRunningFocus = activeState?.status == PomodoroStatus.RUNNING &&
+        activeState.currentSegment?.phase == PomodoroPhase.FOCUS &&
+        activeState.focusRunStartedAtMillis > 0L
+
+    LaunchedEffect(
+        storedTodayMillis,
+        activeState?.status,
+        activeState?.segmentIndex,
+        activeState?.focusRunStartedAtMillis,
+        activeState?.focusSegmentCreditedMillis,
+        activeState?.extraSegmentMillis
+    ) {
+        nowMillis = System.currentTimeMillis()
+        if (!isRunningFocus) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            nowMillis = now
+            val liveMs = liveTodayFocusMillis(storedTodayMillis, activeState, now)
+            val waitMs = (60_000L - (liveMs % 60_000L)).coerceIn(250L, 60_000L) + 50L
+            delay(waitMs)
+        }
+    }
+
+    val displayMillis = liveTodayFocusMillis(storedTodayMillis, activeState, nowMillis)
+    val formatted = PomodoroSchedule.formatFocusDuration(displayMillis)
+
+    Text(
+        text = "Today's Focus - $formatted",
+        fontFamily = NothingFonts.Mono,
+        fontSize = 9.sp,
+        lineHeight = 12.sp,
+        letterSpacing = 0.25.sp,
+        color = if (inverted) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    )
 }

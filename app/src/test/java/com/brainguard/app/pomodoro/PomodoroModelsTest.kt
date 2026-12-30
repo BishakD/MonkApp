@@ -267,4 +267,192 @@ class PomodoroModelsTest {
             )
         )
     }
+
+    @Test
+    fun `formatFocusDuration floors to minutes and formats cleanly`() {
+        assertEquals("0m", PomodoroSchedule.formatFocusDuration(0L))
+        assertEquals("0m", PomodoroSchedule.formatFocusDuration(59_999L))
+        assertEquals("1m", PomodoroSchedule.formatFocusDuration(60_000L))
+        assertEquals("30m", PomodoroSchedule.formatFocusDuration(30 * 60_000L))
+        assertEquals("1h", PomodoroSchedule.formatFocusDuration(60 * 60_000L))
+        assertEquals("1h 30m", PomodoroSchedule.formatFocusDuration(90 * 60_000L))
+        assertEquals("0m", PomodoroSchedule.formatFocusDuration(-10_000L))
+    }
+
+    @Test
+    fun `legacy PomodoroActiveState json deserializes focus credit fields as zero`() {
+        val legacyJson = """
+            {
+              "presetId": "preset_classic_25_5_3h",
+              "label": "Classic",
+              "focusMinutes": 25,
+              "breakMinutes": 5,
+              "totalMinutes": 180,
+              "status": "RUNNING",
+              "segmentIndex": 0,
+              "segmentRemainingMillis": 1500000,
+              "segmentEndTimeMillis": 2500000
+            }
+        """.trimIndent()
+        val state = Gson().fromJson(legacyJson, PomodoroActiveState::class.java)
+        assertEquals(0L, state.focusSegmentCreditedMillis)
+        assertEquals(0L, state.focusRunStartedAtMillis)
+        assertEquals(0L, computeFocusCreditDelta(state, 1_900_000L))
+    }
+
+    @Test
+    fun `focus time credits accurately across pause, resume, skip, stop, and completion`() {
+        val min = 60_000L
+        var storedDay = 20_000L
+        var storedFocus = 0L
+
+        fun credit(state: PomodoroActiveState, now: Long): PomodoroActiveState {
+            val delta = computeFocusCreditDelta(state, now)
+            val (nextDay, nextMillis) = PomodoroSchedule.applyFocusDelta(storedDay, storedFocus, delta, 20_000L)
+            storedDay = nextDay
+            storedFocus = nextMillis
+            return state.copy(
+                focusSegmentCreditedMillis = state.focusSegmentCreditedMillis + delta,
+                focusRunStartedAtMillis = 0L
+            )
+        }
+
+        // Start 25m focus at t=0
+        val started = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = 25 * min,
+            segmentEndTimeMillis = 25 * min,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = 0L + 1_000L
+        )
+        // Live check after 10m
+        assertEquals(10 * min, liveTodayFocusMillis(storedFocus, started, 1_000L + 10 * min))
+
+        // Pause at t = 1_000 + 10m
+        val afterPause = credit(started, 1_000L + 10 * min).copy(
+            status = PomodoroStatus.PAUSED,
+            segmentRemainingMillis = 15 * min,
+            segmentEndTimeMillis = 0L
+        )
+        assertEquals(10 * min, storedFocus)
+        assertEquals(10 * min, afterPause.focusSegmentCreditedMillis)
+        // Time passing while paused must credit 0ms
+        assertEquals(10 * min, liveTodayFocusMillis(storedFocus, afterPause, 1_000L + 40 * min))
+
+        // Resume at t = 50m, add +1m extension, complete segment 16m later (total 26m for segment 0)
+        val resumed = afterPause.copy(
+            status = PomodoroStatus.RUNNING,
+            segmentRemainingMillis = 16 * min,
+            segmentEndTimeMillis = 66 * min,
+            extraSegmentMillis = min,
+            totalExtraMillis = min,
+            focusRunStartedAtMillis = 50 * min
+        )
+        // Clock jumping far ahead clamps cleanly to remaining creditable duration (16m)
+        val afterComplete = credit(resumed, 120 * min)
+        assertEquals(26 * min, storedFocus)
+        assertEquals(26 * min, afterComplete.focusSegmentCreditedMillis)
+
+        // Next FOCUS segment (segmentIndex = 2): run 7m and skip -> credits 7m
+        val focusRound2 = afterComplete.copy(
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 2,
+            segmentRemainingMillis = 25 * min,
+            segmentEndTimeMillis = 145 * min,
+            extraSegmentMillis = 0L,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = 120 * min
+        )
+        val afterSkip = credit(focusRound2, 127 * min)
+        assertEquals(33 * min, storedFocus)
+        assertEquals(7 * min, afterSkip.focusSegmentCreditedMillis)
+
+        // Next FOCUS segment (segmentIndex = 4): run 5m and stop -> credits 5m
+        val focusRound3 = afterSkip.copy(
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 4,
+            segmentRemainingMillis = 25 * min,
+            segmentEndTimeMillis = 155 * min,
+            extraSegmentMillis = 0L,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = 130 * min
+        )
+        credit(focusRound3, 135 * min)
+        assertEquals(38 * min, storedFocus)
+        assertEquals("38m", PomodoroSchedule.formatFocusDuration(storedFocus))
+    }
+
+    @Test
+    fun `break segments and non-running states credit zero millis`() {
+        val min = 60_000L
+        val runningBreak = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 1, // BREAK segment
+            segmentRemainingMillis = 5 * min,
+            segmentEndTimeMillis = 10 * min,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = 5 * min
+        )
+        assertEquals(PomodoroPhase.BREAK, runningBreak.currentSegment?.phase)
+        assertEquals(0L, computeFocusCreditDelta(runningBreak, 8 * min))
+        assertEquals(12 * min, liveTodayFocusMillis(12 * min, runningBreak, 8 * min))
+
+        val ringingFocus = runningBreak.copy(
+            segmentIndex = 0,
+            status = PomodoroStatus.RINGING
+        )
+        assertEquals(0L, computeFocusCreditDelta(ringingFocus, 8 * min))
+        assertEquals(12 * min, liveTodayFocusMillis(12 * min, ringingFocus, 8 * min))
+
+        val completedFocus = runningBreak.copy(
+            segmentIndex = 0,
+            status = PomodoroStatus.COMPLETED
+        )
+        assertEquals(0L, computeFocusCreditDelta(completedFocus, 8 * min))
+    }
+
+    @Test
+    fun `midnight epochDay rollover resets daily focus millis cleanly to zero`() {
+        val min = 60_000L
+        val sameDay = PomodoroSchedule.rolloverFocusDay(
+            storedEpochDay = 20_100L,
+            storedMillis = 45 * min,
+            todayEpochDay = 20_100L
+        )
+        assertEquals(20_100L to 45 * min, sameDay)
+
+        val nextDay = PomodoroSchedule.rolloverFocusDay(
+            storedEpochDay = 20_100L,
+            storedMillis = 45 * min,
+            todayEpochDay = 20_101L
+        )
+        assertEquals(20_101L to 0L, nextDay)
+
+        val deltaAfterRollover = PomodoroSchedule.applyFocusDelta(
+            storedEpochDay = 20_100L,
+            storedMillis = 45 * min,
+            deltaMillis = 15 * min,
+            todayEpochDay = 20_101L
+        )
+        assertEquals(20_101L to 15 * min, deltaAfterRollover)
+
+        val zeroDeltaAfterRollover = PomodoroSchedule.applyFocusDelta(
+            storedEpochDay = 20_100L,
+            storedMillis = 45 * min,
+            deltaMillis = 0L,
+            todayEpochDay = 20_101L
+        )
+        assertEquals(20_101L to 0L, zeroDeltaAfterRollover)
+    }
 }

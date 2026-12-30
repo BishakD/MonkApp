@@ -23,11 +23,34 @@ class PomodoroManager private constructor(private val appContext: Context) {
     val presets: StateFlow<List<PomodoroPreset>> = store.presets
     val activeState: StateFlow<PomodoroActiveState?> = store.activeState
     val pinnedPresetIds: StateFlow<List<String>> = store.pinnedPresetIds
+    val todayFocusMillis: StateFlow<Long> = store.todayFocusMillis
+
+    fun refreshTodayFocusDay() {
+        store.refreshTodayFocusDay()
+    }
+
+    private fun creditRunningFocus(state: PomodoroActiveState, nowMillis: Long): PomodoroActiveState {
+        if (state.status != PomodoroStatus.RUNNING || state.currentSegment?.phase != PomodoroPhase.FOCUS) {
+            return state
+        }
+        val delta = computeFocusCreditDelta(state, nowMillis)
+        if (delta > 0L) {
+            store.addTodayFocusMillis(delta)
+        } else {
+            store.refreshTodayFocusDay()
+        }
+        return state.copy(
+            focusSegmentCreditedMillis = state.focusSegmentCreditedMillis.coerceAtLeast(0L) + delta,
+            focusRunStartedAtMillis = 0L
+        )
+    }
 
     fun startPreset(preset: PomodoroPreset) {
         val segments = preset.segments
         val first = segments.firstOrNull() ?: return
         val now = System.currentTimeMillis()
+        // Preserve any elapsed FOCUS time if another timer was running right before switching.
+        store.getActiveState()?.let { prev -> creditRunningFocus(prev, now) }
         val state = PomodoroActiveState(
             presetId = preset.id,
             label = preset.label.ifBlank { "Pomodoro" },
@@ -37,7 +60,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
             status = PomodoroStatus.RUNNING,
             segmentIndex = 0,
             segmentRemainingMillis = first.durationMillis,
-            segmentEndTimeMillis = now + first.durationMillis
+            segmentEndTimeMillis = now + first.durationMillis,
+            focusSegmentCreditedMillis = 0L,
+            focusRunStartedAtMillis = if (first.phase == PomodoroPhase.FOCUS) now else 0L
         )
         store.saveActiveState(state)
         sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -149,12 +174,14 @@ class PomodoroManager private constructor(private val appContext: Context) {
         val cur = store.getActiveState() ?: return
         if (cur.status != PomodoroStatus.RUNNING) return
         val now = System.currentTimeMillis()
+        val credited = creditRunningFocus(cur, now)
         val remaining = cur.segmentRemainingAt(now)
         store.saveActiveState(
-            cur.copy(
+            credited.copy(
                 status = PomodoroStatus.PAUSED,
                 segmentRemainingMillis = remaining,
-                segmentEndTimeMillis = 0L
+                segmentEndTimeMillis = 0L,
+                focusRunStartedAtMillis = 0L
             )
         )
         sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
@@ -165,11 +192,14 @@ class PomodoroManager private constructor(private val appContext: Context) {
         if (cur.status != PomodoroStatus.PAUSED) return
         val now = System.currentTimeMillis()
         val rem = cur.segmentRemainingMillis.coerceAtLeast(1_000L)
+        val isFocus = cur.currentSegment?.phase == PomodoroPhase.FOCUS
         store.saveActiveState(
             cur.copy(
                 status = PomodoroStatus.RUNNING,
                 segmentRemainingMillis = rem,
-                segmentEndTimeMillis = now + rem
+                segmentEndTimeMillis = now + rem,
+                focusSegmentCreditedMillis = cur.focusSegmentCreditedMillis.coerceAtLeast(0L),
+                focusRunStartedAtMillis = if (isFocus) now else 0L
             )
         )
         sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -210,16 +240,19 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun skipSegment() {
         val cur = store.getActiveState() ?: return
+        val now = System.currentTimeMillis()
+        val credited = creditRunningFocus(cur, now)
         val segs = cur.segments
         val nextIndex = cur.segmentIndex + 1
         if (nextIndex >= segs.size) {
-            stopAndDismiss()
+            // Already credited above; persist null directly so we do not double-credit.
+            store.saveActiveState(null)
+            sendServiceAction(PomodoroTimerService.ACTION_STOP)
             return
         }
         val nextSeg = segs[nextIndex]
-        val now = System.currentTimeMillis()
         store.saveActiveState(
-            cur.copy(
+            credited.copy(
                 status = PomodoroStatus.RUNNING,
                 segmentIndex = nextIndex,
                 segmentRemainingMillis = nextSeg.durationMillis,
@@ -228,7 +261,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 ringReason = "",
                 finishSessionAfterRing = false,
                 extraSegmentMillis = 0L,
-                totalExtraMillis = (cur.totalExtraMillis - cur.extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(0L)
+                totalExtraMillis = (cur.totalExtraMillis - cur.extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(0L),
+                focusSegmentCreditedMillis = 0L,
+                focusRunStartedAtMillis = if (nextSeg.phase == PomodoroPhase.FOCUS) now else 0L
             )
         )
         sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -237,6 +272,8 @@ class PomodoroManager private constructor(private val appContext: Context) {
     fun reset() {
         val cur = store.getActiveState() ?: return
         val first = cur.segments.firstOrNull() ?: return
+        val now = System.currentTimeMillis()
+        creditRunningFocus(cur, now)
         store.saveActiveState(
             cur.copy(
                 status = PomodoroStatus.PAUSED,
@@ -247,7 +284,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
                 ringReason = "",
                 finishSessionAfterRing = false,
                 extraSegmentMillis = 0L,
-                totalExtraMillis = 0L
+                totalExtraMillis = 0L,
+                focusSegmentCreditedMillis = 0L,
+                focusRunStartedAtMillis = 0L
             )
         )
         sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
@@ -268,7 +307,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
                     segmentRemainingMillis = 0L,
                     segmentEndTimeMillis = 0L,
                     ringStartedAtMillis = 0L,
-                    extraSegmentMillis = 0L
+                    extraSegmentMillis = 0L,
+                    focusSegmentCreditedMillis = 0L,
+                    focusRunStartedAtMillis = 0L
                 )
             )
             sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
@@ -284,7 +325,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
                     ringStartedAtMillis = 0L,
                     ringReason = "",
                     finishSessionAfterRing = false,
-                    extraSegmentMillis = 0L
+                    extraSegmentMillis = 0L,
+                    focusSegmentCreditedMillis = 0L,
+                    focusRunStartedAtMillis = if (nextSeg.phase == PomodoroPhase.FOCUS) now else 0L
                 )
             )
             sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -292,6 +335,8 @@ class PomodoroManager private constructor(private val appContext: Context) {
     }
 
     fun stopAndDismiss() {
+        val now = System.currentTimeMillis()
+        store.getActiveState()?.let { cur -> creditRunningFocus(cur, now) }
         store.saveActiveState(null)
         sendServiceAction(PomodoroTimerService.ACTION_STOP)
     }
@@ -300,6 +345,7 @@ class PomodoroManager private constructor(private val appContext: Context) {
     fun markCurrentSegmentFinished(nowMillis: Long): PomodoroActiveState? {
         val cur = store.getActiveState() ?: return null
         if (cur.status != PomodoroStatus.RUNNING) return cur
+        val credited = creditRunningFocus(cur, nowMillis)
         val seg = cur.currentSegment
         val next = cur.nextSegment
         val isFinal = next == null
@@ -308,13 +354,14 @@ class PomodoroManager private constructor(private val appContext: Context) {
             seg?.phase == PomodoroPhase.FOCUS -> "Focus complete · Time for a ${next.durationMinutes}m break"
             else -> "Break over · Back to ${next.durationMinutes}m focus"
         }
-        val updated = cur.copy(
+        val updated = credited.copy(
             status = PomodoroStatus.RINGING,
             segmentRemainingMillis = 0L,
             segmentEndTimeMillis = 0L,
             ringStartedAtMillis = nowMillis,
             ringReason = reason,
-            finishSessionAfterRing = isFinal
+            finishSessionAfterRing = isFinal,
+            focusRunStartedAtMillis = 0L
         )
         store.saveActiveState(updated)
         return updated

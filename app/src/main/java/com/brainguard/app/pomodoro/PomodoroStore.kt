@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import java.time.LocalDate
+
 /**
  * Fully isolated local persistence for the Pomodoro timer feature.
  * Uses its own SharedPreferences file so Reel tracking, Room DB, and Nap Mode remain untouched.
@@ -16,6 +18,7 @@ class PomodoroStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
+    private val focusLock = Any()
 
     private val _presets = MutableStateFlow(loadPresets())
     val presets: StateFlow<List<PomodoroPreset>> = _presets.asStateFlow()
@@ -25,6 +28,64 @@ class PomodoroStore(context: Context) {
 
     private val _pinnedPresetIds = MutableStateFlow(loadPinnedPresetIds(_presets.value))
     val pinnedPresetIds: StateFlow<List<String>> = _pinnedPresetIds.asStateFlow()
+
+    private val _todayFocusMillis = MutableStateFlow(loadTodayFocusMillis())
+    val todayFocusMillis: StateFlow<Long> = _todayFocusMillis.asStateFlow()
+
+    private fun loadTodayFocusMillis(todayEpochDay: Long = LocalDate.now().toEpochDay()): Long {
+        val storedDay = prefs.getLong(KEY_TODAY_FOCUS_EPOCH_DAY, Long.MIN_VALUE)
+        val storedMillis = prefs.getLong(KEY_TODAY_FOCUS_MILLIS, 0L)
+        val (day, safeMillis) = PomodoroSchedule.rolloverFocusDay(storedDay, storedMillis, todayEpochDay)
+        if (storedDay != day || storedMillis != safeMillis) {
+            prefs.edit()
+                .putLong(KEY_TODAY_FOCUS_EPOCH_DAY, day)
+                .putLong(KEY_TODAY_FOCUS_MILLIS, safeMillis)
+                .apply()
+        }
+        return safeMillis
+    }
+
+    fun refreshTodayFocusDay(todayEpochDay: Long = LocalDate.now().toEpochDay()) {
+        synchronized(focusLock) {
+            val storedDay = prefs.getLong(KEY_TODAY_FOCUS_EPOCH_DAY, Long.MIN_VALUE)
+            val storedMillis = prefs.getLong(KEY_TODAY_FOCUS_MILLIS, 0L)
+            val (day, safeMillis) = PomodoroSchedule.rolloverFocusDay(storedDay, storedMillis, todayEpochDay)
+            if (storedDay != day || storedMillis != safeMillis) {
+                prefs.edit()
+                    .putLong(KEY_TODAY_FOCUS_EPOCH_DAY, day)
+                    .putLong(KEY_TODAY_FOCUS_MILLIS, safeMillis)
+                    .apply()
+            }
+            if (_todayFocusMillis.value != safeMillis) {
+                _todayFocusMillis.value = safeMillis
+            }
+        }
+    }
+
+    fun addTodayFocusMillis(
+        deltaMillis: Long,
+        todayEpochDay: Long = LocalDate.now().toEpochDay()
+    ) {
+        synchronized(focusLock) {
+            val storedDay = prefs.getLong(KEY_TODAY_FOCUS_EPOCH_DAY, Long.MIN_VALUE)
+            val storedMillis = prefs.getLong(KEY_TODAY_FOCUS_MILLIS, 0L)
+            val (day, updatedMillis) = PomodoroSchedule.applyFocusDelta(
+                storedEpochDay = storedDay,
+                storedMillis = storedMillis,
+                deltaMillis = deltaMillis,
+                todayEpochDay = todayEpochDay
+            )
+            if (storedDay != day || storedMillis != updatedMillis) {
+                prefs.edit()
+                    .putLong(KEY_TODAY_FOCUS_EPOCH_DAY, day)
+                    .putLong(KEY_TODAY_FOCUS_MILLIS, updatedMillis)
+                    .apply()
+            }
+            if (_todayFocusMillis.value != updatedMillis) {
+                _todayFocusMillis.value = updatedMillis
+            }
+        }
+    }
 
     private fun loadPresets(): List<PomodoroPreset> {
         val initialized = prefs.getBoolean(KEY_PRESETS_INITIALIZED, false)
@@ -153,5 +214,7 @@ class PomodoroStore(context: Context) {
         private const val KEY_ACTIVE_JSON = "active_state_json"
         private const val KEY_PINNED_INITIALIZED = "pinned_initialized"
         private const val KEY_PINNED_IDS_JSON = "pinned_ids_json"
+        private const val KEY_TODAY_FOCUS_EPOCH_DAY = "today_focus_epoch_day"
+        private const val KEY_TODAY_FOCUS_MILLIS = "today_focus_millis"
     }
 }

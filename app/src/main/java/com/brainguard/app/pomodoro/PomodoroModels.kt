@@ -58,7 +58,10 @@ data class PomodoroActiveState(
     val finishSessionAfterRing: Boolean = false,
     val extraSegmentMillis: Long = 0L,
     // Tracks cumulative +1 min extensions across segments so completion notifications stay accurate after extraSegmentMillis resets.
-    val totalExtraMillis: Long = 0L
+    val totalExtraMillis: Long = 0L,
+    // Tracks credited FOCUS millis for the current segment and when the current RUNNING FOCUS stretch started.
+    val focusSegmentCreditedMillis: Long = 0L,
+    val focusRunStartedAtMillis: Long = 0L
 ) {
     val segments: List<PomodoroSegment>
         get() = PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
@@ -228,6 +231,40 @@ object PomodoroSchedule {
         return formatCompactDuration(totalMins)
     }
 
+    /**
+     * Formats exclusive daily Focus Time floored to whole minutes:
+     * `< 1m` -> `"0m"`, `30m` -> `"30m"`, `60m` -> `"1h"`, `90m` -> `"1h 30m"`.
+     */
+    fun formatFocusDuration(millis: Long): String {
+        val totalMins = (millis.coerceAtLeast(0L) / 60_000L).toInt()
+        return formatCompactDuration(totalMins)
+    }
+
+    /** Lazily resets persisted daily focus millis when the local epochDay rolls over. */
+    fun rolloverFocusDay(
+        storedEpochDay: Long,
+        storedMillis: Long,
+        todayEpochDay: Long
+    ): Pair<Long, Long> {
+        return if (storedEpochDay == todayEpochDay) {
+            todayEpochDay to storedMillis.coerceAtLeast(0L)
+        } else {
+            todayEpochDay to 0L
+        }
+    }
+
+    /** Applies a delta to today's focus total, resetting first if the stored epochDay changed. */
+    fun applyFocusDelta(
+        storedEpochDay: Long,
+        storedMillis: Long,
+        deltaMillis: Long,
+        todayEpochDay: Long
+    ): Pair<Long, Long> {
+        val (day, base) = rolloverFocusDay(storedEpochDay, storedMillis, todayEpochDay)
+        val safeDelta = deltaMillis.coerceAtLeast(0L)
+        return day to (base + safeDelta)
+    }
+
     fun summarizeTotals(segments: List<PomodoroSegment>): Pair<Int, Int> {
         var focusMins = 0
         var breakMins = 0
@@ -237,4 +274,37 @@ object PomodoroSchedule {
         }
         return focusMins to breakMins
     }
+}
+
+/**
+ * Computes creditable elapsed millis for the currently running FOCUS segment, strictly
+ * excluding BREAK segments, non-RUNNING states, legacy states without a run timestamp,
+ * and clamping against remaining creditable segment duration (including +1m extensions).
+ */
+fun computeFocusCreditDelta(
+    state: PomodoroActiveState,
+    nowMillis: Long
+): Long {
+    if (state.status != PomodoroStatus.RUNNING) return 0L
+    val seg = state.currentSegment ?: return 0L
+    if (seg.phase != PomodoroPhase.FOCUS) return 0L
+    val runStart = state.focusRunStartedAtMillis
+    if (runStart <= 0L) return 0L
+    val totalSegmentMillis = (seg.durationMillis + state.extraSegmentMillis.coerceAtLeast(0L)).coerceAtLeast(0L)
+    val remainingCreditable = (totalSegmentMillis - state.focusSegmentCreditedMillis.coerceAtLeast(0L)).coerceAtLeast(0L)
+    return (nowMillis - runStart).coerceIn(0L, remainingCreditable)
+}
+
+/**
+ * Pure helper combining persisted daily Focus Time with any live un-persisted elapsed millis
+ * from the active RUNNING FOCUS segment (zero disk writes while the timer runs).
+ */
+fun liveTodayFocusMillis(
+    storedTodayMillis: Long,
+    activeState: PomodoroActiveState?,
+    nowMillis: Long
+): Long {
+    val base = storedTodayMillis.coerceAtLeast(0L)
+    if (activeState == null) return base
+    return base + computeFocusCreditDelta(activeState, nowMillis)
 }

@@ -44,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brainguard.app.ui.theme.NothingColors
 import com.brainguard.app.ui.theme.NothingFonts
 import com.brainguard.app.ui.theme.NothingMotion
@@ -121,9 +123,13 @@ import java.time.LocalDate
 class MainActivity : ComponentActivity() {
     private val openFriendsSignal = MutableStateFlow(false)
     private val openFocusSignal = MutableStateFlow(false)
+    private val focusPromptSeed = MutableStateFlow(0)
+    private var skipInitialStartIncrement = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        focusPromptSeed.value = System.currentTimeMillis().toInt()
+        skipInitialStartIncrement = true
         val dark = Color(0xFF000000).toArgb()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(dark),
@@ -138,14 +144,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             val openFriends by openFriendsSignal.collectAsState()
             val openFocus by openFocusSignal.collectAsState()
+            val promptSeed by focusPromptSeed.collectAsState()
             BrainGuardRoot(
                 app = application as BrainGuardApp,
                 openFriendsTrigger = openFriends,
                 onConsumedOpenFriends = { openFriendsSignal.value = false },
                 openFocusTrigger = openFocus,
-                onConsumedOpenFocus = { openFocusSignal.value = false }
+                onConsumedOpenFocus = { openFocusSignal.value = false },
+                focusPromptSeed = promptSeed
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (skipInitialStartIncrement) {
+            skipInitialStartIncrement = false
+        } else {
+            focusPromptSeed.value += 1
+        }
+        (application as? BrainGuardApp)?.pomodoroManager?.refreshTodayFocusDay()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -162,6 +180,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         BrainGuardApp.isMainActivityResumed = true
         com.brainguard.app.service.BrainGuardAccessibilityService.dismissOverlays()
+        (application as? BrainGuardApp)?.pomodoroManager?.refreshTodayFocusDay()
         (application as? BrainGuardApp)?.friendsSyncManager?.onAppResumed()
     }
 
@@ -189,7 +208,8 @@ private fun BrainGuardRoot(
     openFriendsTrigger: Boolean = false,
     onConsumedOpenFriends: () -> Unit = {},
     openFocusTrigger: Boolean = false,
-    onConsumedOpenFocus: () -> Unit = {}
+    onConsumedOpenFocus: () -> Unit = {},
+    focusPromptSeed: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -215,6 +235,8 @@ private fun BrainGuardRoot(
     val focusPanelController = remember(scope) { FocusTimersPanelController(scope) }
     var showFocusAddDialog by remember { mutableStateOf(false) }
     var editingFocusPreset by remember { mutableStateOf<PomodoroPreset?>(null) }
+    var isFocusOverlayOpen by remember { mutableStateOf(false) }
+    var expandFocusTimerTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(bottomNotice) {
         if (bottomNotice != null) {
@@ -226,6 +248,7 @@ private fun BrainGuardRoot(
     val selectTab: (MainTab) -> Unit = remember(focusPanelController) {
         { tab ->
             focusPanelController.closeImmediate()
+            if (tab != MainTab.FOCUS) isFocusOverlayOpen = false
             selectedTab = tab
         }
     }
@@ -233,6 +256,7 @@ private fun BrainGuardRoot(
     LaunchedEffect(openFriendsTrigger) {
         if (openFriendsTrigger) {
             focusPanelController.closeImmediate()
+            isFocusOverlayOpen = false
             selectedTab = MainTab.FRIENDS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
@@ -246,6 +270,10 @@ private fun BrainGuardRoot(
             selectedTab = MainTab.FOCUS
             subScreen = SubScreen.NONE
             subScreenBackStack = emptyList()
+            val cur = app.pomodoroManager.activeState.value
+            if (cur != null && cur.status != PomodoroStatus.COMPLETED) {
+                expandFocusTimerTrigger += 1
+            }
             onConsumedOpenFocus()
         }
     }
@@ -319,6 +347,7 @@ private fun BrainGuardRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 today = LocalDate.now()
+                app.pomodoroManager.refreshTodayFocusDay()
                 accessibilityOk = PermissionUtils.isAccessibilityEnabled(context)
                 overlayOk = PermissionUtils.canDrawOverlays(context)
                 batteryOk = PermissionUtils.isIgnoringBatteryOptimizations(context)
@@ -593,7 +622,12 @@ private fun BrainGuardRoot(
                                         pomodoroManager = app.pomodoroManager,
                                         ambientSoundManager = app.ambientSoundManager,
                                         panelController = focusPanelController,
-                                        onOpenTimersPanel = { focusPanelController.open() }
+                                        onOpenTimersPanel = { focusPanelController.open() },
+                                        focusPromptSeed = focusPromptSeed,
+                                        expandTimerRequestCount = expandFocusTimerTrigger,
+                                        onFullScreenOverlayChanged = { isOpen -> isFocusOverlayOpen = isOpen },
+                                        onAddTimer = { showFocusAddDialog = true },
+                                        onEditTimer = { preset -> editingFocusPreset = preset }
                                     )
 
                                     MainTab.BLOCKS -> BlocksScreen(
@@ -649,14 +683,43 @@ private fun BrainGuardRoot(
                             }
                         }
 
-                        // Clean flat docked AMOLED bottom navigation bar
-                        BrainBottomNavBar(
-                            selectedTab = selectedTab,
-                            onSelect = selectTab,
-                            friendsBadgeCount = incomingFriendCount,
-                            focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED,
+                        // Clean flat docked AMOLED bottom navigation bar (hidden cleanly behind full-screen Focus overlays)
+                        val showBottomDock = !(selectedTab == MainTab.FOCUS && isFocusOverlayOpen)
+                        AnimatedVisibility(
+                            visible = showBottomDock,
+                            enter = slideInVertically(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.EXPAND_MS,
+                                    easing = NothingMotion.DecelEase
+                                ),
+                                initialOffsetY = { it }
+                            ) + fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.FAST_MS,
+                                    easing = NothingMotion.DecelEase
+                                )
+                            ),
+                            exit = slideOutVertically(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.CROSSFADE_MS,
+                                    easing = NothingMotion.StandardEase
+                                ),
+                                targetOffsetY = { it }
+                            ) + fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = NothingMotion.FAST_MS,
+                                    easing = NothingMotion.StandardEase
+                                )
+                            ),
                             modifier = Modifier.align(Alignment.BottomCenter)
-                        )
+                        ) {
+                            BrainBottomNavBar(
+                                selectedTab = selectedTab,
+                                onSelect = selectTab,
+                                friendsBadgeCount = incomingFriendCount,
+                                focusBadgeActive = pomodoroActive != null && pomodoroActive?.status != PomodoroStatus.COMPLETED
+                            )
+                        }
                     }
                 }
             }
@@ -735,7 +798,7 @@ private fun BrainGuardRoot(
             )
         }
 
-        if (selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE) {
+        if (selectedTab == MainTab.FOCUS && subScreen == SubScreen.NONE && !isFocusOverlayOpen) {
             FocusTimersSidePanel(
                 controller = focusPanelController,
                 pomodoroManager = app.pomodoroManager,
@@ -757,7 +820,10 @@ private fun BrainGuardRoot(
                         startImmediately = startNow
                     )
                     showFocusAddDialog = false
-                    if (startNow) focusPanelController.close()
+                    if (startNow) {
+                        focusPanelController.close()
+                        expandFocusTimerTrigger += 1
+                    }
                 }
             )
         }
@@ -777,7 +843,10 @@ private fun BrainGuardRoot(
                         startImmediately = startNow
                     )
                     editingFocusPreset = null
-                    if (startNow) focusPanelController.close()
+                    if (startNow) {
+                        focusPanelController.close()
+                        expandFocusTimerTrigger += 1
+                    }
                 }
             )
         }
