@@ -2604,8 +2604,8 @@ private fun FocusExpandedTimerCardContent(
         modifier = modifier.padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
         val availableH = maxHeight
-        // Compute responsive dial diameter so top label + dial + +1m pill + capsule bar + labels never clip
-        val dialDiameter = (availableH - 122.dp).coerceIn(112.dp, 184.dp)
+        // Compute responsive dial diameter so top label + dial + +1m pill sit balanced with breathing room
+        val dialDiameter = (availableH - 82.dp).coerceIn(124.dp, 200.dp)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2667,7 +2667,7 @@ private fun FocusExpandedTimerCardContent(
 
 /**
  * Isolated leaf composable driving the 1-second countdown tick strictly inside the timer dial
- * and session progress bar so 1s ticks never recompose [FocusScreen], the To-Do card, or the dock.
+ * so 1s ticks never recompose [FocusScreen], the To-Do card, or the dock.
  */
 @Composable
 private fun FocusTickingDialAndBar(
@@ -2742,19 +2742,6 @@ private fun FocusTickingDialAndBar(
         currentSeg == null -> ""
         else -> "${currentSeg.roundNumber}/${currentSeg.totalRounds}"
     }
-
-    val totalSessionMillis = remember(state.segments, state.totalExtraMillis, state.extraSegmentMillis) {
-        val base = state.segments.sumOf { it.durationMillis }
-        (base + maxOf(state.totalExtraMillis, state.extraSegmentMillis).coerceAtLeast(0L)).coerceAtLeast(1L)
-    }
-    val totalRemaining = if (isCompleted) 0L else state.totalRemainingAt(now)
-    val sessionElapsed = (totalSessionMillis - totalRemaining).coerceIn(0L, totalSessionMillis)
-    val rawSessionProgress = (sessionElapsed.toFloat() / totalSessionMillis.toFloat()).coerceIn(0f, 1f)
-    val animatedSessionProgress by animateFloatAsState(
-        targetValue = rawSessionProgress,
-        animationSpec = tween(240, easing = NothingMotion.StandardEase),
-        label = "inlineSessionCapsule"
-    )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2857,7 +2844,7 @@ private fun FocusTickingDialAndBar(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 10.dp)
+                .padding(top = 6.dp, bottom = 4.dp)
         ) {
             when {
                 isRinging -> {
@@ -2939,69 +2926,6 @@ private fun FocusTickingDialAndBar(
                         )
                     }
                 }
-            }
-        }
-
-        // 5. Nothing-style hollow capsule progress bar + Space Mono tnum elapsed / remaining labels
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp)
-                    .clip(CircleShape)
-                    .background(NothingColors.Black)
-                    .border(1.dp, NothingColors.White, CircleShape)
-                    .padding(1.5.dp)
-            ) {
-                val fillFraction = animatedSessionProgress.coerceIn(0f, 1f)
-                if (fillFraction > 0.002f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fillFraction)
-                            .clip(CircleShape)
-                            .background(NothingColors.White)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = PomodoroSchedule.formatFocusDuration(sessionElapsed),
-                    color = NothingColors.White,
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 11.sp,
-                        fontFeatureSettings = "tnum",
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        lineHeightStyle = LineHeightStyle(
-                            alignment = LineHeightStyle.Alignment.Center,
-                            trim = LineHeightStyle.Trim.Both
-                        )
-                    )
-                )
-                Text(
-                    text = if (isCompleted) "0m" else "-${PomodoroSchedule.formatRemainingMillisCompact(totalRemaining)}",
-                    color = NothingColors.TextDim,
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 11.sp,
-                        fontFeatureSettings = "tnum",
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        lineHeightStyle = LineHeightStyle(
-                            alignment = LineHeightStyle.Alignment.Center,
-                            trim = LineHeightStyle.Trim.Both
-                        )
-                    )
-                )
             }
         }
     }
@@ -3257,7 +3181,7 @@ private fun FocusYellowNotepadCard(
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val cardShape = remember { RoundedCornerShape(22.dp) }
-    val lineColor = remember { Color.White.copy(alpha = 0.12f) }
+    val lineColor = remember { Color.Black.copy(alpha = 0.28f) }
     val lineStrokePx = remember(density) { with(density) { 1.4.dp.toPx() } }
     val dashEffect = remember(density) {
         val dotPx = with(density) { 1.2.dp.toPx() }
@@ -3318,8 +3242,7 @@ private fun FocusYellowNotepadCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.Hairline, cardShape)
+            .background(NothingColors.Yellow)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val step = size.height / 5f
@@ -3354,7 +3277,7 @@ private fun FocusYellowNotepadCard(
                         fontSize = 18.5.sp,
                         lineHeight = 23.sp,
                         fontWeight = FontWeight.Bold,
-                        color = NothingColors.White,
+                        color = Color.Black,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -3432,10 +3355,10 @@ private fun FocusYellowNotepadCard(
                                 modifier = Modifier
                                     .size(19.dp)
                                     .clip(CircleShape)
-                                    .background(if (item.done) NothingColors.White else Color.Transparent)
+                                    .background(if (item.done) Color.Black else Color.Transparent)
                                     .border(
                                         1.8.dp,
-                                        if (isEditing && !item.done) Color.White.copy(alpha = 0.65f) else NothingColors.White,
+                                        if (isEditing && !item.done) Color.Black.copy(alpha = 0.65f) else Color.Black,
                                         CircleShape
                                     )
                             ) {
@@ -3443,7 +3366,7 @@ private fun FocusYellowNotepadCard(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Done",
-                                        tint = NothingColors.Black,
+                                        tint = NothingColors.Yellow,
                                         modifier = Modifier.size(13.dp)
                                     )
                                 }
@@ -3458,12 +3381,12 @@ private fun FocusYellowNotepadCard(
                                     value = fieldValue,
                                     onValueChange = { incoming -> onExistingDraftChange(item.id, incoming) },
                                     singleLine = true,
-                                    cursorBrush = SolidColor(NothingColors.White),
+                                    cursorBrush = SolidColor(Color.Black),
                                     textStyle = TextStyle(
                                         fontFamily = NothingFonts.Sans,
                                         fontSize = 17.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (item.done) NothingColors.TextDim else NothingColors.White
+                                        color = if (item.done) Color.Black.copy(alpha = 0.55f) else Color.Black
                                     ),
                                     keyboardOptions = KeyboardOptions(
                                         capitalization = KeyboardCapitalization.Sentences,
@@ -3487,7 +3410,7 @@ private fun FocusYellowNotepadCard(
                                     fontFamily = NothingFonts.Sans,
                                     fontSize = 17.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (item.done) NothingColors.TextDim else NothingColors.White,
+                                    color = if (item.done) Color.Black.copy(alpha = 0.42f) else Color.Black,
                                     textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -3549,7 +3472,7 @@ private fun FocusYellowNotepadCard(
                                     modifier = Modifier
                                         .size(19.dp)
                                         .clip(CircleShape)
-                                        .border(1.8.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                                        .border(1.8.dp, Color.Black.copy(alpha = 0.50f), CircleShape)
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Box(
@@ -3562,7 +3485,7 @@ private fun FocusYellowNotepadCard(
                                             fontFamily = NothingFonts.Sans,
                                             fontSize = 17.5.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = Color.White.copy(alpha = 0.34f),
+                                            color = Color.Black.copy(alpha = 0.34f),
                                             maxLines = 1
                                         )
                                     }
@@ -3570,12 +3493,12 @@ private fun FocusYellowNotepadCard(
                                         value = draft,
                                         onValueChange = onDraftChange,
                                         singleLine = true,
-                                        cursorBrush = SolidColor(NothingColors.White),
+                                        cursorBrush = SolidColor(Color.Black),
                                         textStyle = TextStyle(
                                             fontFamily = NothingFonts.Sans,
                                             fontSize = 17.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = NothingColors.White
+                                            color = Color.Black
                                         ),
                                         keyboardOptions = KeyboardOptions(
                                             capitalization = KeyboardCapitalization.Sentences,
@@ -3639,7 +3562,7 @@ private fun FocusYellowNotepadCard(
                 Icon(
                     imageVector = if (editing) Icons.Rounded.Check else Icons.Rounded.Edit,
                     contentDescription = if (editing) "Save and finish editing" else "Edit notepad",
-                    tint = NothingColors.White,
+                    tint = Color.Black,
                     modifier = Modifier.size(20.dp)
                 )
             }
