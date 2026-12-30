@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +21,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -85,6 +87,11 @@ class OverlayController(
     private var velocityTracker: VelocityTracker? = null
     private var isDraggingPill: Boolean = false
     private var hoveringDismiss: Boolean = false
+    private var dragChoreographer: Choreographer? = null
+    private var pendingDragFrameCallback: Choreographer.FrameCallback? = null
+    private var pendingDragX: Int = 0
+    private var pendingDragY: Int = 0
+    private var hasPendingDragCoords: Boolean = false
 
     // Mechanical Nothing OS motion curves (zero bouncy overshoot)
     private val moveEasing = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -184,7 +191,7 @@ class OverlayController(
     private val legacyAudioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
 
     private fun pillOverlayType(): Int =
-        if (useAccessibilityOverlayForPill) {
+        if (useAccessibilityOverlayForPill || !Settings.canDrawOverlays(context)) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -192,6 +199,40 @@ class OverlayController(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+
+    private fun applySafeOverlayOpacity(params: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            params.type != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY &&
+            (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+        ) {
+            val maxOpacity = (context.getSystemService(Context.INPUT_SERVICE) as? InputManager)
+                ?.maximumObscuringOpacityForTouch
+                ?: return
+            if (params.alpha > maxOpacity) {
+                params.alpha = maxOpacity.coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    private fun cancelPendingDragFrame(flushToParams: Boolean = false): Boolean {
+        pendingDragFrameCallback?.let { cb ->
+            runCatching { dragChoreographer?.removeFrameCallback(cb) }
+        }
+        pendingDragFrameCallback = null
+        val flushed = flushToParams && hasPendingDragCoords
+        val targetX = pendingDragX
+        val targetY = pendingDragY
+        hasPendingDragCoords = false
+        if (flushed) {
+            val p = pillParams
+            if (p != null && (p.x != targetX || p.y != targetY)) {
+                p.x = targetX
+                p.y = targetY
+                return true
+            }
+        }
+        return false
+    }
 
     private fun shieldOverlayType(): Int =
         if (Settings.canDrawOverlays(context)) {
@@ -360,6 +401,7 @@ class OverlayController(
                     }
                     x = startX
                     y = startY
+                    applySafeOverlayOpacity(this)
                 }
 
                 // Dynamically re-center the pill whenever width changes (e.g. 9 -> 10, 99 -> 100)
@@ -408,6 +450,7 @@ class OverlayController(
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
+                            cancelPendingDragFrame()
                             pillSnapAnimator?.cancel()
                             pillSnapAnimator = null
                             v.animate().cancel()
@@ -466,10 +509,33 @@ class OverlayController(
 
                                 val nx = desiredX.toInt()
                                 val ny = desiredY.toInt()
-                                if (nx != params.x || ny != params.y) {
-                                    params.x = nx
-                                    params.y = ny
-                                    runCatching { windowManager.updateViewLayout(v, params) }
+                                val curX = if (hasPendingDragCoords) pendingDragX else params.x
+                                val curY = if (hasPendingDragCoords) pendingDragY else params.y
+                                if (nx != curX || ny != curY) {
+                                    pendingDragX = nx
+                                    pendingDragY = ny
+                                    hasPendingDragCoords = true
+                                    if (pendingDragFrameCallback == null) {
+                                        val c = dragChoreographer
+                                            ?: Choreographer.getInstance().also { dragChoreographer = it }
+                                        val cb = Choreographer.FrameCallback {
+                                            pendingDragFrameCallback = null
+                                            if (!isDraggingPill || !hasPendingDragCoords || pillView !== v) {
+                                                hasPendingDragCoords = false
+                                                return@FrameCallback
+                                            }
+                                            val targetX = pendingDragX
+                                            val targetY = pendingDragY
+                                            hasPendingDragCoords = false
+                                            if (targetX != params.x || targetY != params.y) {
+                                                params.x = targetX
+                                                params.y = targetY
+                                                runCatching { windowManager.updateViewLayout(v, params) }
+                                            }
+                                        }
+                                        pendingDragFrameCallback = cb
+                                        c.postFrameCallback(cb)
+                                    }
                                 }
                             }
                             true
@@ -489,6 +555,7 @@ class OverlayController(
                             val isTap = !wasDragging &&
                                 event.actionMasked == MotionEvent.ACTION_UP &&
                                 (event.eventTime - downTimeMs) < 550L
+                            val flushedCoords = cancelPendingDragFrame(flushToParams = wasDragging && !droppedOnClose)
 
                             hideDismissTarget()
                             isDraggingPill = false
@@ -547,6 +614,8 @@ class OverlayController(
                                     }
                                     if (params.x != finalX || params.y != finalY) {
                                         animatePillTo(finalX, finalY) {}
+                                    } else if (flushedCoords) {
+                                        runCatching { windowManager.updateViewLayout(v, params) }
                                     }
                                 }
                             }
@@ -569,6 +638,7 @@ class OverlayController(
                         }
                         params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        applySafeOverlayOpacity(params)
                         runCatching {
                             windowManager.addView(container, params)
                             true
@@ -861,6 +931,7 @@ class OverlayController(
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             y = (sh - dp(152f)).coerceAtLeast(dp(120f))
+            applySafeOverlayOpacity(this)
         }
 
         runCatching {
@@ -1080,6 +1151,7 @@ class OverlayController(
         ).apply {
             setTitle("BrainGuardHideChoice")
             windowAnimations = 0
+            applySafeOverlayOpacity(this)
         }
 
         val added = runCatching {
@@ -1088,6 +1160,7 @@ class OverlayController(
         }.getOrElse {
             if (Settings.canDrawOverlays(context)) {
                 params.type = shieldOverlayType()
+                applySafeOverlayOpacity(params)
                 runCatching {
                     windowManager.addView(root, params)
                     true
@@ -1477,6 +1550,7 @@ class OverlayController(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
+            applySafeOverlayOpacity(this)
         }
 
         val added = runCatching {
@@ -1485,6 +1559,7 @@ class OverlayController(
         }.getOrElse {
             if (Settings.canDrawOverlays(context)) {
                 overlayParams.type = shieldOverlayType()
+                applySafeOverlayOpacity(overlayParams)
                 runCatching {
                     windowManager.addView(root, overlayParams)
                     true
@@ -1655,6 +1730,7 @@ class OverlayController(
     }
 
     private fun removePillInternal() {
+        cancelPendingDragFrame()
         velocityTracker?.recycle()
         velocityTracker = null
         pillSnapAnimator?.cancel()
@@ -1682,7 +1758,6 @@ class OverlayController(
             }
             hideBlockShieldInternal()
             activeDecision = decision
-            requestTransientAudioPause()
 
             // Pure AMOLED black — zero gradient, zero shadow, blocked app cannot peek through
             val root = FrameLayout(context).apply {
@@ -1939,7 +2014,7 @@ class OverlayController(
                 shieldOverlayType(),
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
+                PixelFormat.OPAQUE
             ).apply {
                 title = "BrainGuardBlockShield"
                 windowAnimations = 0
@@ -1948,6 +2023,7 @@ class OverlayController(
             runCatching {
                 windowManager.addView(root, params)
                 blockView = root
+                requestTransientAudioPause()
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 isScreenInteractive = pm?.isInteractive ?: true
                 registerScreenStateReceiver()
@@ -2054,13 +2130,15 @@ class OverlayController(
                         .setAudioAttributes(
                             android.media.AudioAttributes.Builder()
                                 .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                                 .build()
                         )
                         .setOnAudioFocusChangeListener(legacyAudioFocusListener)
                         .build()
-                    activeAudioFocusRequest = req
-                    am.requestAudioFocus(req)
+                    val result = am.requestAudioFocus(req)
+                    if (result != android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+                        activeAudioFocusRequest = req
+                    }
                 }
             } else {
                 @Suppress("DEPRECATION")
@@ -2152,6 +2230,9 @@ class OverlayController(
     }
 
     fun release() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelPendingDragFrame()
+        }
         hideChoiceDialog()
         hideLimitReminder()
         hidePill()
