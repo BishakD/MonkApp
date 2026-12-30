@@ -238,6 +238,8 @@ data class GuardSettings(
     val bestStreak: Int = 0,
     val overlayX: Int = 0,
     val overlayY: Int = 180,
+    val overlayXRatio: Float? = null,
+    val overlayYRatio: Float? = null,
     val pillHiddenUntilMillis: Long = 0L,
     val snoozedUntilMillis: Long = 0L,
     // Monotonic uptime anchors protecting timed locks & 7-day cap cooldown from wall-clock jumps
@@ -306,5 +308,97 @@ data class GuardSettings(
 
     companion object {
         const val DAILY_LIMIT_COOLDOWN_MILLIS = 7L * 24L * 60L * 60L * 1000L
+    }
+}
+
+data class OverlayBounds(
+    val minX: Int,
+    val maxX: Int,
+    val minY: Int,
+    val maxY: Int
+) {
+    val spanX: Int get() = (maxX - minX).coerceAtLeast(0)
+    val spanY: Int get() = (maxY - minY).coerceAtLeast(0)
+}
+
+object PillPositionMath {
+    const val DEFAULT_X_RATIO: Float = 0.5f
+    const val DEFAULT_Y_RATIO: Float = 0.04f
+
+    fun clampRatio(value: Float): Float =
+        if (value.isNaN()) 0.5f else value.coerceIn(0f, 1f)
+
+    fun computeUsableBounds(
+        screenWidth: Int,
+        screenHeight: Int,
+        insetLeft: Int,
+        insetTop: Int,
+        insetRight: Int,
+        insetBottom: Int,
+        pillWidth: Int,
+        pillHeight: Int,
+        edgeMarginPx: Int
+    ): OverlayBounds {
+        val safeW = screenWidth.coerceAtLeast(1)
+        val safeH = screenHeight.coerceAtLeast(1)
+        val safePillW = pillWidth.coerceAtLeast(0)
+        val safePillH = pillHeight.coerceAtLeast(0)
+        val safeMargin = edgeMarginPx.coerceAtLeast(0)
+
+        val minX = insetLeft.coerceAtLeast(0) + safeMargin
+        val maxX = (safeW - insetRight.coerceAtLeast(0) - safeMargin - safePillW).coerceAtLeast(minX)
+        val minY = insetTop.coerceAtLeast(0) + safeMargin
+        val maxY = (safeH - insetBottom.coerceAtLeast(0) - safeMargin - safePillH).coerceAtLeast(minY)
+        return OverlayBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
+    }
+
+    fun pixelsToRatios(x: Int, y: Int, bounds: OverlayBounds): Pair<Float, Float> {
+        val rx = if (bounds.spanX > 0) (x - bounds.minX).toFloat() / bounds.spanX.toFloat() else DEFAULT_X_RATIO
+        val ry = if (bounds.spanY > 0) (y - bounds.minY).toFloat() / bounds.spanY.toFloat() else DEFAULT_Y_RATIO
+        return clampRatio(rx) to clampRatio(ry)
+    }
+
+    fun ratiosToPixels(xRatio: Float, yRatio: Float, bounds: OverlayBounds): Pair<Int, Int> {
+        val safeRx = clampRatio(xRatio)
+        val safeRy = clampRatio(yRatio)
+        val px = (bounds.minX + safeRx * bounds.spanX).toInt().coerceIn(bounds.minX, maxOf(bounds.minX, bounds.maxX))
+        val py = (bounds.minY + safeRy * bounds.spanY).toInt().coerceIn(bounds.minY, maxOf(bounds.minY, bounds.maxY))
+        return px to py
+    }
+
+    fun defaultYRatioForOffset(bounds: OverlayBounds, preferredTopOffsetPx: Int): Float {
+        if (bounds.spanY <= 0) return DEFAULT_Y_RATIO
+        return clampRatio(preferredTopOffsetPx.coerceAtLeast(0).toFloat() / bounds.spanY.toFloat())
+    }
+
+    /**
+     * Resolves normalized 0f..1f pill ratios without ever misinterpreting legacy integer pixel
+     * coordinates as ratios. When ratio keys are absent (or non-finite), migrates legacy pixel
+     * coordinates once against current usable [bounds] and clamps to 0f..1f, or falls back to
+     * safe default top-center ratios.
+     */
+    fun resolveRatios(
+        xRatio: Float?,
+        yRatio: Float?,
+        legacyX: Int,
+        legacyY: Int,
+        bounds: OverlayBounds,
+        defaultYRatio: Float = DEFAULT_Y_RATIO
+    ): Pair<Float, Float> {
+        val validX = xRatio?.takeIf { it.isFinite() }?.let(::clampRatio)
+        val validY = yRatio?.takeIf { it.isFinite() }?.let(::clampRatio)
+        if (validX != null && validY != null) return validX to validY
+
+        val safeDefaultY = clampRatio(defaultYRatio)
+        val (migratedX, migratedY) = if (legacyX > 0) {
+            if (legacyY > 0) {
+                pixelsToRatios(legacyX, legacyY, bounds)
+            } else {
+                pixelsToRatios(legacyX, bounds.minY, bounds).first to safeDefaultY
+            }
+        } else {
+            DEFAULT_X_RATIO to safeDefaultY
+        }
+        return (validX ?: migratedX) to (validY ?: migratedY)
     }
 }

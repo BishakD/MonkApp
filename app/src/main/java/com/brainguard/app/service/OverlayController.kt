@@ -4,9 +4,11 @@ import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -28,6 +30,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.Button
@@ -36,9 +39,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.brainguard.app.R
 import com.brainguard.app.data.BlockDecision
 import com.brainguard.app.data.CounterSize
+import com.brainguard.app.data.OverlayBounds
+import com.brainguard.app.data.PillPositionMath
 import kotlin.math.hypot
 
 /**
@@ -57,7 +64,7 @@ import kotlin.math.hypot
 class OverlayController(
     private val context: Context,
     private val useAccessibilityOverlayForPill: Boolean,
-    private val onPillMoved: (x: Int, y: Int) -> Unit,
+    private val onPillMoved: (xRatio: Float, yRatio: Float) -> Unit,
     private val onPillHideRequested: (untilMillis: Long?) -> Unit,
     private val onLockReelsOneHour: () -> Unit,
     private val onLeaveRequested: (isFullApp: Boolean) -> Unit,
@@ -73,8 +80,21 @@ class OverlayController(
     private var latestSize: CounterSize = CounterSize.MEDIUM
     private var latestSavedX: Int = 0
     private var latestSavedY: Int = 220
-    private var sessionPillX: Int? = null
-    private var sessionPillY: Int? = null
+    private var latestSavedXRatio: Float? = null
+    private var latestSavedYRatio: Float? = null
+    private var sessionPillXRatio: Float? = null
+    private var sessionPillYRatio: Float? = null
+    private var migratedLegacyCoords: Boolean = false
+    private var lastDisplayGeometry: ScreenGeometry? = null
+    private var configCallbacksRegistered: Boolean = false
+    private val displayConfigCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            handler.post { reclampPillForDisplayChange() }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
 
     // Pill state
     private var pillView: LinearLayout? = null
@@ -249,13 +269,121 @@ class OverlayController(
     private fun dp(value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
-    private fun screenSize(): Pair<Int, Int> {
+    private data class ScreenGeometry(
+        val width: Int,
+        val height: Int,
+        val insetLeft: Int,
+        val insetTop: Int,
+        val insetRight: Int,
+        val insetBottom: Int
+    )
+
+    private fun screenGeometry(): ScreenGeometry {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
+            val metrics = windowManager.currentWindowMetrics
+            val bounds = metrics.bounds
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            ScreenGeometry(
+                width = bounds.width().coerceAtLeast(1),
+                height = bounds.height().coerceAtLeast(1),
+                insetLeft = insets.left,
+                insetTop = insets.top,
+                insetRight = insets.right,
+                insetBottom = insets.bottom
+            )
         } else {
             val dm = context.resources.displayMetrics
-            dm.widthPixels to dm.heightPixels
+            val compatInsets = pillView?.let { v ->
+                ViewCompat.getRootWindowInsets(v)?.getInsetsIgnoringVisibility(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+            }
+            val defaultTop = dp(24f)
+            val defaultBottom = dp(48f)
+            ScreenGeometry(
+                width = dm.widthPixels.coerceAtLeast(1),
+                height = dm.heightPixels.coerceAtLeast(1),
+                insetLeft = compatInsets?.left ?: 0,
+                insetTop = maxOf(defaultTop, compatInsets?.top ?: 0),
+                insetRight = compatInsets?.right ?: 0,
+                insetBottom = maxOf(defaultBottom, compatInsets?.bottom ?: 0)
+            )
+        }
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val g = screenGeometry()
+        return g.width to g.height
+    }
+
+    private fun pillBounds(
+        pillWidth: Int,
+        pillHeight: Int,
+        edgeMarginPx: Int = dp(8f),
+        geometry: ScreenGeometry = screenGeometry()
+    ): OverlayBounds = PillPositionMath.computeUsableBounds(
+        screenWidth = geometry.width,
+        screenHeight = geometry.height,
+        insetLeft = geometry.insetLeft,
+        insetTop = geometry.insetTop,
+        insetRight = geometry.insetRight,
+        insetBottom = geometry.insetBottom,
+        pillWidth = pillWidth,
+        pillHeight = pillHeight,
+        edgeMarginPx = edgeMarginPx
+    )
+
+    private fun defaultYRatioFor(bounds: OverlayBounds): Float =
+        PillPositionMath.defaultYRatioForOffset(bounds, preferredTopOffsetPx = dp(24f))
+
+    private fun registerDisplayConfigCallbacks() {
+        if (configCallbacksRegistered) return
+        runCatching {
+            context.registerComponentCallbacks(displayConfigCallbacks)
+            configCallbacksRegistered = true
+        }
+    }
+
+    private fun unregisterDisplayConfigCallbacks() {
+        if (!configCallbacksRegistered) return
+        runCatching { context.unregisterComponentCallbacks(displayConfigCallbacks) }
+        configCallbacksRegistered = false
+    }
+
+    private fun reclampPillForDisplayChange() {
+        val v = pillView ?: return
+        val params = pillParams ?: return
+        if (isDraggingPill) return
+        val geom = screenGeometry()
+        lastDisplayGeometry = geom
+        val scale = latestSize.scaleFactor.coerceAtLeast(0.85f)
+        val vw = v.width.takeIf { it > 0 } ?: dp(48f * scale)
+        val vh = v.height.takeIf { it > 0 } ?: dp(42f * scale)
+        val bounds = pillBounds(vw, vh, geometry = geom)
+        val (rx, ry) = PillPositionMath.resolveRatios(
+            xRatio = sessionPillXRatio ?: latestSavedXRatio,
+            yRatio = sessionPillYRatio ?: latestSavedYRatio,
+            legacyX = latestSavedX,
+            legacyY = latestSavedY,
+            bounds = bounds,
+            defaultYRatio = defaultYRatioFor(bounds)
+        )
+        val (nx, ny) = PillPositionMath.ratiosToPixels(rx, ry, bounds)
+        if (params.x != nx || params.y != ny) {
+            params.x = nx
+            params.y = ny
+            runCatching { windowManager.updateViewLayout(v, params) }
+        }
+        val dView = dismissView
+        val dParams = dismissParams
+        if (dView != null && dParams != null) {
+            val newDismissY = (geom.height - geom.insetBottom - dp(128f)).coerceAtLeast(bounds.minY)
+            if (dParams.y != newDismissY) {
+                dParams.y = newDismissY
+                runCatching { windowManager.updateViewLayout(dView, dParams) }
+            }
         }
     }
 
@@ -301,7 +429,9 @@ class OverlayController(
         dailyLimit: Int,
         size: CounterSize,
         savedX: Int,
-        savedY: Int
+        savedY: Int,
+        savedXRatio: Float? = null,
+        savedYRatio: Float? = null
     ) {
         if (!size.visible) {
             hidePill()
@@ -318,6 +448,11 @@ class OverlayController(
             latestSize = size
             latestSavedX = savedX
             latestSavedY = savedY
+            if (savedXRatio != null && savedYRatio != null && savedXRatio.isFinite() && savedYRatio.isFinite()) {
+                latestSavedXRatio = PillPositionMath.clampRatio(savedXRatio)
+                latestSavedYRatio = PillPositionMath.clampRatio(savedYRatio)
+                migratedLegacyCoords = true
+            }
 
             if (isLimitReminderActive) {
                 return@post
@@ -368,20 +503,27 @@ class OverlayController(
                 }
                 container.addView(numberView)
 
-                val (sw, sh) = screenSize()
+                val geom = screenGeometry()
+                lastDisplayGeometry = geom
                 val estWidth = dp(48f * scale)
                 val estHeight = dp(42f * scale)
-                val minX = dp(10f)
-                val maxX = (sw - estWidth - dp(10f)).coerceAtLeast(minX)
-                val minY = dp(56f)
-                val maxY = (sh - estHeight - dp(96f)).coerceAtLeast(minY)
-
-                val defaultX = ((sw - estWidth) / 2).coerceIn(minX, maxX)
-                val defaultY = dp(86f).coerceIn(minY, maxY)
-                val startX = sessionPillX?.coerceIn(minX, maxX)
-                    ?: if (savedX > 0) savedX.coerceIn(minX, maxX) else defaultX
-                val startY = sessionPillY?.coerceIn(minY, maxY)
-                    ?: if (savedX > 0 && savedY > 0) savedY.coerceIn(minY, maxY) else defaultY
+                val bounds = pillBounds(estWidth, estHeight, geometry = geom)
+                val hasSavedRatios = (latestSavedXRatio != null && latestSavedYRatio != null)
+                val (resolvedRx, resolvedRy) = PillPositionMath.resolveRatios(
+                    xRatio = sessionPillXRatio ?: latestSavedXRatio,
+                    yRatio = sessionPillYRatio ?: latestSavedYRatio,
+                    legacyX = savedX,
+                    legacyY = savedY,
+                    bounds = bounds,
+                    defaultYRatio = defaultYRatioFor(bounds)
+                )
+                if (!hasSavedRatios && !migratedLegacyCoords && savedX > 0) {
+                    migratedLegacyCoords = true
+                    latestSavedXRatio = resolvedRx
+                    latestSavedYRatio = resolvedRy
+                    onPillMoved(resolvedRx, resolvedRy)
+                }
+                val (startX, startY) = PillPositionMath.ratiosToPixels(resolvedRx, resolvedRy, bounds)
 
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -404,6 +546,13 @@ class OverlayController(
                     applySafeOverlayOpacity(this)
                 }
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    container.setOnApplyWindowInsetsListener { _, insets ->
+                        handler.post { reclampPillForDisplayChange() }
+                        insets
+                    }
+                }
+
                 // Dynamically re-center the pill whenever width changes (e.g. 9 -> 10, 99 -> 100)
                 // so 1-digit numbers stay dead-center and 2+ digit numbers shift left by half the delta.
                 container.addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ ->
@@ -411,15 +560,15 @@ class OverlayController(
                     val newW = right - left
                     val oldW = oldRight - oldLeft
                     if (newW <= 0 || newW == oldW) return@addOnLayoutChangeListener
-                    val (curW, _) = screenSize()
-                    val targetX = if (sessionPillX == null && latestSavedX <= 0) {
-                        ((curW - newW) / 2).coerceAtLeast(dp(10f))
+                    val layoutBounds = pillBounds(newW, v.height.coerceAtLeast(estHeight))
+                    val targetX = if (sessionPillXRatio == null && latestSavedXRatio == null && latestSavedX <= 0) {
+                        PillPositionMath.ratiosToPixels(PillPositionMath.DEFAULT_X_RATIO, 0f, layoutBounds).first
                     } else if (oldW > 0) {
                         val centerX = params.x + oldW / 2
-                        (centerX - newW / 2).coerceIn(
-                            dp(8f),
-                            (curW - newW - dp(8f)).coerceAtLeast(dp(8f))
-                        ).also { sessionPillX = it }
+                        (centerX - newW / 2).coerceIn(layoutBounds.minX, layoutBounds.maxX).also { clampedX ->
+                            val (rx, _) = PillPositionMath.pixelsToRatios(clampedX, params.y, layoutBounds)
+                            sessionPillXRatio = rx
+                        }
                     } else {
                         return@addOnLayoutChangeListener
                     }
@@ -440,13 +589,16 @@ class OverlayController(
                 var downTimeMs = 0L
 
                 container.setOnTouchListener { v, event ->
-                    val (curW, curH) = screenSize()
+                    val curGeom = screenGeometry()
+                    val curW = curGeom.width
+                    val curH = curGeom.height
                     val vw = v.width.coerceAtLeast(estWidth)
                     val vh = v.height.coerceAtLeast(estHeight)
-                    val clampMinX = dp(8f).toFloat()
-                    val clampMaxX = (curW - vw - dp(8f)).coerceAtLeast(dp(8f)).toFloat()
-                    val clampMinY = dp(40f).toFloat()
-                    val clampMaxY = (curH - vh - dp(60f)).coerceAtLeast(dp(40f)).toFloat()
+                    val touchBounds = pillBounds(vw, vh, geometry = curGeom)
+                    val clampMinX = touchBounds.minX.toFloat()
+                    val clampMaxX = touchBounds.maxX.toFloat()
+                    val clampMinY = touchBounds.minY.toFloat()
+                    val clampMaxY = touchBounds.maxY.toFloat()
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
@@ -568,18 +720,28 @@ class OverlayController(
                                     val restoreSize = latestSize
                                     val restoreX = latestSavedX
                                     val restoreY = latestSavedY
+                                    val restoreXRatio = latestSavedXRatio
+                                    val restoreYRatio = latestSavedYRatio
                                     removePillInternal()
                                     showHideDurationDialog(
                                         onChosen = { untilMillis ->
-                                            sessionPillX = null
-                                            sessionPillY = null
+                                            sessionPillXRatio = null
+                                            sessionPillYRatio = null
                                             hideChoiceDialogInternal()
                                             onPillHideRequested(untilMillis)
                                         },
                                         onCancel = {
                                             hideChoiceDialogInternal()
                                             onPillHideRequested(null)
-                                            showOrUpdatePill(restoreCount, restoreLimit, restoreSize, restoreX, restoreY)
+                                            showOrUpdatePill(
+                                                restoreCount,
+                                                restoreLimit,
+                                                restoreSize,
+                                                restoreX,
+                                                restoreY,
+                                                restoreXRatio,
+                                                restoreYRatio
+                                            )
                                         }
                                     )
                                 }
@@ -592,25 +754,23 @@ class OverlayController(
                                         size = latestSize,
                                         savedX = params.x,
                                         savedY = params.y,
-                                        showPillAfter = true
+                                        showPillAfter = true,
+                                        savedXRatio = sessionPillXRatio ?: latestSavedXRatio,
+                                        savedYRatio = sessionPillYRatio ?: latestSavedYRatio
                                     )
                                 }
                                 else -> {
-                                    // Free placement — keep and persist where the user dropped the pill.
-                                    val finalX = params.x.coerceIn(
-                                        dp(8f),
-                                        (curW - vw - dp(8f)).coerceAtLeast(dp(8f))
-                                    )
-                                    val finalY = params.y.coerceIn(
-                                        dp(50f),
-                                        (curH - vh - dp(84f)).coerceAtLeast(dp(50f))
-                                    )
-                                    sessionPillX = finalX
-                                    sessionPillY = finalY
-                                    if (wasDragging && (finalX != latestSavedX || finalY != latestSavedY)) {
-                                        latestSavedX = finalX
-                                        latestSavedY = finalY
-                                        onPillMoved(finalX, finalY)
+                                    // Free placement — clamp to cutout-safe bounds and persist normalized ratios.
+                                    val finalX = params.x.coerceIn(touchBounds.minX, touchBounds.maxX)
+                                    val finalY = params.y.coerceIn(touchBounds.minY, touchBounds.maxY)
+                                    val (newRx, newRy) = PillPositionMath.pixelsToRatios(finalX, finalY, touchBounds)
+                                    sessionPillXRatio = newRx
+                                    sessionPillYRatio = newRy
+                                    if (wasDragging && (newRx != latestSavedXRatio || newRy != latestSavedYRatio)) {
+                                        latestSavedXRatio = newRx
+                                        latestSavedYRatio = newRy
+                                        migratedLegacyCoords = true
+                                        onPillMoved(newRx, newRy)
                                     }
                                     if (params.x != finalX || params.y != finalY) {
                                         animatePillTo(finalX, finalY) {}
@@ -652,18 +812,33 @@ class OverlayController(
                     pillParams = params
                     pillNumberView = numberView
                     displayedCount = count
+                    registerDisplayConfigCallbacks()
                     // Pixel-exact horizontal centering when starting a fresh session at default position
-                    if (sessionPillX == null && savedX <= 0) {
+                    if (sessionPillXRatio == null && latestSavedXRatio == null && savedX <= 0) {
                         container.post {
-                            if (pillView === container && sessionPillX == null && latestSavedX <= 0 && !isDraggingPill) {
-                                val (curW, _) = screenSize()
-                                val centeredX = ((curW - container.width) / 2).coerceAtLeast(dp(10f))
+                            if (pillView === container &&
+                                sessionPillXRatio == null &&
+                                latestSavedXRatio == null &&
+                                latestSavedX <= 0 &&
+                                !isDraggingPill
+                            ) {
+                                val layoutBounds = pillBounds(
+                                    container.width.coerceAtLeast(estWidth),
+                                    container.height.coerceAtLeast(estHeight)
+                                )
+                                val centeredX = PillPositionMath.ratiosToPixels(
+                                    PillPositionMath.DEFAULT_X_RATIO,
+                                    0f,
+                                    layoutBounds
+                                ).first
                                 if (params.x != centeredX) {
                                     params.x = centeredX
                                     runCatching { windowManager.updateViewLayout(container, params) }
                                 }
                             }
                         }
+                    } else {
+                        container.post { reclampPillForDisplayChange() }
                     }
                     // Pre-attach hidden dismiss target after first layout so dragging has ZERO hitch
                     handler.post { ensureDismissTargetAttached() }
@@ -671,6 +846,10 @@ class OverlayController(
             } else {
                 pillBackground?.setColor(bgColor)
                 pillBackground?.setStroke(dp(1.2f).coerceAtLeast(1), strokeColor)
+                val currentGeom = screenGeometry()
+                if (!isDraggingPill && lastDisplayGeometry != currentGeom) {
+                    reclampPillForDisplayChange()
+                }
                 if (displayedCount != count) {
                     animateCountSlideUp(count, textColor)
                 } else {
@@ -1192,7 +1371,9 @@ class OverlayController(
         size: CounterSize,
         savedX: Int,
         savedY: Int,
-        showPillAfter: Boolean
+        showPillAfter: Boolean,
+        savedXRatio: Float? = null,
+        savedYRatio: Float? = null
     ) {
         handler.post {
             showMorphCard(
@@ -1202,7 +1383,9 @@ class OverlayController(
                 size = size,
                 savedX = savedX,
                 savedY = savedY,
-                showPillAfter = showPillAfter
+                showPillAfter = showPillAfter,
+                savedXRatio = savedXRatio,
+                savedYRatio = savedYRatio
             )
         }
     }
@@ -1220,10 +1403,14 @@ class OverlayController(
         size: CounterSize,
         savedX: Int,
         savedY: Int,
-        showPillAfter: Boolean
+        showPillAfter: Boolean,
+        savedXRatio: Float? = null,
+        savedYRatio: Float? = null
     ) {
         hideLimitReminderInternal()
-        val (sw, sh) = screenSize()
+        val geom = screenGeometry()
+        val sw = geom.width
+        val sh = geom.height
         val scale = size.scaleFactor.coerceAtLeast(0.85f)
         val safeLimit = dailyLimit.coerceAtLeast(1)
         val remaining = (safeLimit - count).coerceAtLeast(0)
@@ -1232,9 +1419,18 @@ class OverlayController(
         // Capture exact current pill geometry so expansion feels seamless & native
         val estW = dp(92f * scale)
         val estH = dp(44f * scale)
-        val startX = pillParams?.x ?: if (savedX <= 0) (sw - estW) / 2
-        else savedX.coerceIn(dp(10f), (sw - estW - dp(10f)).coerceAtLeast(dp(10f)))
-        val startY = pillParams?.y ?: savedY.coerceIn(dp(56f), (sh - estH - dp(96f)).coerceAtLeast(dp(56f)))
+        val startBounds = pillBounds(estW, estH, geometry = geom)
+        val (morphRx, morphRy) = PillPositionMath.resolveRatios(
+            xRatio = savedXRatio ?: sessionPillXRatio ?: latestSavedXRatio,
+            yRatio = savedYRatio ?: sessionPillYRatio ?: latestSavedYRatio,
+            legacyX = savedX,
+            legacyY = savedY,
+            bounds = startBounds,
+            defaultYRatio = defaultYRatioFor(startBounds)
+        )
+        val (fallbackStartX, fallbackStartY) = PillPositionMath.ratiosToPixels(morphRx, morphRy, startBounds)
+        val startX = pillParams?.x ?: fallbackStartX
+        val startY = pillParams?.y ?: fallbackStartY
         val startW = pillView?.width?.takeIf { it > 0 } ?: estW
         val startH = pillView?.height?.takeIf { it > 0 } ?: estH
 
@@ -1572,7 +1768,15 @@ class OverlayController(
         if (!added) {
             isLimitReminderActive = false
             if (showPillAfter) {
-                showOrUpdatePill(latestCount, latestDailyLimit, latestSize, startX, startY)
+                showOrUpdatePill(
+                    latestCount,
+                    latestDailyLimit,
+                    latestSize,
+                    latestSavedX,
+                    latestSavedY,
+                    latestSavedXRatio,
+                    latestSavedYRatio
+                )
             }
             return
         }
@@ -1641,7 +1845,15 @@ class OverlayController(
                             if (retractCancelled || limitReminderView !== root) return
                             hideLimitReminderInternal()
                             if (showPillAfter) {
-                                showOrUpdatePill(latestCount, latestDailyLimit, latestSize, startX, startY)
+                                showOrUpdatePill(
+                                    latestCount,
+                                    latestDailyLimit,
+                                    latestSize,
+                                    latestSavedX,
+                                    latestSavedY,
+                                    latestSavedXRatio,
+                                    latestSavedYRatio
+                                )
                             }
                         }
                     })
@@ -1723,13 +1935,14 @@ class OverlayController(
 
     fun hidePill() {
         handler.post {
-            sessionPillX = null
-            sessionPillY = null
+            sessionPillXRatio = null
+            sessionPillYRatio = null
             removePillInternal()
         }
     }
 
     private fun removePillInternal() {
+        unregisterDisplayConfigCallbacks()
         cancelPendingDragFrame()
         velocityTracker?.recycle()
         velocityTracker = null

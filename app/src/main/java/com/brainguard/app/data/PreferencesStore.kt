@@ -7,6 +7,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -52,6 +53,8 @@ class PreferencesStore(private val context: Context) {
         val BEST_STREAK = intPreferencesKey("best_streak")
         val OVERLAY_X = intPreferencesKey("overlay_x")
         val OVERLAY_Y = intPreferencesKey("overlay_y")
+        val OVERLAY_X_RATIO = floatPreferencesKey("overlay_x_ratio")
+        val OVERLAY_Y_RATIO = floatPreferencesKey("overlay_y_ratio")
         val PILL_HIDDEN_UNTIL = longPreferencesKey("pill_hidden_until")
         val SNOOZED_UNTIL = longPreferencesKey("snoozed_until")
     }
@@ -124,6 +127,8 @@ class PreferencesStore(private val context: Context) {
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             overlayX = prefs[Keys.OVERLAY_X] ?: 0,
             overlayY = prefs[Keys.OVERLAY_Y] ?: 220,
+            overlayXRatio = prefs[Keys.OVERLAY_X_RATIO]?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+            overlayYRatio = prefs[Keys.OVERLAY_Y_RATIO]?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
             pillHiddenUntilMillis = prefs[Keys.PILL_HIDDEN_UNTIL] ?: 0L,
             snoozedUntilMillis = prefs[Keys.SNOOZED_UNTIL] ?: 0L,
             strictLockAnchor = strictAnchor,
@@ -400,6 +405,13 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit {
             it[Keys.OVERLAY_X] = x
             it[Keys.OVERLAY_Y] = y
+        }
+    }
+
+    suspend fun updateOverlayPositionRatios(xRatio: Float, yRatio: Float) {
+        context.dataStore.edit {
+            it[Keys.OVERLAY_X_RATIO] = PillPositionMath.clampRatio(xRatio)
+            it[Keys.OVERLAY_Y_RATIO] = PillPositionMath.clampRatio(yRatio)
         }
     }
 

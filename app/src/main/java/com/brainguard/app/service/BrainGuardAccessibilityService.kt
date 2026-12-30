@@ -179,8 +179,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         overlayController = OverlayController(
             context = this,
             useAccessibilityOverlayForPill = true,
-            onPillMoved = { x, y ->
-                serviceScope.launch { app.prefs.updateOverlayPosition(x, y) }
+            onPillMoved = { xRatio, yRatio ->
+                serviceScope.launch { app.prefs.updateOverlayPositionRatios(xRatio, yRatio) }
             },
             onPillHideRequested = { untilMillis ->
                 if (untilMillis != null) {
@@ -973,7 +973,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     dailyLimit = settings.dailyLimit,
                     size = settings.counterSize,
                     savedX = settings.overlayX,
-                    savedY = settings.overlayY
+                    savedY = settings.overlayY,
+                    savedXRatio = settings.overlayXRatio,
+                    savedYRatio = settings.overlayYRatio
                 )
             }
             return
@@ -994,7 +996,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 dailyLimit = settings.dailyLimit,
                 size = settings.counterSize,
                 savedX = settings.overlayX,
-                savedY = settings.overlayY
+                savedY = settings.overlayY,
+                savedXRatio = settings.overlayXRatio,
+                savedYRatio = settings.overlayYRatio
             )
         } else {
             overlayController.hidePill()
@@ -1104,7 +1108,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 size = settings.counterSize,
                 savedX = settings.overlayX,
                 savedY = settings.overlayY,
-                showPillAfter = !settings.isPillHidden(now)
+                showPillAfter = !settings.isPillHidden(now),
+                savedXRatio = settings.overlayXRatio,
+                savedYRatio = settings.overlayYRatio
             )
         } else if (!settings.isPillHidden(now) && !systemShadeOpen) {
             overlayController.showOrUpdatePill(
@@ -1112,7 +1118,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                 dailyLimit = limit,
                 size = settings.counterSize,
                 savedX = settings.overlayX,
-                savedY = settings.overlayY
+                savedY = settings.overlayY,
+                savedXRatio = settings.overlayXRatio,
+                savedYRatio = settings.overlayYRatio
             )
         }
 
