@@ -99,7 +99,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -221,7 +220,6 @@ import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroPreset
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
-import com.brainguard.app.pomodoro.PomodoroStore
 import com.brainguard.app.pomodoro.liveTodayFocusMillis
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
@@ -415,7 +413,6 @@ fun FocusScreen(
     val todayFocusMillisState = pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
     val ambientStateState = ambientSoundManager.state.collectAsStateWithLifecycle()
     val presetsState = pomodoroManager.presets.collectAsStateWithLifecycle()
-    val pinnedPresetIdsState = pomodoroManager.pinnedPresetIds.collectAsStateWithLifecycle()
 
     var openSwipePresetId by remember { mutableStateOf<String?>(null) }
     var isTodoEditing by remember { mutableStateOf(false) }
@@ -1116,8 +1113,6 @@ fun FocusScreen(
                 // Idle / Preset list layer (internally scrollable, strictly zero scrollbars/indicators)
                 FocusTimerPresetListContent(
                     presets = presetsState.value,
-                    pinnedIds = pinnedPresetIdsState.value,
-                    activePresetId = currentActive?.presetId,
                     openSwipePresetId = openSwipePresetId,
                     onOpenSwipeChange = { openSwipePresetId = it },
                     onTileBoundsChanged = { presetId, bounds ->
@@ -1129,22 +1124,6 @@ fun FocusScreen(
                     },
                     onEditPreset = { preset ->
                         openInlineEditor(preset)
-                    },
-                    onTogglePin = { preset ->
-                        when (pomodoroManager.togglePin(preset.id)) {
-                            PomodoroManager.PinToggleResult.PINNED ->
-                                performCrispHaptic(context, strong = false)
-                            PomodoroManager.PinToggleResult.UNPINNED ->
-                                performCrispHaptic(context, strong = false)
-                            PomodoroManager.PinToggleResult.LIMIT_REACHED -> {
-                                performCrispHaptic(context, strong = true)
-                                Toast.makeText(
-                                    context,
-                                    "You can pin up to ${PomodoroStore.MAX_PINNED_TIMERS} timers",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
                     },
                     onDeletePreset = { preset ->
                         if (openSwipePresetId == preset.id) openSwipePresetId = null
@@ -2176,14 +2155,11 @@ private fun FocusDockCircleButton(
 @Composable
 private fun FocusTimerPresetListContent(
     presets: List<PomodoroPreset>,
-    pinnedIds: List<String>,
-    activePresetId: String?,
     openSwipePresetId: String?,
     onOpenSwipeChange: (String?) -> Unit,
     onTileBoundsChanged: (String, Rect) -> Unit,
     onTapPreset: (PomodoroPreset) -> Unit,
     onEditPreset: (PomodoroPreset) -> Unit,
-    onTogglePin: (PomodoroPreset) -> Unit,
     onDeletePreset: (PomodoroPreset) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2201,21 +2177,17 @@ private fun FocusTimerPresetListContent(
             )
         }
     } else {
-        // Strictly zero scrollbars, zero scroll indicators, zero page capsules
+        // Strictly zero scrollbars, zero scroll indicators, zero page capsules; flush to card top/bottom edges
         LazyColumn(
-            modifier = modifier,
-            contentPadding = PaddingValues(vertical = 4.dp)
+            modifier = modifier
         ) {
             itemsIndexed(
                 items = presets,
                 key = { _, preset -> preset.id },
                 contentType = { _, _ -> "focus_timer_tile" }
             ) { index, preset ->
-                val isPinned = preset.id in pinnedIds
                 FocusPlainTimerTile(
                     preset = preset,
-                    isPinned = isPinned,
-                    isActive = activePresetId == preset.id,
                     isSwipeOpen = openSwipePresetId == preset.id,
                     onSwipeOpenChange = { open ->
                         onOpenSwipeChange(
@@ -2227,7 +2199,6 @@ private fun FocusTimerPresetListContent(
                     onBoundsChanged = { rect -> onTileBoundsChanged(preset.id, rect) },
                     onTapStart = { onTapPreset(preset) },
                     onEdit = { onEditPreset(preset) },
-                    onTogglePin = { onTogglePin(preset) },
                     onDelete = { onDeletePreset(preset) }
                 )
                 if (index < presets.lastIndex) {
@@ -2245,14 +2216,11 @@ private fun FocusTimerPresetListContent(
 @Composable
 private fun FocusPlainTimerTile(
     preset: PomodoroPreset,
-    isPinned: Boolean,
-    isActive: Boolean,
     isSwipeOpen: Boolean,
     onSwipeOpenChange: (Boolean) -> Unit,
     onBoundsChanged: (Rect) -> Unit,
     onTapStart: () -> Unit,
     onEdit: () -> Unit,
-    onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2279,8 +2247,8 @@ private fun FocusPlainTimerTile(
         }
     }
 
-    val swipePx = (-offsetX.value).coerceAtLeast(0f)
-    val revealWidthDp = with(density) { swipePx.toDp() }
+    val shiftPx = (-offsetX.value.roundToInt()).coerceAtLeast(0)
+    val revealWidthDp = with(density) { shiftPx.toDp() }
     val subtitle = remember(preset.focusMinutes, preset.breakMinutes, preset.totalMinutes) {
         formatTimerSubtitle(preset)
     }
@@ -2294,6 +2262,7 @@ private fun FocusPlainTimerTile(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clipToBounds()
             .onSizeChanged { sz ->
                 if (sz.width > 0) rowWidthPx = sz.width.toFloat()
             }
@@ -2303,11 +2272,9 @@ private fun FocusPlainTimerTile(
                 }
             }
     ) {
-        if (swipePx > 0.5f) {
+        if (shiftPx > 0) {
             Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
+                modifier = Modifier.matchParentSize()
             ) {
                 val binInt = remember { MutableInteractionSource() }
                 Box(
@@ -2315,7 +2282,9 @@ private fun FocusPlainTimerTile(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .width(revealWidthDp.coerceAtLeast(0.dp))
+                        .width(revealWidthDp)
+                        .clipToBounds()
+                        .background(if (armedForDelete) NothingColors.RedPressed else NothingColors.Red)
                         .clickable(
                             interactionSource = binInt,
                             indication = null,
@@ -2355,8 +2324,8 @@ private fun FocusPlainTimerTile(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .background(if (isActive) NothingColors.Surface2 else NothingColors.Surface1)
+                .offset { IntOffset(-shiftPx, 0) }
+                .background(NothingColors.Surface1)
                 .pointerInput(preset.id) {
                     var dragOffsetPx = 0f
                     detectHorizontalDragGestures(
@@ -2495,27 +2464,6 @@ private fun FocusPlainTimerTile(
 
             Spacer(Modifier.width(4.dp))
 
-            val pinInt = remember { MutableInteractionSource() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .expressivePressScale(pinInt, 0.90f)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = pinInt,
-                        indication = null,
-                        onClick = onTogglePin
-                    )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = if (isPinned) "Unpin ${preset.label}" else "Pin ${preset.label}",
-                    tint = if (isPinned) NothingColors.White else NothingColors.White.copy(alpha = 0.34f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
             val editInt = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,
@@ -2590,11 +2538,6 @@ private fun FocusExpandingTimerCardLayer(
                 )
                 .clip(containerShape)
                 .background(NothingColors.Surface1)
-                .border(
-                    width = 1.dp,
-                    color = NothingColors.Hairline.copy(alpha = (1f - p) * 0.9f),
-                    shape = containerShape
-                )
         ) {
             // Subtle outgoing tile label during first ~30% of expansion
             if (p < 0.35f && originPreset != null) {
