@@ -18,10 +18,12 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -201,6 +203,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -1139,7 +1142,6 @@ fun FocusScreen(
                     FocusStrictHeaderToggle(
                         isManualNapModeActive = isManualNapModeActive,
                         isStrictLockedOn = isStrictLockedOn,
-                        isCurtainOpen = showStrictCurtain,
                         isArmed = isArmed,
                         onClick = {
                             if (isManualNapModeActive || isStrictLockedOn) return@FocusStrictHeaderToggle
@@ -1384,7 +1386,7 @@ fun FocusScreen(
                     onOpenAmbientSounds()
                 },
                 onReset = {
-                    if (isStrictDisableStop) return@FocusBottomControlBar
+                    if (isStrictLockedOn) return@FocusBottomControlBar
                     performCrispHaptic(context, strong = false)
                     pomodoroManager.reset()
                 },
@@ -1565,29 +1567,27 @@ fun GlobalFocusOverlayHost(
 private fun FocusStrictHeaderToggle(
     isManualNapModeActive: Boolean,
     isStrictLockedOn: Boolean,
-    isCurtainOpen: Boolean,
     isArmed: Boolean,
     onClick: () -> Unit
 ) {
-    val isVisuallyOn = isStrictLockedOn || isCurtainOpen || isArmed
+    val toggleVisualOn = isStrictLockedOn || isArmed
     val isClickable = !isManualNapModeActive && !isStrictLockedOn
     val toggleAlpha = if (isManualNapModeActive) 0.30f else 1f
     val thumbOffset by animateDpAsState(
-        targetValue = if (isVisuallyOn) 22.dp else 4.dp,
+        targetValue = if (toggleVisualOn) 22.dp else 4.dp,
         animationSpec = tween(
             durationMillis = 220,
             easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
         ),
         label = "focusStrictHeaderToggleThumb"
     )
-    val trackColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.Surface1
-    val trackBorderColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.HairlineStrong
-    val thumbColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.Black else NothingColors.White
+    val trackColor = if (toggleVisualOn && !isManualNapModeActive) NothingColors.White else NothingColors.Surface1
+    val trackBorderColor = if (toggleVisualOn && !isManualNapModeActive) NothingColors.White else NothingColors.HairlineStrong
+    val thumbColor = if (toggleVisualOn && !isManualNapModeActive) NothingColors.Black else NothingColors.White
     val interaction = remember { MutableInteractionSource() }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    Box(
+        contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .graphicsLayer { alpha = toggleAlpha }
             .then(
@@ -1604,33 +1604,19 @@ private fun FocusStrictHeaderToggle(
                 }
             )
             .padding(vertical = 2.dp)
+            .width(46.dp)
+            .height(26.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(1.2.dp, trackBorderColor, CircleShape)
     ) {
-        Text(
-            text = "STRICT",
-            fontFamily = NothingFonts.Mono,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 1.1.sp,
-            color = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.TextDim,
-            maxLines = 1
-        )
         Box(
-            contentAlignment = Alignment.CenterStart,
             modifier = Modifier
-                .width(46.dp)
-                .height(26.dp)
+                .offset(x = thumbOffset)
+                .size(20.dp)
                 .clip(CircleShape)
-                .background(trackColor)
-                .border(1.2.dp, trackBorderColor, CircleShape)
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(thumbColor)
-            )
-        }
+                .background(thumbColor)
+        )
     }
 }
 
@@ -1675,7 +1661,7 @@ private fun FocusStrictModeCurtain(
 ) {
     val context = LocalContext.current
     val thumbOffset by animateDpAsState(
-        targetValue = if (disableStopChecked) 44.dp else 4.dp,
+        targetValue = if (disableStopChecked) 32.dp else 4.dp,
         animationSpec = tween(
             durationMillis = 220,
             easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
@@ -1698,41 +1684,42 @@ private fun FocusStrictModeCurtain(
                     }
                 }
             }
-            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             FocusStrictWarningTriangleIcon(
                 color = NothingColors.Black,
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(42.dp)
             )
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = "STRICT MODE",
                 fontFamily = NothingFonts.Mono,
-                fontSize = 13.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 1.8.sp,
+                letterSpacing = 1.9.sp,
                 color = NothingColors.Black,
                 maxLines = 1
             )
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = "Syncs Nap Mode to your timer: locks apps during focus, unlocks on breaks, disables Skip, and turns off when the timer ends.",
+                text = "Syncs Nap Mode to your focus timer.\nDisables Skip & Reset until the session ends.",
                 fontFamily = NothingFonts.Sans,
-                fontSize = 12.5.sp,
-                lineHeight = 16.5.sp,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
-                color = NothingColors.Black.copy(alpha = 0.86f),
+                color = NothingColors.Black.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
         }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Box(
                 contentAlignment = Alignment.CenterStart,
@@ -1755,7 +1742,8 @@ private fun FocusStrictModeCurtain(
                 Box(
                     modifier = Modifier
                         .offset(x = thumbOffset)
-                        .size(28.dp)
+                        .width(40.dp)
+                        .height(28.dp)
                         .clip(CircleShape)
                         .background(NothingColors.Black)
                 )
@@ -1764,7 +1752,7 @@ private fun FocusStrictModeCurtain(
                 text = "Disable Stop",
                 fontFamily = NothingFonts.Sans,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = NothingColors.Black,
                 maxLines = 1
             )
@@ -1787,7 +1775,7 @@ private fun FocusStrictModeCurtain(
             Text(
                 text = "START",
                 fontFamily = NothingFonts.Mono,
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.6.sp,
                 color = NothingColors.White,
@@ -2472,24 +2460,50 @@ private fun FocusBottomControlBar(
                 ) {
                     if (controlsVisible || controlsAlpha > 0.01f) {
                         val interactive = controlsVisible && controlsAlpha >= 0.4f
-                        val resetEnabled = interactive && !isStrictDisableStop
-                        val skipEnabled = interactive && !isStrictLockedOn
-                        val stopEnabled = interactive && !isStrictDisableStop
+                        val showReset = !isStrictLockedOn
+                        val showSkip = !isStrictLockedOn
+                        val showStop = !(isStrictLockedOn && (isStrictDisableStop || activeState?.focusStrictDisableStop == true))
+                        val moveSpec = remember {
+                            tween<IntSize>(
+                                durationMillis = 280,
+                                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                            )
+                        }
+                        val fadeSpec = remember {
+                            tween<Float>(
+                                durationMillis = 200,
+                                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                            )
+                        }
+                        val enterSpec = remember(moveSpec, fadeSpec) {
+                            fadeIn(fadeSpec) + expandHorizontally(moveSpec, expandFrom = Alignment.CenterHorizontally)
+                        }
+                        val exitSpec = remember(moveSpec, fadeSpec) {
+                            fadeOut(fadeSpec) + shrinkHorizontally(moveSpec, shrinkTowards = Alignment.CenterHorizontally)
+                        }
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(FOCUS_CENTER_GROUP_GAP_DP),
+                            horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.graphicsLayer { alpha = controlsAlpha }
                         ) {
-                            FocusDockCircleButton(
-                                icon = Icons.Rounded.Replay,
-                                contentDescription = "Reset session",
-                                containerColor = NothingColors.Surface2,
-                                borderColor = NothingColors.HairlineStrong,
-                                iconTint = NothingColors.White,
-                                enabled = resetEnabled,
-                                visualAlpha = if (isStrictDisableStop) 0.30f else 1f,
-                                onClick = onReset
-                            )
+                            AnimatedVisibility(
+                                visible = showReset,
+                                enter = enterSpec,
+                                exit = exitSpec
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FocusDockCircleButton(
+                                        icon = Icons.Rounded.Replay,
+                                        contentDescription = "Reset session",
+                                        containerColor = NothingColors.Surface2,
+                                        borderColor = NothingColors.HairlineStrong,
+                                        iconTint = NothingColors.White,
+                                        enabled = interactive && showReset,
+                                        onClick = onReset
+                                    )
+                                    Spacer(Modifier.width(FOCUS_CENTER_GROUP_GAP_DP))
+                                }
+                            }
                             FocusDockCircleButton(
                                 icon = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = when {
@@ -2503,26 +2517,42 @@ private fun FocusBottomControlBar(
                                 enabled = interactive,
                                 onClick = onTogglePlayPause
                             )
-                            FocusDockCircleButton(
-                                icon = Icons.Rounded.SkipNext,
-                                contentDescription = "Skip segment",
-                                containerColor = NothingColors.Surface2,
-                                borderColor = NothingColors.HairlineStrong,
-                                iconTint = NothingColors.White,
-                                enabled = skipEnabled,
-                                visualAlpha = if (isStrictLockedOn) 0.30f else 1f,
-                                onClick = onSkip
-                            )
-                            FocusDockCircleButton(
-                                icon = Icons.Rounded.Stop,
-                                contentDescription = "Stop session",
-                                containerColor = NothingColors.Surface2,
-                                borderColor = NothingColors.Red.copy(alpha = 0.65f),
-                                iconTint = NothingColors.Red,
-                                enabled = stopEnabled,
-                                visualAlpha = if (isStrictDisableStop) 0.30f else 1f,
-                                onClick = onStop
-                            )
+                            AnimatedVisibility(
+                                visible = showSkip,
+                                enter = enterSpec,
+                                exit = exitSpec
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(FOCUS_CENTER_GROUP_GAP_DP))
+                                    FocusDockCircleButton(
+                                        icon = Icons.Rounded.SkipNext,
+                                        contentDescription = "Skip segment",
+                                        containerColor = NothingColors.Surface2,
+                                        borderColor = NothingColors.HairlineStrong,
+                                        iconTint = NothingColors.White,
+                                        enabled = interactive && showSkip,
+                                        onClick = onSkip
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = showStop,
+                                enter = enterSpec,
+                                exit = exitSpec
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(FOCUS_CENTER_GROUP_GAP_DP))
+                                    FocusDockCircleButton(
+                                        icon = Icons.Rounded.Stop,
+                                        contentDescription = "Stop session",
+                                        containerColor = NothingColors.Surface2,
+                                        borderColor = NothingColors.Red.copy(alpha = 0.65f),
+                                        iconTint = NothingColors.Red,
+                                        enabled = interactive && showStop,
+                                        onClick = onStop
+                                    )
+                                }
+                            }
                         }
                     }
                 }
