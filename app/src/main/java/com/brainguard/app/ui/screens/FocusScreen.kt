@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -13,6 +14,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -157,10 +159,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -207,7 +211,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.brainguard.app.BrainGuardApp
 import com.brainguard.app.R
+import com.brainguard.app.data.GuardSettings
+import com.brainguard.app.data.PreferencesStore
 import com.brainguard.app.pomodoro.AmbientCatalog
 import com.brainguard.app.pomodoro.AmbientSoundItem
 import com.brainguard.app.pomodoro.AmbientSoundManager
@@ -402,6 +409,8 @@ fun FocusScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as BrainGuardApp }
+    val bootCount = remember(context) { PreferencesStore.readBootCount(context) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -409,10 +418,54 @@ fun FocusScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    val settingsState = app.prefs.settingsFlow.collectAsStateWithLifecycle(initialValue = GuardSettings())
     val activeStateState = pomodoroManager.activeState.collectAsStateWithLifecycle()
+    val armedFocusStrictState = pomodoroManager.armedFocusStrict.collectAsStateWithLifecycle()
     val todayFocusMillisState = pomodoroManager.todayFocusMillis.collectAsStateWithLifecycle()
     val ambientStateState = ambientSoundManager.state.collectAsStateWithLifecycle()
     val presetsState = pomodoroManager.presets.collectAsStateWithLifecycle()
+
+    var napModeNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var napModeElapsedMillis by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val guardSettings = settingsState.value
+    val isManualNapModeActive = guardSettings.isStrictLockActive(
+        nowMillis = napModeNowMillis,
+        elapsedRealtimeMillis = napModeElapsedMillis,
+        bootCount = bootCount
+    )
+    val currentActive = activeStateState.value
+    val isStrictLockedOn = currentActive?.focusStrictEnabled == true &&
+        currentActive.status != PomodoroStatus.COMPLETED
+    val isStrictDisableStop = isStrictLockedOn && currentActive?.focusStrictDisableStop == true
+    val isArmed = !isStrictLockedOn && armedFocusStrictState.value && !isManualNapModeActive
+
+    var showStrictCurtain by remember { mutableStateOf(false) }
+    var strictDisableStopChecked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(guardSettings.strictLockUntilMillis, guardSettings.strictLockAnchor) {
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        napModeNowMillis = now
+        napModeElapsedMillis = elapsed
+        val remaining = guardSettings.strictLockRemainingMillis(now, elapsed, bootCount)
+        if (remaining > 0L) {
+            // Single one-shot delay until manual Nap Mode expires (zero polling when off).
+            delay(remaining + 120L)
+            napModeNowMillis = System.currentTimeMillis()
+            napModeElapsedMillis = SystemClock.elapsedRealtime()
+        }
+    }
+
+    LaunchedEffect(isManualNapModeActive, isStrictLockedOn) {
+        if (isManualNapModeActive) {
+            showStrictCurtain = false
+            strictDisableStopChecked = false
+            pomodoroManager.clearArmedFocusStrict()
+        } else if (isStrictLockedOn) {
+            showStrictCurtain = false
+            strictDisableStopChecked = false
+        }
+    }
 
     var openSwipePresetId by remember { mutableStateOf<String?>(null) }
     var isTodoEditing by remember { mutableStateOf(false) }
@@ -435,7 +488,7 @@ fun FocusScreen(
     var editorSessionKey by remember { mutableIntStateOf(0) }
 
     // Inline bottom-card expansion state (zero-overshoot bounds expansion from tapped tile to card)
-    val initialActivePresent = activeStateState.value != null
+    val initialActivePresent = currentActive != null
     val cardExpandProgress = remember { Animatable(if (initialActivePresent) 1f else 0f) }
     var isCardExpanded by remember { mutableStateOf(initialActivePresent) }
     var expandOriginRectInCard by remember { mutableStateOf<Rect?>(null) }
@@ -445,7 +498,6 @@ fun FocusScreen(
     val tileBoundsInRootMap = remember { mutableStateMapOf<String, Rect>() }
     var bottomCardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
 
-    val currentActive = activeStateState.value
     val activeStatus = currentActive?.status
     val hasActiveTimer = currentActive != null
 
@@ -457,7 +509,10 @@ fun FocusScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 pomodoroManager.refreshTodayFocusDay()
-                phraseNowMillisState.longValue = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                phraseNowMillisState.longValue = now
+                napModeNowMillis = now
+                napModeElapsedMillis = SystemClock.elapsedRealtime()
                 exactAlarmAllowed = canScheduleExactAlarmsCompat(context)
             }
         }
@@ -506,6 +561,10 @@ fun FocusScreen(
             if (hadNewDraft) {
                 performCrispHaptic(context, strong = false)
             }
+        }
+        if (showStrictCurtain) {
+            showStrictCurtain = false
+            strictDisableStopChecked = false
         }
         openSwipePresetId = null
         editingPreset = preset
@@ -572,7 +631,7 @@ fun FocusScreen(
             ) ?: target
         }
         closeInlineEditor()
-        if (startImmediately) {
+        if (startImmediately && !isStrictLockedOn) {
             openSwipePresetId = null
             expandOriginRectInCard = null
             expandOriginPreset = savedPreset
@@ -608,6 +667,10 @@ fun FocusScreen(
                 performCrispHaptic(context, strong = false)
             }
         }
+        if (showStrictCurtain) {
+            showStrictCurtain = false
+            strictDisableStopChecked = false
+        }
         openSwipePresetId = null
         val cardBounds = bottomCardBoundsInRoot
         val tileBounds = tileBoundsInRootMap[preset.id]
@@ -639,6 +702,7 @@ fun FocusScreen(
     }
 
     fun collapseAndDismissTimer() {
+        if (isStrictDisableStop) return
         val snap = activeStateState.value
         cardExpandJob?.cancel()
         if (snap != null) {
@@ -847,13 +911,21 @@ fun FocusScreen(
     }
 
     LaunchedEffect(isAmbientOverlayOpen) {
-        if (isAmbientOverlayOpen && isTodoEditing) {
-            exitTodoEditing(saveDraft = true)
+        if (isAmbientOverlayOpen) {
+            if (isTodoEditing) exitTodoEditing(saveDraft = true)
+            if (showStrictCurtain) {
+                showStrictCurtain = false
+                strictDisableStopChecked = false
+            }
         }
     }
 
-    BackHandler(enabled = isEditorOpen || isTodoEditing || openSwipePresetId != null) {
+    BackHandler(enabled = showStrictCurtain || isEditorOpen || isTodoEditing || openSwipePresetId != null) {
         when {
+            showStrictCurtain -> {
+                showStrictCurtain = false
+                strictDisableStopChecked = false
+            }
             isEditorOpen -> closeInlineEditor()
             isTodoEditing -> exitTodoEditing(saveDraft = true)
             openSwipePresetId != null -> openSwipePresetId = null
@@ -884,6 +956,7 @@ fun FocusScreen(
             !isAmbientOverlayOpen &&
             !isTodoEditing &&
             !isEditorOpen &&
+            !showStrictCurtain &&
             openSwipePresetId == null &&
             !panelController.isTargetOpen &&
             panelController.progress.value <= 0.002f
@@ -1027,7 +1100,7 @@ fun FocusScreen(
                 .padding(horizontal = 16.dp)
                 .padding(top = 10.dp, bottom = FOCUS_NAV_BAR_HEIGHT_DP + 10.dp)
         ) {
-            // Header: clean "Focus" title (+ compact exact-alarm notice row when needed)
+            // Header: clean "Focus" title + optional exact-alarm chip + top-right Strict Mode toggle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1044,23 +1117,59 @@ fun FocusScreen(
                     color = NothingColors.White
                 )
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    !exactAlarmAllowed &&
-                    !exactAlarmBannerDismissed
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompactExactAlarmChip(
-                        onOpenSettings = {
-                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                data = Uri.parse("package:${context.packageName}")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        !exactAlarmAllowed &&
+                        !exactAlarmBannerDismissed
+                    ) {
+                        CompactExactAlarmChip(
+                            onOpenSettings = {
+                                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                runCatching { context.startActivity(intent) }
+                            },
+                            onDismiss = { exactAlarmBannerDismissed = true }
+                        )
+                    }
+
+                    FocusStrictHeaderToggle(
+                        isManualNapModeActive = isManualNapModeActive,
+                        isStrictLockedOn = isStrictLockedOn,
+                        isCurtainOpen = showStrictCurtain,
+                        isArmed = isArmed,
+                        onClick = {
+                            if (isManualNapModeActive || isStrictLockedOn) return@FocusStrictHeaderToggle
+                            performCrispHaptic(context, strong = false)
+                            when {
+                                showStrictCurtain -> {
+                                    showStrictCurtain = false
+                                    strictDisableStopChecked = false
+                                }
+                                isArmed -> {
+                                    pomodoroManager.clearArmedFocusStrict()
+                                }
+                                else -> {
+                                    if (isTodoEditing) exitTodoEditing(saveDraft = true)
+                                    strictDisableStopChecked = false
+                                    showStrictCurtain = true
+                                }
                             }
-                            runCatching { context.startActivity(intent) }
-                        },
-                        onDismiss = { exactAlarmBannerDismissed = true }
+                        }
                     )
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            if (isManualNapModeActive) {
+                Spacer(Modifier.height(6.dp))
+                FocusManualNapModeWarningStrip()
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
 
             // Top Card (50% height): To-Do list card preserving inline edit, backspace step-up delete & auto-save
             FocusYellowNotepadCard(
@@ -1071,6 +1180,19 @@ fun FocusScreen(
                 editDrafts = todoEditDrafts,
                 activeFocusKey = activeTodoFocusKey,
                 newDraftFocusRequester = todoFocusRequester,
+                showStrictCurtain = showStrictCurtain,
+                strictDisableStopChecked = strictDisableStopChecked,
+                onStrictDisableStopChange = { checked ->
+                    strictDisableStopChecked = checked
+                },
+                onStrictStart = {
+                    if (!isManualNapModeActive && !isStrictLockedOn) {
+                        performCrispHaptic(context, strong = true)
+                        pomodoroManager.enableFocusStrict(disableStop = strictDisableStopChecked)
+                        strictDisableStopChecked = false
+                        showStrictCurtain = false
+                    }
+                },
                 onStartEditing = { startTodoEditing() },
                 onExitEditing = { exitTodoEditing(saveDraft = true) },
                 onFocusKeyChange = { key -> activeTodoFocusKey = key },
@@ -1159,6 +1281,7 @@ fun FocusScreen(
                             originRectInCard = expandOriginRectInCard,
                             originPreset = expandOriginPreset,
                             progressAnim = cardExpandProgress,
+                            isStopDisabled = isStrictDisableStop,
                             onAddOneMinute = {
                                 performCrispHaptic(context, strong = false)
                                 pomodoroManager.addOneMinute()
@@ -1168,10 +1291,12 @@ fun FocusScreen(
                                 pomodoroManager.stopRingAndAdvance()
                             },
                             onStop = {
+                                if (isStrictDisableStop) return@FocusExpandingTimerCardLayer
                                 performCrispHaptic(context, strong = true)
                                 collapseAndDismissTimer()
                             },
                             onRestart = {
+                                if (isStrictLockedOn) return@FocusExpandingTimerCardLayer
                                 performCrispHaptic(context, strong = true)
                                 pomodoroManager.startPreset(
                                     PomodoroPreset(
@@ -1252,11 +1377,14 @@ fun FocusScreen(
                 controlsVisible = isCardExpanded && currentActive != null &&
                     currentActive.status != PomodoroStatus.COMPLETED,
                 isEditorOpen = isEditorOpen,
+                isStrictLockedOn = isStrictLockedOn,
+                isStrictDisableStop = isStrictDisableStop,
                 onOpenAmbientSounds = {
                     if (isTodoEditing) exitTodoEditing(saveDraft = true)
                     onOpenAmbientSounds()
                 },
                 onReset = {
+                    if (isStrictDisableStop) return@FocusBottomControlBar
                     performCrispHaptic(context, strong = false)
                     pomodoroManager.reset()
                 },
@@ -1271,15 +1399,20 @@ fun FocusScreen(
                     }
                 },
                 onSkip = {
+                    if (isStrictLockedOn) return@FocusBottomControlBar
                     performCrispHaptic(context, strong = false)
                     pomodoroManager.skipSegment()
                 },
                 onStop = {
+                    if (isStrictDisableStop) return@FocusBottomControlBar
                     performCrispHaptic(context, strong = true)
                     collapseAndDismissTimer()
                 },
                 onSavePreset = { saveInlineEditor(startImmediately = false) },
-                onSaveAndStartPreset = { saveInlineEditor(startImmediately = true) },
+                onSaveAndStartPreset = {
+                    if (isStrictLockedOn) return@FocusBottomControlBar
+                    saveInlineEditor(startImmediately = true)
+                },
                 onToggleEditor = {
                     if (isEditorOpen) closeInlineEditor() else openInlineEditor(null)
                 }
@@ -1424,6 +1557,282 @@ fun GlobalFocusOverlayHost(
             ambientSoundManager = ambientSoundManager,
             ambientState = ambientStateState.value,
             onDismiss = { showSleepTimerDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun FocusStrictHeaderToggle(
+    isManualNapModeActive: Boolean,
+    isStrictLockedOn: Boolean,
+    isCurtainOpen: Boolean,
+    isArmed: Boolean,
+    onClick: () -> Unit
+) {
+    val isVisuallyOn = isStrictLockedOn || isCurtainOpen || isArmed
+    val isClickable = !isManualNapModeActive && !isStrictLockedOn
+    val toggleAlpha = if (isManualNapModeActive) 0.30f else 1f
+    val thumbOffset by animateDpAsState(
+        targetValue = if (isVisuallyOn) 22.dp else 4.dp,
+        animationSpec = tween(
+            durationMillis = 220,
+            easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+        ),
+        label = "focusStrictHeaderToggleThumb"
+    )
+    val trackColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.Surface1
+    val trackBorderColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.HairlineStrong
+    val thumbColor = if (isVisuallyOn && !isManualNapModeActive) NothingColors.Black else NothingColors.White
+    val interaction = remember { MutableInteractionSource() }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .graphicsLayer { alpha = toggleAlpha }
+            .then(
+                if (isClickable) {
+                    Modifier
+                        .expressivePressScale(interaction, 0.94f)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = onClick
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = 2.dp)
+    ) {
+        Text(
+            text = "STRICT",
+            fontFamily = NothingFonts.Mono,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 1.1.sp,
+            color = if (isVisuallyOn && !isManualNapModeActive) NothingColors.White else NothingColors.TextDim,
+            maxLines = 1
+        )
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .width(46.dp)
+                .height(26.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .border(1.2.dp, trackBorderColor, CircleShape)
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusManualNapModeWarningStrip() {
+    val stripShape = remember { RoundedCornerShape(10.dp) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(stripShape)
+            .background(NothingColors.Surface1)
+            .border(1.dp, NothingColors.Hairline, stripShape)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(NothingColors.Red)
+        )
+        Text(
+            text = "Nap Mode active — Strict Mode unavailable",
+            fontFamily = NothingFonts.Mono,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.35.sp,
+            color = NothingColors.TextDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun FocusStrictModeCurtain(
+    disableStopChecked: Boolean,
+    onDisableStopChange: (Boolean) -> Unit,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val thumbOffset by animateDpAsState(
+        targetValue = if (disableStopChecked) 44.dp else 4.dp,
+        animationSpec = tween(
+            durationMillis = 220,
+            easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+        ),
+        label = "focusStrictDisableStopThumb"
+    )
+    val toggleInteraction = remember { MutableInteractionSource() }
+    val startInteraction = remember { MutableInteractionSource() }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier
+            .fillMaxSize()
+            .background(NothingColors.Yellow)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            FocusStrictWarningTriangleIcon(
+                color = NothingColors.Black,
+                modifier = Modifier.size(26.dp)
+            )
+            Text(
+                text = "STRICT MODE",
+                fontFamily = NothingFonts.Mono,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.8.sp,
+                color = NothingColors.Black,
+                maxLines = 1
+            )
+            Text(
+                text = "Syncs Nap Mode to your timer: locks apps during focus, unlocks on breaks, disables Skip, and turns off when the timer ends.",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 12.5.sp,
+                lineHeight = 16.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = NothingColors.Black.copy(alpha = 0.86f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .width(76.dp)
+                    .height(36.dp)
+                    .expressivePressScale(toggleInteraction, 0.95f)
+                    .clip(CircleShape)
+                    .background(NothingColors.White)
+                    .border(1.5.dp, NothingColors.Black, CircleShape)
+                    .clickable(
+                        interactionSource = toggleInteraction,
+                        indication = null,
+                        onClick = {
+                            performCrispHaptic(context, strong = false)
+                            onDisableStopChange(!disableStopChecked)
+                        }
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = thumbOffset)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(NothingColors.Black)
+                )
+            }
+            Text(
+                text = "Disable Stop",
+                fontFamily = NothingFonts.Sans,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NothingColors.Black,
+                maxLines = 1
+            )
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .expressivePressScale(startInteraction, 0.97f)
+                .clip(CircleShape)
+                .background(NothingColors.Black)
+                .clickable(
+                    interactionSource = startInteraction,
+                    indication = null,
+                    onClick = onStart
+                )
+        ) {
+            Text(
+                text = "START",
+                fontFamily = NothingFonts.Mono,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = NothingColors.White,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusStrictWarningTriangleIcon(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokePx = 2.dp.toPx()
+        val inset = strokePx * 0.7f
+        val triangle = Path().apply {
+            moveTo(w * 0.5f, inset + h * 0.04f)
+            lineTo(w - inset, h - inset - h * 0.04f)
+            lineTo(inset, h - inset - h * 0.04f)
+            close()
+        }
+        drawPath(
+            path = triangle,
+            color = color,
+            style = Stroke(
+                width = strokePx,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.5f, h * 0.36f),
+            end = Offset(w * 0.5f, h * 0.62f),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = color,
+            radius = strokePx * 0.62f,
+            center = Offset(w * 0.5f, h * 0.75f)
         )
     }
 }
@@ -1887,6 +2296,8 @@ private fun FocusBottomControlBar(
     activeState: PomodoroActiveState?,
     controlsVisible: Boolean,
     isEditorOpen: Boolean,
+    isStrictLockedOn: Boolean,
+    isStrictDisableStop: Boolean,
     onOpenAmbientSounds: () -> Unit,
     onReset: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -2017,15 +2428,21 @@ private fun FocusBottomControlBar(
                     }
 
                     val saveStartInt = remember { MutableInteractionSource() }
+                    val saveStartEnabled = !isStrictLockedOn
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(0.58f)
                             .height(FOCUS_CENTER_BUTTON_DP)
-                            .expressivePressScale(saveStartInt, 0.94f)
+                            .graphicsLayer { alpha = if (saveStartEnabled) 1f else 0.30f }
+                            .then(
+                                if (saveStartEnabled) Modifier.expressivePressScale(saveStartInt, 0.94f)
+                                else Modifier
+                            )
                             .clip(CircleShape)
                             .background(NothingColors.White)
                             .clickable(
+                                enabled = saveStartEnabled,
                                 interactionSource = saveStartInt,
                                 indication = null,
                                 onClick = {
@@ -2055,6 +2472,9 @@ private fun FocusBottomControlBar(
                 ) {
                     if (controlsVisible || controlsAlpha > 0.01f) {
                         val interactive = controlsVisible && controlsAlpha >= 0.4f
+                        val resetEnabled = interactive && !isStrictDisableStop
+                        val skipEnabled = interactive && !isStrictLockedOn
+                        val stopEnabled = interactive && !isStrictDisableStop
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(FOCUS_CENTER_GROUP_GAP_DP),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2066,7 +2486,8 @@ private fun FocusBottomControlBar(
                                 containerColor = NothingColors.Surface2,
                                 borderColor = NothingColors.HairlineStrong,
                                 iconTint = NothingColors.White,
-                                enabled = interactive,
+                                enabled = resetEnabled,
+                                visualAlpha = if (isStrictDisableStop) 0.30f else 1f,
                                 onClick = onReset
                             )
                             FocusDockCircleButton(
@@ -2088,7 +2509,8 @@ private fun FocusBottomControlBar(
                                 containerColor = NothingColors.Surface2,
                                 borderColor = NothingColors.HairlineStrong,
                                 iconTint = NothingColors.White,
-                                enabled = interactive,
+                                enabled = skipEnabled,
+                                visualAlpha = if (isStrictLockedOn) 0.30f else 1f,
                                 onClick = onSkip
                             )
                             FocusDockCircleButton(
@@ -2097,7 +2519,8 @@ private fun FocusBottomControlBar(
                                 containerColor = NothingColors.Surface2,
                                 borderColor = NothingColors.Red.copy(alpha = 0.65f),
                                 iconTint = NothingColors.Red,
-                                enabled = interactive,
+                                enabled = stopEnabled,
+                                visualAlpha = if (isStrictDisableStop) 0.30f else 1f,
                                 onClick = onStop
                             )
                         }
@@ -2145,6 +2568,7 @@ private fun FocusDockCircleButton(
     borderColor: Color,
     iconTint: Color,
     enabled: Boolean,
+    visualAlpha: Float = 1f,
     onClick: () -> Unit
 ) {
     val intSrc = remember { MutableInteractionSource() }
@@ -2152,7 +2576,11 @@ private fun FocusDockCircleButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(FOCUS_CENTER_BUTTON_DP)
-            .expressivePressScale(intSrc, 0.92f)
+            .graphicsLayer { alpha = visualAlpha }
+            .then(
+                if (enabled) Modifier.expressivePressScale(intSrc, 0.92f)
+                else Modifier
+            )
             .clip(CircleShape)
             .background(containerColor)
             .border(1.dp, borderColor, CircleShape)
@@ -2532,6 +2960,7 @@ private fun FocusExpandingTimerCardLayer(
     originRectInCard: Rect?,
     originPreset: PomodoroPreset?,
     progressAnim: Animatable<Float, AnimationVector1D>,
+    isStopDisabled: Boolean,
     onAddOneMinute: () -> Unit,
     onStopRingAdvance: () -> Unit,
     onStop: () -> Unit,
@@ -2608,6 +3037,7 @@ private fun FocusExpandingTimerCardLayer(
             if (contentAlpha > 0.01f) {
                 FocusExpandedTimerCardContent(
                     state = state,
+                    isStopDisabled = isStopDisabled,
                     onAddOneMinute = onAddOneMinute,
                     onStopRingAdvance = onStopRingAdvance,
                     onStop = onStop,
@@ -2630,6 +3060,7 @@ private fun FocusExpandingTimerCardLayer(
 @Composable
 private fun FocusExpandedTimerCardContent(
     state: PomodoroActiveState,
+    isStopDisabled: Boolean,
     onAddOneMinute: () -> Unit,
     onStopRingAdvance: () -> Unit,
     onStop: () -> Unit,
@@ -2693,6 +3124,7 @@ private fun FocusExpandedTimerCardContent(
             FocusTickingDialAndBar(
                 state = state,
                 dialDiameter = dialDiameter,
+                isStopDisabled = isStopDisabled,
                 onAddOneMinute = onAddOneMinute,
                 onStopRingAdvance = onStopRingAdvance,
                 onStop = onStop,
@@ -2714,6 +3146,7 @@ private fun FocusExpandedTimerCardContent(
 private fun FocusTickingDialAndBar(
     state: PomodoroActiveState,
     dialDiameter: Dp,
+    isStopDisabled: Boolean,
     onAddOneMinute: () -> Unit,
     onStopRingAdvance: () -> Unit,
     onStop: () -> Unit,
@@ -2897,8 +3330,11 @@ private fun FocusTickingDialAndBar(
                             text = "End",
                             style = NothingButtonStyle.GHOST_HAIRLINE,
                             height = 34.dp,
+                            enabled = !isStopDisabled,
                             onClick = onStop,
-                            modifier = Modifier.width(86.dp)
+                            modifier = Modifier
+                                .width(86.dp)
+                                .graphicsLayer { alpha = if (isStopDisabled) 0.30f else 1f }
                         )
                         NothingPillButton(
                             text = if (state.finishSessionAfterRing) "Stop alarm" else "Continue",
@@ -3207,6 +3643,10 @@ private fun FocusYellowNotepadCard(
     editDrafts: Map<String, TextFieldValue>,
     activeFocusKey: String?,
     newDraftFocusRequester: FocusRequester,
+    showStrictCurtain: Boolean,
+    strictDisableStopChecked: Boolean,
+    onStrictDisableStopChange: (Boolean) -> Unit,
+    onStrictStart: () -> Unit,
     onStartEditing: () -> Unit,
     onExitEditing: () -> Unit,
     onFocusKeyChange: (String?) -> Unit,
@@ -3577,6 +4017,7 @@ private fun FocusYellowNotepadCard(
                 .clickable(
                     interactionSource = editInt,
                     indication = null,
+                    enabled = !showStrictCurtain,
                     onClick = {
                         performCrispHaptic(context, strong = false)
                         if (isEditing) onExitEditing() else onStartEditing()
@@ -3607,6 +4048,31 @@ private fun FocusYellowNotepadCard(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+
+        // Yellow slide-down Strict Mode curtain clipped strictly inside the exact Top Card shape.
+        AnimatedVisibility(
+            visible = showStrictCurtain,
+            enter = slideInVertically(
+                animationSpec = tween(
+                    durationMillis = 280,
+                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                )
+            ) { -it },
+            exit = slideOutVertically(
+                animationSpec = tween(
+                    durationMillis = 240,
+                    easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                )
+            ) { -it },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            FocusStrictModeCurtain(
+                disableStopChecked = strictDisableStopChecked,
+                onDisableStopChange = onStrictDisableStopChange,
+                onStart = onStrictStart,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
