@@ -25,6 +25,9 @@ import com.brainguard.app.data.MonotonicAnchor
 import com.brainguard.app.data.PreferencesStore
 import com.brainguard.app.data.RuleType
 import com.brainguard.app.data.TrackedPlatform
+import com.brainguard.app.pomodoro.PomodoroManager
+import com.brainguard.app.pomodoro.PomodoroPhase
+import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.widget.BrainGuardWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +89,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
     @Volatile private var rules: List<BlockRuleEntity> = emptyList()
     @Volatile private var blockedApps: List<BlockedAppEntity> = emptyList()
     @Volatile private var blockedPackageNames: Array<String> = emptyArray()
+    @Volatile private var focusStrictSessionLocked: Boolean = false
+    @Volatile private var focusStrictBlocking: Boolean = false
+    @Volatile private var focusStrictUnlockAtMillis: Long? = null
     @Volatile private var lastAppliedPackageNames: Array<String>? = null
     @Volatile private var lastAppliedLockActive: Boolean = false
     @Volatile private var cachedSettingsOrInstallerPackages: List<String>? = null
@@ -232,7 +238,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                         todayReels = todayReels.get(),
                         nowMillis = now,
                         elapsedRealtimeMillis = elapsed,
-                        bootCount = bootCount
+                        bootCount = bootCount,
+                        focusStrictBlocking = focusStrictBlocking,
+                        focusStrictUnlockAtMillis = focusStrictUnlockAtMillis
                     )
                     if (decision.blocked) {
                         cancelPendingInspect()
@@ -276,7 +284,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     val elapsed = SystemClock.elapsedRealtime()
                     val bootCount = currentBootCount()
                     if (!settings.isStrictLockActive(now, elapsed, bootCount) &&
-                        !settings.isReelsLockActive(now, elapsed, bootCount)
+                        !settings.isReelsLockActive(now, elapsed, bootCount) &&
+                        !focusStrictBlocking
                     ) {
                         app.prefs.setSnoozedUntil(now + 5 * 60_000L)
                     }
@@ -297,6 +306,37 @@ class BrainGuardAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+        }
+        serviceScope.launch {
+            PomodoroManager.getInstance(this@BrainGuardAccessibilityService)
+                .activeState
+                .collectLatest { state ->
+                    val wasBlocking = focusStrictBlocking
+                    val sessionLocked = state?.focusStrictEnabled == true && state.status != PomodoroStatus.COMPLETED
+                    val nowBlocking = state?.isFocusStrictBlockingNow() == true
+                    val unlockAt = if (
+                        state != null &&
+                        state.focusStrictEnabled &&
+                        state.status == PomodoroStatus.RUNNING &&
+                        state.currentSegment?.phase == PomodoroPhase.FOCUS
+                    ) {
+                        state.segmentEndTimeMillis
+                    } else {
+                        null
+                    }
+                    focusStrictSessionLocked = sessionLocked
+                    focusStrictBlocking = nowBlocking
+                    focusStrictUnlockAtMillis = unlockAt
+                    mainHandler.post {
+                        updateServicePackageScope()
+                    }
+                    if (!wasBlocking && nowBlocking &&
+                        powerManager?.isInteractive != false &&
+                        !BrainGuardApp.isMainActivityResumed
+                    ) {
+                        triggerInstantFocusStrictRelockCheck()
+                    }
+                }
         }
         serviceScope.launch {
             app.dao.observeRules().distinctUntilChanged().collectLatest { rules = it }
@@ -409,7 +449,8 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val elapsedMillis = SystemClock.elapsedRealtime()
         val bootCount = currentBootCount()
         val lockActive = currentSettings.isStrictLockActive(nowMillis, elapsedMillis, bootCount) ||
-            currentSettings.isReelsLockActive(nowMillis, elapsedMillis, bootCount)
+            currentSettings.isReelsLockActive(nowMillis, elapsedMillis, bootCount) ||
+            focusStrictSessionLocked
         if (lockActive != lastAppliedLockActive) {
             updateServicePackageScope(nowMillis, elapsedMillis, bootCount)
         }
@@ -488,7 +529,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             todayReels = todayReels.get(),
             nowMillis = nowMillis,
             elapsedRealtimeMillis = elapsedMillis,
-            bootCount = bootCount
+            bootCount = bootCount,
+            focusStrictBlocking = focusStrictBlocking,
+            focusStrictUnlockAtMillis = focusStrictUnlockAtMillis
         )
         if (fullAppDecision.blocked) {
             cancelPendingInspect()
@@ -790,6 +833,55 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun triggerInstantFocusStrictRelockCheck() {
+        try {
+            inspectExecutor.execute {
+                val root = try { rootInActiveWindow } catch (_: Exception) { null }
+                val topPkg = try {
+                    root?.packageName?.toString()
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    ReelDetector.recycleIfNeeded(root)
+                }
+                if (topPkg.isNullOrBlank() || topPkg == packageName || topPkg == SYSTEM_UI_PACKAGE) {
+                    return@execute
+                }
+                val now = System.currentTimeMillis()
+                val elapsed = SystemClock.elapsedRealtime()
+                val bootCount = currentBootCount()
+                val inShortForm = topPkg == activeTrackedPackage && inReelViewerNow
+                val decision = BlockEvaluator.evaluate(
+                    packageName = topPkg,
+                    inShortFormPlayer = inShortForm,
+                    settings = settings,
+                    rules = rules,
+                    blockedApps = blockedApps,
+                    todayReels = todayReels.get(),
+                    nowMillis = now,
+                    elapsedRealtimeMillis = elapsed,
+                    bootCount = bootCount,
+                    focusStrictBlocking = focusStrictBlocking,
+                    focusStrictUnlockAtMillis = focusStrictUnlockAtMillis
+                )
+                if (decision.blocked) {
+                    mainHandler.post {
+                        if (!focusStrictBlocking || BrainGuardApp.isMainActivityResumed) return@post
+                        cancelPendingInspect()
+                        cancelDwellTimer()
+                        hideLimitReminderTracked()
+                        hidePillTracked()
+                        inReelViewerNow = false
+                        pendingInspectRequest = null
+                        applyBlockDecision(topPkg, decision, System.currentTimeMillis())
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Executor may be shutting down in onDestroy
+        }
+    }
+
     private fun scheduleBackgroundInspect(delayMs: Long) {
         if (delayMs == 0L) {
             inspectRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -952,7 +1044,7 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Check Reels-only blocking (Strict Mode, 1-hour quick Reels lock, Sleep Window, Schedules)
+        // Check Reels-only blocking (Strict Mode, Focus Strict Mode, 1-hour quick Reels lock, Sleep Window, Schedules)
         val decision = BlockEvaluator.evaluate(
             packageName = pkg,
             inShortFormPlayer = snapshot.inViewer,
@@ -962,7 +1054,9 @@ class BrainGuardAccessibilityService : AccessibilityService() {
             todayReels = todayReels.get(),
             nowMillis = now,
             elapsedRealtimeMillis = elapsedMillis,
-            bootCount = bootCount
+            bootCount = bootCount,
+            focusStrictBlocking = focusStrictBlocking,
+            focusStrictUnlockAtMillis = focusStrictUnlockAtMillis
         )
         if (decision.blocked) {
             if (!decision.isFullApp && isLeaveGraceActive(pkg, now)) {
@@ -1397,14 +1491,19 @@ class BrainGuardAccessibilityService : AccessibilityService() {
         val currentSettings = settings
         val strictRemaining = currentSettings.strictLockRemainingMillis(nowMillis, elapsedMillis, bootCount)
         val reelsRemaining = currentSettings.reelsLockRemainingMillis(nowMillis, elapsedMillis, bootCount)
-        val lockActive = strictRemaining > 0L || reelsRemaining > 0L
+        val lockActive = strictRemaining > 0L || reelsRemaining > 0L || focusStrictSessionLocked
         if (lockActive) {
             val nextExpiryMs = when {
                 strictRemaining > 0L && reelsRemaining > 0L -> minOf(strictRemaining, reelsRemaining)
                 strictRemaining > 0L -> strictRemaining
-                else -> reelsRemaining
+                reelsRemaining > 0L -> reelsRemaining
+                else -> null
             }
-            scheduleLockExpiryRescope(nextExpiryMs)
+            if (nextExpiryMs != null) {
+                scheduleLockExpiryRescope(nextExpiryMs)
+            } else {
+                cancelLockExpiryRescope()
+            }
             if (cachedSettingsOrInstallerPackages == null) {
                 ensureSettingsOrInstallerPackagesLoaded()
             }

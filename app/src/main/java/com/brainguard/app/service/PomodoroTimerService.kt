@@ -98,31 +98,38 @@ class PomodoroTimerService : Service() {
                 manager.addOneMinute()
             }
             ACTION_SKIP -> {
-                stopAlarmAudio()
-                manager.skipSegment()
+                if (!PomodoroManager.isSkipBlocked(manager.store.getActiveState())) {
+                    stopAlarmAudio()
+                    manager.skipSegment()
+                }
             }
             ACTION_RESET -> {
-                stopAlarmAudio()
-                cancelWakeAlarm()
-                unregisterScreenOnReceiver()
-                clearRunningElapsedAnchor()
-                manager.reset()
+                if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                    stopAlarmAudio()
+                    cancelWakeAlarm()
+                    unregisterScreenOnReceiver()
+                    clearRunningElapsedAnchor()
+                    manager.reset()
+                }
             }
             ACTION_STOP_RING_ADVANCE -> {
                 stopAlarmAudio()
                 manager.stopRingAndAdvance()
             }
             ACTION_STOP -> {
-                stopAlarmAudio()
-                cancelWakeAlarm()
-                unregisterScreenOnReceiver()
-                clearRunningElapsedAnchor()
-                manager.store.saveActiveState(null)
-                if (mustSatisfyForeground && !isForeground) {
-                    runCatching { startForegroundCompat(buildFallbackStopNotification()) }
+                if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                    stopAlarmAudio()
+                    cancelWakeAlarm()
+                    unregisterScreenOnReceiver()
+                    clearRunningElapsedAnchor()
+                    manager.clearArmedFocusStrict()
+                    manager.store.saveActiveState(null)
+                    if (mustSatisfyForeground && !isForeground) {
+                        runCatching { startForegroundCompat(buildFallbackStopNotification()) }
+                    }
+                    stopSelfCleanly()
+                    return START_NOT_STICKY
                 }
-                stopSelfCleanly()
-                return START_NOT_STICKY
             }
             ACTION_PHASE_ALARM -> {
                 val cur = manager.store.getActiveState()
@@ -606,7 +613,9 @@ class PomodoroTimerService : Service() {
             builder.addAction(0, "Resume", buildForegroundActionPendingIntent(this, ACTION_RESUME, REQ_RESUME))
         }
         builder.addAction(0, "+1 min", buildForegroundActionPendingIntent(this, ACTION_ADD_MIN, REQ_ADD_MIN))
-        builder.addAction(0, "Stop", buildBroadcastActionPendingIntent(this, ACTION_STOP, REQ_STOP))
+        if (!PomodoroManager.isStopOrResetBlocked(state)) {
+            builder.addAction(0, "Stop", buildBroadcastActionPendingIntent(this, ACTION_STOP, REQ_STOP))
+        }
         return builder.build()
     }
 
@@ -643,21 +652,26 @@ class PomodoroTimerService : Service() {
             val manager = PomodoroManager.getInstance(appCtx)
             when (intent.action) {
                 ACTION_STOP -> {
-                    cancelWakeAlarms(appCtx)
-                    manager.store.saveActiveState(null)
-                    appCtx.getSystemService(NotificationManager::class.java)?.let { nm ->
-                        nm.cancel(NOTIF_ID)
-                        nm.cancel(NOTIF_DONE_ID)
+                    if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                        cancelWakeAlarms(appCtx)
+                        manager.clearArmedFocusStrict()
+                        manager.store.saveActiveState(null)
+                        appCtx.getSystemService(NotificationManager::class.java)?.let { nm ->
+                            nm.cancel(NOTIF_ID)
+                            nm.cancel(NOTIF_DONE_ID)
+                        }
+                        runCatching { appCtx.stopService(Intent(appCtx, PomodoroTimerService::class.java)) }
                     }
-                    runCatching { appCtx.stopService(Intent(appCtx, PomodoroTimerService::class.java)) }
                 }
                 ACTION_PAUSE -> {
                     cancelWakeAlarms(appCtx)
                     manager.pause()
                 }
                 ACTION_RESET -> {
-                    cancelWakeAlarms(appCtx)
-                    manager.reset()
+                    if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                        cancelWakeAlarms(appCtx)
+                        manager.reset()
+                    }
                 }
                 ACTION_PHASE_ALARM -> {
                     val cur = manager.store.getActiveState()
@@ -816,7 +830,7 @@ class PomodoroTimerService : Service() {
             }
             val body = "${state.label} · Playing calm chime (1 min) — tap to continue"
 
-            return NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ALERT_ID)
                 .setSmallIcon(R.drawable.ic_stat_nekonap)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -831,8 +845,10 @@ class PomodoroTimerService : Service() {
                     nextActionLabel,
                     buildForegroundActionPendingIntent(context, ACTION_STOP_RING_ADVANCE, REQ_NEXT)
                 )
-                .addAction(0, "End", buildBroadcastActionPendingIntent(context, ACTION_STOP, REQ_STOP))
-                .build()
+            if (!PomodoroManager.isStopOrResetBlocked(state)) {
+                builder.addAction(0, "End", buildBroadcastActionPendingIntent(context, ACTION_STOP, REQ_STOP))
+            }
+            return builder.build()
         }
 
         private fun buildCompletedNotificationCompat(

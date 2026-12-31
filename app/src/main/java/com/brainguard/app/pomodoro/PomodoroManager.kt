@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.brainguard.app.service.PomodoroTimerService
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
 /**
  * Coordinates the standalone Pomodoro timer state and its foreground service.
- * Completely independent from ReelDetector, BlockEvaluator, AccessibilityService, and Nap Mode.
+ * Enforces Focus-Synced Strict Mode flags and anti-bypass guards at the manager layer.
  */
 class PomodoroManager private constructor(private val appContext: Context) {
 
@@ -25,8 +27,34 @@ class PomodoroManager private constructor(private val appContext: Context) {
     val pinnedPresetIds: StateFlow<List<String>> = store.pinnedPresetIds
     val todayFocusMillis: StateFlow<Long> = store.todayFocusMillis
 
+    private val _armedFocusStrict = MutableStateFlow(false)
+    val armedFocusStrict: StateFlow<Boolean> = _armedFocusStrict.asStateFlow()
+    @Volatile
+    private var armedDisableStop: Boolean = false
+
     fun refreshTodayFocusDay() {
         store.refreshTodayFocusDay()
+    }
+
+    fun enableFocusStrict(disableStop: Boolean) {
+        val cur = store.getActiveState()
+        val updated = resolveEnableFocusStrict(cur, disableStop)
+        if (updated != null) {
+            if (updated !== cur) {
+                store.saveActiveState(updated)
+                clearArmedFocusStrict()
+                ensureServiceSynced()
+            }
+            // If cur.focusStrictEnabled was already true, updated === cur -> strict no-op (never downgrade or disable).
+        } else {
+            _armedFocusStrict.value = true
+            armedDisableStop = disableStop
+        }
+    }
+
+    fun clearArmedFocusStrict() {
+        _armedFocusStrict.value = false
+        armedDisableStop = false
     }
 
     private fun creditRunningFocus(state: PomodoroActiveState, nowMillis: Long): PomodoroActiveState {
@@ -54,11 +82,16 @@ class PomodoroManager private constructor(private val appContext: Context) {
     }
 
     fun startPreset(preset: PomodoroPreset) {
+        val prev = store.getActiveState()
+        if (isStartPresetBlocked(prev)) return
         val segments = preset.segments
         val first = segments.firstOrNull() ?: return
         val now = System.currentTimeMillis()
         // Preserve any elapsed FOCUS time if another timer was running right before switching.
-        store.getActiveState()?.let { prev -> creditRunningFocus(prev, now) }
+        prev?.let { creditRunningFocus(it, now) }
+        val wasArmed = _armedFocusStrict.value
+        val wasArmedDisableStop = armedDisableStop
+        clearArmedFocusStrict()
         val state = PomodoroActiveState(
             presetId = preset.id,
             label = preset.label.ifBlank { "Pomodoro" },
@@ -70,7 +103,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
             segmentRemainingMillis = first.durationMillis,
             segmentEndTimeMillis = now + first.durationMillis,
             focusSegmentCreditedMillis = 0L,
-            focusRunStartedAtMillis = if (first.phase == PomodoroPhase.FOCUS) now else 0L
+            focusRunStartedAtMillis = if (first.phase == PomodoroPhase.FOCUS) now else 0L,
+            focusStrictEnabled = wasArmed,
+            focusStrictDisableStop = if (wasArmed) wasArmedDisableStop else false
         )
         store.saveActiveState(state)
         sendServiceAction(PomodoroTimerService.ACTION_SYNC)
@@ -248,12 +283,14 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun skipSegment() {
         val cur = store.getActiveState() ?: return
+        if (isSkipBlocked(cur)) return
         val now = System.currentTimeMillis()
         val credited = creditRunningFocus(cur, now)
         val segs = cur.segments
         val nextIndex = cur.segmentIndex + 1
         if (nextIndex >= segs.size) {
             // Already credited above; persist null directly so we do not double-credit.
+            clearArmedFocusStrict()
             store.saveActiveState(null)
             sendServiceAction(PomodoroTimerService.ACTION_STOP)
             return
@@ -279,6 +316,7 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun reset() {
         val cur = store.getActiveState() ?: return
+        if (isStopOrResetBlocked(cur)) return
         val first = cur.segments.firstOrNull() ?: return
         val now = System.currentTimeMillis()
         creditRunningFocus(cur, now)
@@ -309,17 +347,8 @@ class PomodoroManager private constructor(private val appContext: Context) {
         val segs = cur.segments
         val nextIndex = cur.segmentIndex + 1
         if (cur.finishSessionAfterRing || nextIndex >= segs.size) {
-            store.saveActiveState(
-                cur.copy(
-                    status = PomodoroStatus.COMPLETED,
-                    segmentRemainingMillis = 0L,
-                    segmentEndTimeMillis = 0L,
-                    ringStartedAtMillis = 0L,
-                    extraSegmentMillis = 0L,
-                    focusSegmentCreditedMillis = 0L,
-                    focusRunStartedAtMillis = 0L
-                )
-            )
+            clearArmedFocusStrict()
+            store.saveActiveState(buildCompletedState(cur))
             sendServiceAction(PomodoroTimerService.ACTION_SYNC, requireForeground = false)
         } else {
             val nextSeg = segs[nextIndex]
@@ -343,8 +372,11 @@ class PomodoroManager private constructor(private val appContext: Context) {
     }
 
     fun stopAndDismiss() {
+        val cur = store.getActiveState()
+        if (isStopOrResetBlocked(cur)) return
         val now = System.currentTimeMillis()
-        store.getActiveState()?.let { cur -> creditRunningFocus(cur, now) }
+        cur?.let { creditRunningFocus(it, now) }
+        clearArmedFocusStrict()
         store.saveActiveState(null)
         sendServiceAction(PomodoroTimerService.ACTION_STOP)
     }
@@ -406,6 +438,40 @@ class PomodoroManager private constructor(private val appContext: Context) {
     companion object {
         @Volatile
         private var INSTANCE: PomodoroManager? = null
+
+        internal fun resolveEnableFocusStrict(
+            cur: PomodoroActiveState?,
+            disableStop: Boolean
+        ): PomodoroActiveState? {
+            if (cur == null || cur.status == PomodoroStatus.COMPLETED) return null
+            if (cur.focusStrictEnabled) return cur
+            return cur.copy(
+                focusStrictEnabled = true,
+                focusStrictDisableStop = disableStop
+            )
+        }
+
+        internal fun isStartPresetBlocked(cur: PomodoroActiveState?): Boolean =
+            cur != null && cur.focusStrictEnabled && cur.status != PomodoroStatus.COMPLETED
+
+        internal fun isSkipBlocked(cur: PomodoroActiveState?): Boolean =
+            cur != null && cur.focusStrictEnabled && cur.status != PomodoroStatus.COMPLETED
+
+        internal fun isStopOrResetBlocked(cur: PomodoroActiveState?): Boolean =
+            cur != null && cur.focusStrictEnabled && cur.focusStrictDisableStop && cur.status != PomodoroStatus.COMPLETED
+
+        internal fun buildCompletedState(cur: PomodoroActiveState): PomodoroActiveState =
+            cur.copy(
+                status = PomodoroStatus.COMPLETED,
+                segmentRemainingMillis = 0L,
+                segmentEndTimeMillis = 0L,
+                ringStartedAtMillis = 0L,
+                extraSegmentMillis = 0L,
+                focusSegmentCreditedMillis = 0L,
+                focusRunStartedAtMillis = 0L,
+                focusStrictEnabled = false,
+                focusStrictDisableStop = false
+            )
 
         fun getInstance(context: Context): PomodoroManager {
             return INSTANCE ?: synchronized(this) {

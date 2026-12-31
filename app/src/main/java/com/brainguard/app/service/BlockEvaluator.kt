@@ -87,9 +87,12 @@ object BlockEvaluator {
         nowMillis: Long = System.currentTimeMillis(),
         now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault()),
         elapsedRealtimeMillis: Long = -1L,
-        bootCount: Int = -1
+        bootCount: Int = -1,
+        focusStrictBlocking: Boolean = false,
+        focusStrictUnlockAtMillis: Long? = null
     ): Boolean {
         if (settings.isStrictLockActive(nowMillis, elapsedRealtimeMillis, bootCount)) return true
+        if (focusStrictBlocking) return true
         if (settings.isReelsLockActive(nowMillis, elapsedRealtimeMillis, bootCount)) return true
         if (isSleepWindowActive(settings, now)) return true
         return rules.any { rule ->
@@ -138,13 +141,15 @@ object BlockEvaluator {
         nowMillis: Long = System.currentTimeMillis(),
         now: ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault()),
         elapsedRealtimeMillis: Long = -1L,
-        bootCount: Int = -1
+        bootCount: Int = -1,
+        focusStrictBlocking: Boolean = false,
+        focusStrictUnlockAtMillis: Long? = null
     ): BlockDecision {
         val strictActive = settings.isStrictLockActive(nowMillis, elapsedRealtimeMillis, bootCount)
         val reelsLockActive = settings.isReelsLockActive(nowMillis, elapsedRealtimeMillis, bootCount)
 
-        // Respect temporary snooze ONLY when no strict or quick Reels lock is running
-        if (!strictActive && !reelsLockActive && settings.snoozedUntilMillis > nowMillis) {
+        // Respect temporary snooze ONLY when no strict, focus-strict, or quick Reels lock is running
+        if (!strictActive && !focusStrictBlocking && !reelsLockActive && settings.snoozedUntilMillis > nowMillis) {
             return BlockDecision(false, false, "", "", targetPackage = packageName)
         }
 
@@ -172,6 +177,26 @@ object BlockEvaluator {
                     isStrictActive = true,
                     targetPackage = packageName,
                     motivationText = formatStudyMotivation(remaining)
+                )
+            }
+        }
+
+        // 1a. Focus-Synced Strict Mode (evaluated after manual Nap Mode so a break never unlocks Nap Mode)
+        if (focusStrictBlocking) {
+            val blocksApp = strictApp != null
+            val blocksReels = settings.strictLockBlockReels && inShortFormPlayer
+            if (blocksApp || blocksReels) {
+                val remaining = focusStrictUnlockAtMillis?.let { (it - nowMillis).coerceAtLeast(0L) }
+                return BlockDecision(
+                    blocked = true,
+                    isFullApp = blocksApp,
+                    reasonTitle = if (blocksApp) "${strictApp!!.appLabel} is locked" else "Reels are locked",
+                    reasonSubtitle = "Focus Strict Mode active",
+                    unlockAtEpochMillis = focusStrictUnlockAtMillis,
+                    allowCooldownSnooze = false,
+                    isStrictActive = true,
+                    targetPackage = packageName,
+                    motivationText = if (remaining != null) formatStudyMotivation(remaining) else "Stay focused until your break."
                 )
             }
         }
@@ -205,7 +230,7 @@ object BlockEvaluator {
                     reasonTitle = if (blocksSleepApp) "${sleepApp!!.appLabel} is resting" else "Sleep Window",
                     reasonSubtitle = "Nightly cutoff — get some rest",
                     unlockAtEpochMillis = unlockAt,
-                    allowCooldownSnooze = !strictActive && settings.cooldownSeconds > 0,
+                    allowCooldownSnooze = !strictActive && !focusStrictBlocking && settings.cooldownSeconds > 0,
                     isStrictActive = strictActive,
                     targetPackage = packageName,
                     motivationText = "Your brain recharges while you sleep."
@@ -233,7 +258,7 @@ object BlockEvaluator {
                             reasonTitle = if (isFull && appLabel != null) "$appLabel is blocked" else "Reels are blocked",
                             reasonSubtitle = rule.label,
                             unlockAtEpochMillis = computeScheduleEndMillis(rule.endMinute, now),
-                            allowCooldownSnooze = !strictActive && settings.cooldownSeconds > 0,
+                            allowCooldownSnooze = !strictActive && !focusStrictBlocking && settings.cooldownSeconds > 0,
                             isStrictActive = strictActive,
                             targetPackage = packageName
                         )

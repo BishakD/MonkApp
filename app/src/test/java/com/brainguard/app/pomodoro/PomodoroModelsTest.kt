@@ -577,4 +577,126 @@ class PomodoroModelsTest {
         assertEquals(135_000L, storedMillis)
         assertEquals("2m", PomodoroSchedule.formatFocusDuration(storedMillis))
     }
+
+    @Test
+    fun `legacy PomodoroActiveState json deserializes focusStrict flags as false`() {
+        val legacyJson = """
+            {
+              "presetId": "preset_classic_25_5_3h",
+              "label": "Classic",
+              "focusMinutes": 25,
+              "breakMinutes": 5,
+              "totalMinutes": 180,
+              "status": "RUNNING",
+              "segmentIndex": 0,
+              "segmentRemainingMillis": 1500000,
+              "segmentEndTimeMillis": 2500000
+            }
+        """.trimIndent()
+        val state = Gson().fromJson(legacyJson, PomodoroActiveState::class.java)
+        assertEquals(false, state.focusStrictEnabled)
+        assertEquals(false, state.focusStrictDisableStop)
+        assertEquals(false, state.isFocusStrictBlockingNow())
+    }
+
+    @Test
+    fun `isFocusStrictBlockingNow enforces lock during focus, pause, and break ringing`() {
+        val base = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 180,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0, // FOCUS
+            segmentRemainingMillis = 25 * 60_000L,
+            segmentEndTimeMillis = 25 * 60_000L,
+            focusStrictEnabled = true,
+            focusStrictDisableStop = false
+        )
+
+        // Disabled -> never blocks
+        assertEquals(false, base.copy(focusStrictEnabled = false).isFocusStrictBlockingNow())
+
+        // FOCUS segment -> stays locked for RUNNING, PAUSED, and RINGING
+        assertEquals(PomodoroPhase.FOCUS, base.currentSegment?.phase)
+        assertTrue(base.isFocusStrictBlockingNow())
+        assertTrue(base.copy(status = PomodoroStatus.PAUSED).isFocusStrictBlockingNow())
+        assertTrue(base.copy(status = PomodoroStatus.RINGING).isFocusStrictBlockingNow())
+        assertEquals(false, base.copy(status = PomodoroStatus.COMPLETED).isFocusStrictBlockingNow())
+
+        // BREAK segment -> unlocked during RUNNING and PAUSED, re-locked immediately on RINGING
+        val breakState = base.copy(segmentIndex = 1)
+        assertEquals(PomodoroPhase.BREAK, breakState.currentSegment?.phase)
+        assertEquals(false, breakState.copy(status = PomodoroStatus.RUNNING).isFocusStrictBlockingNow())
+        assertEquals(false, breakState.copy(status = PomodoroStatus.PAUSED).isFocusStrictBlockingNow())
+        assertTrue(breakState.copy(status = PomodoroStatus.RINGING).isFocusStrictBlockingNow())
+        assertEquals(false, breakState.copy(status = PomodoroStatus.COMPLETED).isFocusStrictBlockingNow())
+    }
+
+    @Test
+    fun `anti-bypass guards prevent downgrade, overwrite, skip, stop, and reset and auto-clear on completion`() {
+        val normalRunning = PomodoroActiveState(
+            presetId = "p1",
+            label = "Classic",
+            focusMinutes = 25,
+            breakMinutes = 5,
+            totalMinutes = 60,
+            status = PomodoroStatus.RUNNING,
+            segmentIndex = 0,
+            segmentRemainingMillis = 25 * 60_000L,
+            segmentEndTimeMillis = 25 * 60_000L,
+            focusStrictEnabled = false,
+            focusStrictDisableStop = false
+        )
+
+        // null or COMPLETED returns null so manager arms in-memory instead
+        assertEquals(null, PomodoroManager.resolveEnableFocusStrict(null, disableStop = true))
+        assertEquals(
+            null,
+            PomodoroManager.resolveEnableFocusStrict(
+                normalRunning.copy(status = PomodoroStatus.COMPLETED),
+                disableStop = true
+            )
+        )
+
+        // Enabling on an active non-strict session sets both flags
+        val enabledHard = PomodoroManager.resolveEnableFocusStrict(normalRunning, disableStop = true)!!
+        assertTrue(enabledHard.focusStrictEnabled)
+        assertTrue(enabledHard.focusStrictDisableStop)
+
+        // Once enabled with disableStop=true, calling resolveEnableFocusStrict(false) MUST be a no-op
+        val attemptedDowngrade = PomodoroManager.resolveEnableFocusStrict(enabledHard, disableStop = false)!!
+        assertTrue(attemptedDowngrade === enabledHard)
+        assertTrue(attemptedDowngrade.focusStrictEnabled)
+        assertTrue(attemptedDowngrade.focusStrictDisableStop)
+
+        // startPreset blocked when strict active; allowed when normal or completed
+        assertEquals(false, PomodoroManager.isStartPresetBlocked(null))
+        assertEquals(false, PomodoroManager.isStartPresetBlocked(normalRunning))
+        assertTrue(PomodoroManager.isStartPresetBlocked(enabledHard))
+        assertEquals(false, PomodoroManager.isStartPresetBlocked(enabledHard.copy(status = PomodoroStatus.COMPLETED)))
+
+        // skipSegment blocked whenever strict is enabled (regardless of disableStop)
+        val enabledSoft = normalRunning.copy(focusStrictEnabled = true, focusStrictDisableStop = false)
+        assertEquals(false, PomodoroManager.isSkipBlocked(normalRunning))
+        assertTrue(PomodoroManager.isSkipBlocked(enabledSoft))
+        assertTrue(PomodoroManager.isSkipBlocked(enabledHard))
+        assertEquals(false, PomodoroManager.isSkipBlocked(enabledHard.copy(status = PomodoroStatus.COMPLETED)))
+
+        // stopAndDismiss & reset allowed when disableStop=false, blocked when disableStop=true
+        assertEquals(false, PomodoroManager.isStopOrResetBlocked(normalRunning))
+        assertEquals(false, PomodoroManager.isStopOrResetBlocked(enabledSoft))
+        assertTrue(PomodoroManager.isStopOrResetBlocked(enabledHard))
+        assertTrue(PomodoroManager.isStopOrResetBlocked(enabledHard.copy(status = PomodoroStatus.PAUSED)))
+        assertTrue(PomodoroManager.isStopOrResetBlocked(enabledHard.copy(status = PomodoroStatus.RINGING)))
+        assertEquals(false, PomodoroManager.isStopOrResetBlocked(enabledHard.copy(status = PomodoroStatus.COMPLETED)))
+
+        // Completion auto-clears both focusStrict flags
+        val completed = PomodoroManager.buildCompletedState(enabledHard)
+        assertEquals(PomodoroStatus.COMPLETED, completed.status)
+        assertEquals(false, completed.focusStrictEnabled)
+        assertEquals(false, completed.focusStrictDisableStop)
+        assertEquals(false, completed.isFocusStrictBlockingNow())
+    }
 }

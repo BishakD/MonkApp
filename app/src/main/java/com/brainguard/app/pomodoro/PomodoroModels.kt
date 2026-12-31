@@ -61,7 +61,10 @@ data class PomodoroActiveState(
     val totalExtraMillis: Long = 0L,
     // Tracks credited FOCUS millis for the current segment and when the current RUNNING FOCUS stretch started.
     val focusSegmentCreditedMillis: Long = 0L,
-    val focusRunStartedAtMillis: Long = 0L
+    val focusRunStartedAtMillis: Long = 0L,
+    // Focus-Synced Strict Mode flags (default false for Gson backward compatibility).
+    val focusStrictEnabled: Boolean = false,
+    val focusStrictDisableStop: Boolean = false
 ) {
     val segments: List<PomodoroSegment>
         get() = PomodoroSchedule.buildSegments(focusMinutes, breakMinutes, totalMinutes)
@@ -74,6 +77,22 @@ data class PomodoroActiveState(
 
     val effectiveTotalMinutes: Int
         get() = totalMinutes + (maxOf(totalExtraMillis, extraSegmentMillis).coerceAtLeast(0L) / 60_000L).toInt()
+
+    /**
+     * Returns true when Focus-Synced Strict Mode should actively block Nap Mode apps and Reels:
+     * - false if disabled or COMPLETED
+     * - true during any FOCUS segment (RUNNING, PAUSED, or RINGING) so pausing cannot unlock apps
+     * - true during BREAK when RINGING so apps re-lock immediately at 0:00 before dismissing chime
+     * - false during an active BREAK (RUNNING or PAUSED)
+     */
+    fun isFocusStrictBlockingNow(): Boolean {
+        if (!focusStrictEnabled || status == PomodoroStatus.COMPLETED) return false
+        val phase = currentSegment?.phase ?: return false
+        return when (phase) {
+            PomodoroPhase.FOCUS -> true
+            PomodoroPhase.BREAK -> status == PomodoroStatus.RINGING
+        }
+    }
 
     fun segmentRemainingAt(nowMillis: Long): Long {
         return when (status) {

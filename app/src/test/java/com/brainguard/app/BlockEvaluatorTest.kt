@@ -308,4 +308,227 @@ class BlockEvaluatorTest {
             )
         )
     }
+
+    @Test
+    fun focusStrictBlocksStrictAppsAndReelsAndIgnoresSnooze() {
+        val now = 1_700_000_000_000L
+        val unlockAt = now + 20 * 60_000L
+        val apps = listOf(
+            BlockedAppEntity("com.chess", AppBucket.STRICT_MODE, "Chess"),
+            BlockedAppEntity("com.netflix", AppBucket.SLEEP_WINDOW, "Netflix")
+        )
+        val settings = GuardSettings(
+            strictLockBlockReels = true,
+            snoozedUntilMillis = now + 10 * 60_000L, // Must be ignored during Focus Strict Mode
+            cooldownSeconds = 10
+        )
+
+        val chess = BlockEvaluator.evaluate(
+            packageName = "com.chess",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = unlockAt
+        )
+        assertTrue(chess.blocked)
+        assertTrue(chess.isFullApp)
+        assertTrue(chess.isStrictActive)
+        assertFalse(chess.allowCooldownSnooze)
+        assertEquals("Focus Strict Mode active", chess.reasonSubtitle)
+        assertEquals(unlockAt, chess.unlockAtEpochMillis)
+
+        val reels = BlockEvaluator.evaluate(
+            packageName = "com.instagram.android",
+            inShortFormPlayer = true,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = unlockAt
+        )
+        assertTrue(reels.blocked)
+        assertFalse(reels.isFullApp)
+        assertTrue(reels.isStrictActive)
+        assertFalse(reels.allowCooldownSnooze)
+        assertEquals("Focus Strict Mode active", reels.reasonSubtitle)
+        assertEquals(unlockAt, reels.unlockAtEpochMillis)
+
+        val dm = BlockEvaluator.evaluate(
+            packageName = "com.instagram.android",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = unlockAt
+        )
+        assertFalse(dm.blocked)
+
+        val netflix = BlockEvaluator.evaluate(
+            packageName = "com.netflix",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = unlockAt
+        )
+        assertFalse(netflix.blocked)
+
+        assertTrue(
+            BlockEvaluator.isAnyBlockActive(
+                settings = settings,
+                rules = emptyList(),
+                todayReels = 0,
+                nowMillis = now,
+                focusStrictBlocking = true,
+                focusStrictUnlockAtMillis = unlockAt
+            )
+        )
+
+        // When strictLockBlockReels is false, Reels stay open during Focus Strict Mode
+        val appsOnlySettings = settings.copy(strictLockBlockReels = false)
+        val reelsAllowed = BlockEvaluator.evaluate(
+            packageName = "com.instagram.android",
+            inShortFormPlayer = true,
+            settings = appsOnlySettings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = unlockAt
+        )
+        assertFalse(reelsAllowed.blocked)
+    }
+
+    @Test
+    fun focusStrictBreakUnlocksWhenNoManualNapModeButNeverOverridesManualNapMode() {
+        val now = 1_700_000_000_000L
+        val apps = listOf(BlockedAppEntity("com.chess", AppBucket.STRICT_MODE, "Chess"))
+
+        // Break with no manual Nap Mode -> unlocked
+        val noManual = GuardSettings(strictLockBlockReels = true)
+        assertFalse(
+            BlockEvaluator.evaluate(
+                packageName = "com.chess",
+                inShortFormPlayer = false,
+                settings = noManual,
+                rules = emptyList(),
+                blockedApps = apps,
+                todayReels = 0,
+                nowMillis = now,
+                focusStrictBlocking = false
+            ).blocked
+        )
+        assertFalse(
+            BlockEvaluator.evaluate(
+                packageName = "com.instagram.android",
+                inShortFormPlayer = true,
+                settings = noManual,
+                rules = emptyList(),
+                blockedApps = apps,
+                todayReels = 0,
+                nowMillis = now,
+                focusStrictBlocking = false
+            ).blocked
+        )
+
+        // Break while manual Nap Mode IS active -> manual Nap Mode MUST still lock!
+        val manualNap = GuardSettings(
+            strictLockUntilMillis = now + 45 * 60_000L,
+            strictLockBlockReels = true
+        )
+        val chessDuringBreak = BlockEvaluator.evaluate(
+            packageName = "com.chess",
+            inShortFormPlayer = false,
+            settings = manualNap,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = false
+        )
+        assertTrue(chessDuringBreak.blocked)
+        assertTrue(chessDuringBreak.isStrictActive)
+        assertEquals("Nap Mode active", chessDuringBreak.reasonSubtitle)
+        assertFalse(chessDuringBreak.allowCooldownSnooze)
+
+        // Even when BOTH manual Nap Mode and Focus Strict Mode are active, manual Nap Mode takes precedence
+        val bothActive = BlockEvaluator.evaluate(
+            packageName = "com.chess",
+            inShortFormPlayer = false,
+            settings = manualNap,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = now,
+            focusStrictBlocking = true,
+            focusStrictUnlockAtMillis = now + 10 * 60_000L
+        )
+        assertTrue(bothActive.blocked)
+        assertEquals("Nap Mode active", bothActive.reasonSubtitle)
+        assertEquals(now + 45 * 60_000L, bothActive.unlockAtEpochMillis)
+    }
+
+    @Test
+    fun focusStrictDisablesCooldownSnoozeOnSleepWindowAndScheduleRules() {
+        val apps = listOf(BlockedAppEntity("com.netflix", AppBucket.SLEEP_WINDOW, "Netflix"))
+        val night2am = ZonedDateTime.of(2026, 12, 23, 2, 0, 0, 0, ZoneId.of("UTC"))
+        val settings = GuardSettings(
+            sleepWindowEnabled = true,
+            sleepWindowStartMinute = 30,
+            sleepWindowEndMinute = 390,
+            cooldownSeconds = 15
+        )
+        val sleepDuringFocus = BlockEvaluator.evaluate(
+            packageName = "com.netflix",
+            inShortFormPlayer = false,
+            settings = settings,
+            rules = emptyList(),
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = night2am.toInstant().toEpochMilli(),
+            now = night2am,
+            focusStrictBlocking = true
+        )
+        assertTrue(sleepDuringFocus.blocked)
+        assertFalse(sleepDuringFocus.allowCooldownSnooze)
+
+        val rules = listOf(
+            BlockRuleEntity(
+                id = 1,
+                label = "Late night",
+                type = RuleType.SCHEDULE,
+                scope = RuleScope.FULL_APPS,
+                enabled = true,
+                startMinute = 0,
+                endMinute = 300,
+                daysMask = 127
+            )
+        )
+        val scheduleDuringFocus = BlockEvaluator.evaluate(
+            packageName = "com.netflix",
+            inShortFormPlayer = false,
+            settings = GuardSettings(cooldownSeconds = 15),
+            rules = rules,
+            blockedApps = apps,
+            todayReels = 0,
+            nowMillis = night2am.toInstant().toEpochMilli(),
+            now = night2am,
+            focusStrictBlocking = true
+        )
+        assertTrue(scheduleDuringFocus.blocked)
+        assertFalse(scheduleDuringFocus.allowCooldownSnooze)
+    }
 }
