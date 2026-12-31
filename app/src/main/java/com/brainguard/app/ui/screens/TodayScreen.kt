@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.brainguard.app.pomodoro.PomodoroActiveState
+import com.brainguard.app.pomodoro.PomodoroManager
 import com.brainguard.app.pomodoro.PomodoroPhase
 import com.brainguard.app.pomodoro.PomodoroSchedule
 import com.brainguard.app.pomodoro.PomodoroStatus
@@ -113,6 +115,14 @@ fun TodayScreen(
             delay((nextExpiry - now).coerceAtLeast(50L) + 25L)
         }
     }
+
+    val pomodoroManager = remember(context) { PomodoroManager.getInstance(context) }
+    val activeState by pomodoroManager.activeState.collectAsState()
+    val isFocusStrictActive = activeState?.focusStrictEnabled == true &&
+        activeState?.status != PomodoroStatus.COMPLETED
+    val isFocusStrictBreak = isFocusStrictActive &&
+        activeState?.currentSegment?.phase == PomodoroPhase.BREAK &&
+        activeState?.status != PomodoroStatus.RINGING
 
     val strictActive = strictLockUntilMillis > nowMillis
     val reelsLocked = reelsLockUntilMillis > nowMillis
@@ -348,10 +358,17 @@ fun TodayScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val napCardActive = monkModeOn || isFocusStrictActive
+                val napStatusText = when {
+                    monkModeOn -> "ACTIVE"
+                    isFocusStrictBreak -> "BREAK"
+                    isFocusStrictActive -> "FOCUS STRICT"
+                    else -> "LOCK REELS"
+                }
                 NothingCard(
-                    onClick = onLockReels,
-                    containerColor = if (monkModeOn) NothingColors.White else NothingColors.Surface1,
-                    borderColor = if (monkModeOn) NothingColors.White else NothingColors.Hairline,
+                    onClick = if (isFocusStrictActive && !monkModeOn) onOpenFocus else onLockReels,
+                    containerColor = if (napCardActive) NothingColors.White else NothingColors.Surface1,
+                    borderColor = if (napCardActive) NothingColors.White else NothingColors.Hairline,
                     modifier = Modifier
                         .weight(1f)
                         .height(132.dp)
@@ -366,15 +383,17 @@ fun TodayScreen(
                                 fontFamily = NothingFonts.Sans,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (monkModeOn) NothingColors.Black else NothingColors.White
+                                color = if (napCardActive) NothingColors.Black else NothingColors.White
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = if (monkModeOn) "ACTIVE" else "LOCK REELS",
+                                text = napStatusText,
                                 fontFamily = NothingFonts.Mono,
                                 fontSize = 10.sp,
                                 letterSpacing = 1.2.sp,
-                                color = if (monkModeOn) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim
+                                color = if (napCardActive) NothingColors.Black.copy(alpha = 0.68f) else NothingColors.TextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Row(
@@ -385,12 +404,12 @@ fun TodayScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
                                 contentDescription = null,
-                                tint = if (monkModeOn) NothingColors.Black else NothingColors.White,
+                                tint = if (napCardActive) NothingColors.Black else NothingColors.White,
                                 modifier = Modifier.size(20.dp)
                             )
                             NothingBracketBadge(
-                                text = if (monkModeOn) "ON" else "OFF",
-                                color = if (monkModeOn) NothingColors.Black.copy(alpha = 0.72f) else NothingColors.TextDim
+                                text = if (napCardActive) "ON" else "OFF",
+                                color = if (napCardActive) NothingColors.Black.copy(alpha = 0.72f) else NothingColors.TextDim
                             )
                         }
                     }

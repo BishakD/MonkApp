@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -63,6 +64,8 @@ import com.brainguard.app.data.BlockedAppEntity
 import com.brainguard.app.data.GuardSettings
 import com.brainguard.app.data.RuleScope
 import com.brainguard.app.data.RuleType
+import com.brainguard.app.pomodoro.PomodoroManager
+import com.brainguard.app.pomodoro.PomodoroStatus
 import com.brainguard.app.service.BlockEvaluator
 import com.brainguard.app.ui.components.NothingBracketBadge
 import com.brainguard.app.ui.components.NothingButtonStyle
@@ -126,6 +129,14 @@ fun BlocksScreen(
                 .minOrNull() ?: break
             delay(waitMs)
         }
+    }
+
+    val pomodoroManager = remember(context) { PomodoroManager.getInstance(context) }
+    val activeState by pomodoroManager.activeState.collectAsState()
+    val isFocusStrictActive = activeState?.focusStrictEnabled == true &&
+        activeState?.status != PomodoroStatus.COMPLETED
+    LaunchedEffect(isFocusStrictActive) {
+        if (isFocusStrictActive) showStrictDurationSheet = false
     }
 
     val strictActive = settings.isStrictLockActive(nowMillis)
@@ -349,13 +360,31 @@ fun BlocksScreen(
             }
 
             if (!strictActive) {
-                Spacer(Modifier.height(12.dp))
+                if (isFocusStrictActive) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "FOCUS STRICT MODE ACTIVE",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.2.sp,
+                        color = NothingColors.TextDim,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                }
                 NothingPillButton(
                     text = "Start",
                     style = NothingButtonStyle.PRIMARY_INVERTED,
+                    enabled = !isFocusStrictActive,
                     height = 48.dp,
                     strongHaptic = true,
-                    onClick = { showStrictDurationSheet = true },
+                    onClick = {
+                        if (!isFocusStrictActive) {
+                            showStrictDurationSheet = true
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -655,7 +684,7 @@ fun BlocksScreen(
     }
 
     // Start Nap Mode Duration Picker Sheet — Nothing OS AMOLED
-    if (showStrictDurationSheet) {
+    if (showStrictDurationSheet && !isFocusStrictActive) {
         var includeReels by remember { mutableStateOf(settings.strictLockBlockReels) }
         var selectedMinutes by remember { mutableIntStateOf(60) }
         val presets = listOf(

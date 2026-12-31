@@ -684,7 +684,19 @@ class PomodoroModelsTest {
         assertTrue(PomodoroManager.isSkipBlocked(enabledHard))
         assertEquals(false, PomodoroManager.isSkipBlocked(enabledHard.copy(status = PomodoroStatus.COMPLETED)))
 
-        // stopAndDismiss & reset allowed when disableStop=false, blocked when disableStop=true
+        // reset blocked whenever strict is enabled (regardless of disableStop)
+        assertEquals(false, PomodoroManager.isResetBlocked(null))
+        assertEquals(false, PomodoroManager.isResetBlocked(normalRunning))
+        assertTrue(PomodoroManager.isResetBlocked(enabledSoft))
+        assertTrue(PomodoroManager.isResetBlocked(enabledHard))
+        assertTrue(PomodoroManager.isResetBlocked(enabledSoft.copy(status = PomodoroStatus.PAUSED)))
+        assertTrue(PomodoroManager.isResetBlocked(enabledHard.copy(status = PomodoroStatus.PAUSED)))
+        assertTrue(PomodoroManager.isResetBlocked(enabledSoft.copy(status = PomodoroStatus.RINGING)))
+        assertTrue(PomodoroManager.isResetBlocked(enabledHard.copy(status = PomodoroStatus.RINGING)))
+        assertEquals(false, PomodoroManager.isResetBlocked(enabledSoft.copy(status = PomodoroStatus.COMPLETED)))
+        assertEquals(false, PomodoroManager.isResetBlocked(enabledHard.copy(status = PomodoroStatus.COMPLETED)))
+
+        // stopAndDismiss allowed when disableStop=false, blocked when disableStop=true
         assertEquals(false, PomodoroManager.isStopOrResetBlocked(normalRunning))
         assertEquals(false, PomodoroManager.isStopOrResetBlocked(enabledSoft))
         assertTrue(PomodoroManager.isStopOrResetBlocked(enabledHard))

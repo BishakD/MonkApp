@@ -104,7 +104,7 @@ class PomodoroTimerService : Service() {
                 }
             }
             ACTION_RESET -> {
-                if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                if (!PomodoroManager.isResetBlocked(manager.store.getActiveState())) {
                     stopAlarmAudio()
                     cancelWakeAlarm()
                     unregisterScreenOnReceiver()
@@ -668,7 +668,7 @@ class PomodoroTimerService : Service() {
                     manager.pause()
                 }
                 ACTION_RESET -> {
-                    if (!PomodoroManager.isStopOrResetBlocked(manager.store.getActiveState())) {
+                    if (!PomodoroManager.isResetBlocked(manager.store.getActiveState())) {
                         cancelWakeAlarms(appCtx)
                         manager.reset()
                     }

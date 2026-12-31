@@ -316,7 +316,7 @@ class PomodoroManager private constructor(private val appContext: Context) {
 
     fun reset() {
         val cur = store.getActiveState() ?: return
-        if (isStopOrResetBlocked(cur)) return
+        if (isResetBlocked(cur)) return
         val first = cur.segments.firstOrNull() ?: return
         val now = System.currentTimeMillis()
         creditRunningFocus(cur, now)
@@ -455,6 +455,9 @@ class PomodoroManager private constructor(private val appContext: Context) {
             cur != null && cur.focusStrictEnabled && cur.status != PomodoroStatus.COMPLETED
 
         internal fun isSkipBlocked(cur: PomodoroActiveState?): Boolean =
+            cur != null && cur.focusStrictEnabled && cur.status != PomodoroStatus.COMPLETED
+
+        internal fun isResetBlocked(cur: PomodoroActiveState?): Boolean =
             cur != null && cur.focusStrictEnabled && cur.status != PomodoroStatus.COMPLETED
 
         internal fun isStopOrResetBlocked(cur: PomodoroActiveState?): Boolean =
