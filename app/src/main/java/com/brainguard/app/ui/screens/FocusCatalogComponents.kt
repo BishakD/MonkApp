@@ -336,9 +336,11 @@ fun MoodistSoundCard(
     onToggle: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onVolumeChange: (String, Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLimitReached: Boolean = false
 ) {
     val context = LocalContext.current
+    val isCapBlocked = !isSelected && isLimitReached
     val cardBorderColor = when {
         isError -> ErrorCardBorder
         isSelected -> SelectedCardBorder
@@ -351,6 +353,7 @@ fun MoodistSoundCard(
     Row(
         modifier = modifier
             .height(86.dp)
+            .graphicsLayer { alpha = if (isCapBlocked) 0.42f else 1f }
             .clip(AmbientSharpShape)
             .background(cardBg)
             .border(1.dp, cardBorderColor, AmbientSharpShape)
@@ -358,7 +361,9 @@ fun MoodistSoundCard(
                 interactionSource = null,
                 indication = null,
                 onClick = {
-                    performCrispHaptic(context, strong = false)
+                    if (!isCapBlocked) {
+                        performCrispHaptic(context, strong = false)
+                    }
                     onToggle(item.id)
                 }
             )

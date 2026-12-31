@@ -187,7 +187,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
                 val type = object : TypeToken<List<AmbientStarterMix>>() {}.type
                 gson.fromJson<List<AmbientStarterMix>>(json, type).orEmpty()
                     .filter { it.volumes.isNotEmpty() }
-                    .map { it.copy(isCustom = true) }
+                    .map { it.copy(volumes = capSoundVolumes(it.volumes), isCustom = true) }
             }
         }.getOrDefault(emptyList())
 
@@ -296,7 +296,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             id = "custom_${UUID.randomUUID().toString().take(8)}",
             name = name,
             description = desc,
-            volumes = current.selectedVolumes.toMap(),
+            volumes = capSoundVolumes(current.selectedVolumes),
             isCustom = true
         )
         val next = listOf(newPreset) + current.customPresets
@@ -453,28 +453,33 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     }
 
     // ---- Sound Playback ----
-    fun toggleSound(soundId: String) {
+    fun toggleSound(soundId: String): Boolean {
         val current = _state.value
-        if (soundId in current.selectedVolumes) {
+        return if (soundId in current.selectedVolumes) {
             unselectSound(soundId)
+            true
         } else {
             selectSound(soundId, defaultVolume = 0.50f, autoPlay = true)
         }
     }
 
-    fun selectAndPlay(soundId: String) {
+    fun selectAndPlay(soundId: String): Boolean {
         val current = _state.value
-        if (soundId !in current.selectedVolumes) {
+        return if (soundId !in current.selectedVolumes) {
             selectSound(soundId, defaultVolume = 0.50f, autoPlay = true)
-        } else if (!current.isPlaying) {
-            resumeAll()
+        } else {
+            if (!current.isPlaying) resumeAll()
+            true
         }
     }
 
-    fun selectSound(soundId: String, defaultVolume: Float = 0.50f, autoPlay: Boolean = true) {
-        if (!AmbientCatalog.byId.containsKey(soundId)) return
-        cancelPendingShuffle()
+    fun selectSound(soundId: String, defaultVolume: Float = 0.50f, autoPlay: Boolean = true): Boolean {
+        if (!AmbientCatalog.byId.containsKey(soundId)) return false
         val current = _state.value
+        if (!canAddSound(current.selectedVolumes.size, alreadySelected = soundId in current.selectedVolumes)) {
+            return false
+        }
+        cancelPendingShuffle()
         val wasPlaying = current.isPlaying
         val nextVolumes = current.selectedVolumes.toMutableMap()
         val vol = nextVolumes[soundId] ?: defaultVolume.coerceIn(0.05f, 1f)
@@ -511,6 +516,7 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
             }
         }
         notifyServiceIfNeeded()
+        return true
     }
 
     fun unselectSound(soundId: String) {
@@ -564,7 +570,8 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
     private fun applyMix(mix: AmbientStarterMix) {
         fadeJob?.cancel()
 
-        val targetIds = mix.volumes.keys
+        val safeVolumes = capSoundVolumes(mix.volumes)
+        val targetIds = safeVolumes.keys
         val trackedIds = (players.keys + noisePlayers.keys + pendingJobs.keys).toSet()
         trackedIds.forEach { id ->
             if (id !in targetIds) {
@@ -584,13 +591,13 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
         masterFactor = 0f
         _state.value = _state.value.copy(
             activeMixId = mix.id,
-            selectedVolumes = mix.volumes,
+            selectedVolumes = safeVolumes,
             isPlaying = canPlay,
             loadingIds = emptySet(),
             errorIds = emptySet()
         )
         if (canPlay) {
-            mix.volumes.forEach { (id, vol) ->
+            safeVolumes.forEach { (id, vol) ->
                 ensurePlayerAndStart(id, vol)
             }
             fadeMaster(from = 0f, to = 1f, durationMs = 450L)
@@ -1321,6 +1328,21 @@ class AmbientSoundManager private constructor(private val appContext: Context) {
 
     companion object {
         const val MAX_TODOS = 5
+        const val MAX_ACTIVE_SOUNDS = 6
+
+        internal fun canAddSound(selectedCount: Int, alreadySelected: Boolean): Boolean =
+            alreadySelected || selectedCount < MAX_ACTIVE_SOUNDS
+
+        internal fun capSoundVolumes(volumes: Map<String, Float>): Map<String, Float> {
+            if (volumes.size <= MAX_ACTIVE_SOUNDS) return volumes
+            val capped = LinkedHashMap<String, Float>(MAX_ACTIVE_SOUNDS)
+            for ((id, vol) in volumes) {
+                if (capped.size >= MAX_ACTIVE_SOUNDS) break
+                capped[id] = vol
+            }
+            return capped
+        }
+
         internal const val CACHE_DIR_NAME = "ambient_cache"
         internal const val MAX_CACHE_BYTES = 60L * 1024L * 1024L
         internal const val MAX_REMOTE_FILE_BYTES = 15L * 1024L * 1024L

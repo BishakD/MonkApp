@@ -274,7 +274,8 @@ private data class SoundCardUiState(
     val isLoading: Boolean,
     val isError: Boolean,
     val isFavorite: Boolean,
-    val volume: Float
+    val volume: Float,
+    val isLimitReached: Boolean
 )
 
 private fun List<AmbientSoundItem>.toSoundRows(prefix: String): List<SoundRow> {
@@ -973,21 +974,6 @@ fun FocusScreen(
     }
     val ambientState = ambientStateState.value
 
-    val canSwipeOpenAmbient by rememberUpdatedState(
-        isFocusHome &&
-            !isAmbientOverlayOpen &&
-            !isTodoEditing &&
-            !isEditorOpen &&
-            !showStrictCurtain &&
-            openSwipePresetId == null &&
-            !panelController.isTargetOpen &&
-            panelController.progress.value <= 0.002f
-    )
-    val currentScreenWidthPx by rememberUpdatedState(screenWidthPx)
-    val currentOnOpenAmbient by rememberUpdatedState(onOpenAmbientSounds)
-    val currentOnCloseAmbient by rememberUpdatedState(onCloseAmbientSounds)
-    val currentOnAmbientDrag by rememberUpdatedState(onAmbientDragStateChanged)
-
     val displayActiveState = currentActive ?: collapsingSnapshot
     val cardShape = remember { RoundedCornerShape(FOCUS_CARD_CORNER_DP) }
 
@@ -1012,103 +998,6 @@ fun FocusScreen(
                     val cardBounds = todoCardBoundsInRoot
                     if (cardBounds != null && !cardBounds.contains(downInRoot)) {
                         currentExitTodoEditing()
-                    }
-                }
-            }
-            .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                val edgeIgnoreXPx = 36.dp.toPx()
-                val topIgnoreYPx = 88.dp.toPx()
-                val minSwipeDxPx = 56.dp.toPx()
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!canSwipeOpenAmbient) return@awaitEachGesture
-                    if (down.position.x < edgeIgnoreXPx || down.position.y < topIgnoreYPx) {
-                        return@awaitEachGesture
-                    }
-                    var totalX = 0f
-                    var totalY = 0f
-                    var draggingAmbient = false
-                    var released = false
-                    var velocityTracker: VelocityTracker? = null
-                    var dragChannel: Channel<Float>? = null
-                    var snapJob: Job? = null
-
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val changes = event.changes
-                            var change: PointerInputChange? = null
-                            for (i in changes.indices) {
-                                if (changes[i].id == down.id) {
-                                    change = changes[i]
-                                    break
-                                }
-                            }
-                            if (change == null) break
-                            if (!change.pressed) {
-                                released = true
-                                if (draggingAmbient) {
-                                    val vx = velocityTracker?.calculateVelocity()?.x ?: 0f
-                                    dragChannel?.close()
-                                    dragChannel = null
-                                    snapJob?.cancel()
-                                    snapJob = null
-                                    currentOnAmbientDrag(false)
-                                    if (vx > 480f || ambientExpandProgress.value >= 0.25f) {
-                                        currentOnOpenAmbient()
-                                    } else {
-                                        currentOnCloseAmbient()
-                                    }
-                                }
-                                break
-                            }
-                            if (!canSwipeOpenAmbient && !draggingAmbient) {
-                                break
-                            }
-                            if (change.isConsumed && !draggingAmbient) {
-                                break
-                            }
-                            val delta = change.positionChange()
-                            totalX += delta.x
-                            totalY += delta.y
-
-                            if (!draggingAmbient) {
-                                if ((abs(totalY) > slop && abs(totalY) > abs(totalX)) || totalX < -slop) {
-                                    break
-                                }
-                                if (totalX >= minSwipeDxPx && abs(totalX) > abs(totalY) * 1.5f) {
-                                    draggingAmbient = true
-                                    currentOnAmbientDrag(true)
-                                    change.consume()
-                                    velocityTracker = VelocityTracker().also {
-                                        it.addPosition(down.uptimeMillis, down.position)
-                                        it.addPosition(change.uptimeMillis, change.position)
-                                    }
-                                    val ch = Channel<Float>(Channel.CONFLATED)
-                                    dragChannel = ch
-                                    snapJob = scope.launch {
-                                        for (target in ch) {
-                                            ambientExpandProgress.snapTo(target)
-                                        }
-                                    }
-                                    ch.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
-                                }
-                            } else {
-                                change.consume()
-                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
-                                dragChannel?.trySend((totalX / currentScreenWidthPx).coerceIn(0f, 1f))
-                            }
-                        }
-                    } finally {
-                        dragChannel?.close()
-                        snapJob?.cancel()
-                        if (draggingAmbient) {
-                            currentOnAmbientDrag(false)
-                            if (!released) {
-                                currentOnCloseAmbient()
-                            }
-                        }
                     }
                 }
             }
@@ -4195,8 +4084,24 @@ private fun FocusAmbientSoundsOverlay(
         }
     }
 
-    val onToggleSound = remember(ambientSoundManager) {
-        { id: String -> ambientSoundManager.toggleSound(id) }
+    var lastCapToastMillis by remember { mutableLongStateOf(0L) }
+    val onToggleSound = remember(ambientSoundManager, context) {
+        { id: String ->
+            val accepted = ambientSoundManager.toggleSound(id)
+            if (!accepted) {
+                performCrispHaptic(context, strong = true)
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCapToastMillis >= 1500L) {
+                    lastCapToastMillis = now
+                    Toast.makeText(
+                        context,
+                        "Max ${AmbientSoundManager.MAX_ACTIVE_SOUNDS} sounds active",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            Unit
+        }
     }
     val onToggleFav = remember(ambientSoundManager) {
         { id: String -> ambientSoundManager.toggleFavorite(id) }
@@ -4337,12 +4242,27 @@ private fun FocusAmbientSoundsOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top-right circular bordered '×' button (#1C1C1C fill, 1.dp White@0.12f border)
+            // Top bar: subtle [ 6 / 6 ] cap badge on left (when full) + circular bordered '×' button on right
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp, start = 16.dp, end = 16.dp)
             ) {
+                val activeSoundCount by remember(ambientStateProvider) {
+                    derivedStateOf { ambientStateProvider().selectedVolumes.size }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = activeSoundCount >= AmbientSoundManager.MAX_ACTIVE_SOUNDS,
+                    enter = fadeIn(tween(NothingMotion.FAST_MS, easing = NothingMotion.DecelEase)),
+                    exit = fadeOut(tween(NothingMotion.FAST_MS, easing = NothingMotion.StandardEase)),
+                    modifier = Modifier.align(Alignment.CenterStart)
+                ) {
+                    NothingBracketBadge(
+                        text = "$activeSoundCount / ${AmbientSoundManager.MAX_ACTIVE_SOUNDS}",
+                        color = NothingColors.White
+                    )
+                }
+
                 val closeInt = remember { MutableInteractionSource() }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -4820,7 +4740,8 @@ private fun SoundCardSlot(
                 isLoading = id in s.loadingIds,
                 isError = id in s.errorIds,
                 isFavorite = id in s.favoriteIds,
-                volume = selectedVol ?: 0.50f
+                volume = selectedVol ?: 0.50f,
+                isLimitReached = s.selectedVolumes.size >= AmbientSoundManager.MAX_ACTIVE_SOUNDS
             )
         }
     }
@@ -4834,6 +4755,7 @@ private fun SoundCardSlot(
         onToggle = onToggle,
         onToggleFavorite = onToggleFavorite,
         onVolumeChange = onVolumeChange,
+        isLimitReached = cardState.isLimitReached,
         modifier = modifier
     )
 }
@@ -5104,14 +5026,25 @@ private fun ActiveSoundsPopover(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Text(
-                text = "Active sounds",
-                fontFamily = NothingFonts.Sans,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = NothingColors.White,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Active sounds",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NothingColors.White,
+                    maxLines = 1
+                )
+                if (activeEntries.size >= AmbientSoundManager.MAX_ACTIVE_SOUNDS) {
+                    NothingBracketBadge(
+                        text = "${activeEntries.size}/${AmbientSoundManager.MAX_ACTIVE_SOUNDS}",
+                        color = NothingColors.GreyDim
+                    )
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
