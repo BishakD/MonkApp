@@ -711,4 +711,73 @@ class PomodoroModelsTest {
         assertEquals(false, completed.focusStrictDisableStop)
         assertEquals(false, completed.isFocusStrictBlockingNow())
     }
+
+    @Test
+    fun `totalMinutesForLaps builds exact 1 to 12 focus rounds ending on focus without truncation`() {
+        val configs = listOf(
+            PomodoroSchedule.MIN_FOCUS_MINUTES to 1,
+            25 to 5,
+            50 to 10,
+            PomodoroSchedule.MAX_FOCUS_MINUTES to PomodoroSchedule.MAX_BREAK_MINUTES
+        )
+        for ((focus, brk) in configs) {
+            for (laps in PomodoroSchedule.MIN_LAPS..PomodoroSchedule.MAX_LAPS) {
+                val total = PomodoroSchedule.totalMinutesForLaps(
+                    focusMinutes = focus,
+                    breakMinutes = brk,
+                    laps = laps
+                )
+                assertTrue(
+                    "total=$total exceeded MAX_TOTAL_MINUTES for ($focus/$brk x $laps)",
+                    total <= PomodoroSchedule.MAX_TOTAL_MINUTES
+                )
+                assertEquals(laps * focus + (laps - 1) * brk, total)
+
+                val preset = PomodoroPreset(
+                    id = "lap_${focus}_${brk}_$laps",
+                    label = "Test",
+                    focusMinutes = focus,
+                    breakMinutes = brk,
+                    totalMinutes = total
+                )
+                val segments = preset.segments
+                assertEquals(laps, preset.roundCount)
+                assertEquals(laps, segments.count { it.phase == PomodoroPhase.FOCUS })
+                assertEquals(laps - 1, segments.count { it.phase == PomodoroPhase.BREAK })
+                assertEquals(PomodoroPhase.FOCUS, segments.last().phase)
+                assertEquals(total * 60_000L, segments.sumOf { it.durationMillis })
+                assertTrue(
+                    segments.all { seg ->
+                        val expected = if (seg.phase == PomodoroPhase.FOCUS) focus else brk
+                        seg.durationMinutes == expected
+                    }
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `totalMinutesForLaps clamps out-of-range inputs and returns single block when break is zero`() {
+        assertEquals(
+            PomodoroSchedule.MIN_FOCUS_MINUTES,
+            PomodoroSchedule.totalMinutesForLaps(focusMinutes = 0, breakMinutes = -3, laps = 0)
+        )
+        assertEquals(
+            12 * PomodoroSchedule.MAX_FOCUS_MINUTES + 11 * PomodoroSchedule.MAX_BREAK_MINUTES,
+            PomodoroSchedule.totalMinutesForLaps(focusMinutes = 999, breakMinutes = 999, laps = 99)
+        )
+
+        for (laps in PomodoroSchedule.MIN_LAPS..PomodoroSchedule.MAX_LAPS) {
+            val total = PomodoroSchedule.totalMinutesForLaps(
+                focusMinutes = 40,
+                breakMinutes = 0,
+                laps = laps
+            )
+            assertEquals(40, total)
+            val segments = PomodoroSchedule.buildSegments(40, 0, total)
+            assertEquals(1, segments.size)
+            assertEquals(PomodoroPhase.FOCUS, segments[0].phase)
+            assertEquals(40, segments[0].durationMinutes)
+        }
+    }
 }

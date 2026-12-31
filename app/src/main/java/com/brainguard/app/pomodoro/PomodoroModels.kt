@@ -130,9 +130,32 @@ object PomodoroSchedule {
     const val MAX_FOCUS_MINUTES = 180
     const val MIN_BREAK_MINUTES = 0
     const val MAX_BREAK_MINUTES = 60
+    const val MIN_LAPS = 1
+    const val MAX_LAPS = 12
     const val MIN_TOTAL_MINUTES = 5
-    const val MAX_TOTAL_MINUTES = 720 // 12 hours
+    const val MAX_TOTAL_MINUTES = 2880 // 48 hours (covers 12 laps of 180m focus + 11 x 60m break = 2820m)
     const val RING_DURATION_MILLIS = 60_000L
+
+    /**
+     * Computes exact total duration for [laps] focus rounds:
+     * - When [breakMinutes] > 0: returns `N * focus + (N - 1) * brk` so N focus segments
+     *   are separated by N - 1 breaks, ending cleanly on Focus with `roundCount == N`.
+     * - When [breakMinutes] == 0: returns `focus` (a single continuous focus segment).
+     */
+    fun totalMinutesForLaps(
+        focusMinutes: Int,
+        breakMinutes: Int,
+        laps: Int
+    ): Int {
+        val focus = focusMinutes.coerceIn(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
+        val brk = breakMinutes.coerceIn(MIN_BREAK_MINUTES, MAX_BREAK_MINUTES)
+        val safeLaps = laps.coerceIn(MIN_LAPS, MAX_LAPS)
+        return if (brk > 0) {
+            safeLaps * focus + (safeLaps - 1) * brk
+        } else {
+            focus
+        }
+    }
 
     /**
      * Builds an exact sequence of FOCUS and BREAK segments totaling [totalMinutes].
