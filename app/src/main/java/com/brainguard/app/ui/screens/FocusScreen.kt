@@ -18,6 +18,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -39,6 +40,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -117,7 +119,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -194,6 +195,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -456,6 +461,15 @@ fun FocusScreen(
 
     var showStrictCurtain by remember { mutableStateOf(false) }
     var strictDisableStopChecked by remember { mutableStateOf(false) }
+    var headerPopupMessage by remember { mutableStateOf<String?>(null) }
+    var displayedHeaderPopupText by remember { mutableStateOf("") }
+    var headerPopupEventId by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(headerPopupEventId) {
+        if (headerPopupEventId == 0) return@LaunchedEffect
+        delay(3_000L)
+        headerPopupMessage = null
+    }
 
     LaunchedEffect(guardSettings.strictLockUntilMillis, guardSettings.strictLockAnchor) {
         val now = System.currentTimeMillis()
@@ -1011,10 +1025,9 @@ fun FocusScreen(
                 .padding(horizontal = 16.dp)
                 .padding(top = 10.dp, bottom = FOCUS_NAV_BAR_HEIGHT_DP + 10.dp)
         ) {
-            // Header: clean "Focus" title + optional exact-alarm chip + top-right Strict Mode toggle
+            // Header: clean "Focus" title + clipped temporary popup pill + optional exact-alarm chip + top-right Strict Mode toggle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp, vertical = 2.dp)
@@ -1027,6 +1040,19 @@ fun FocusScreen(
                     letterSpacing = 0.sp,
                     color = NothingColors.White
                 )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
+                        .clipToBounds()
+                ) {
+                    FocusHeaderPopupPill(
+                        visible = headerPopupMessage != null,
+                        text = displayedHeaderPopupText
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1052,9 +1078,18 @@ fun FocusScreen(
                         isStrictLockedOn = isStrictLockedOn,
                         isArmed = isArmed,
                         onClick = {
-                            if (isManualNapModeActive || isStrictLockedOn) return@FocusStrictHeaderToggle
                             performCrispHaptic(context, strong = false)
                             when {
+                                isManualNapModeActive && !isStrictLockedOn -> {
+                                    displayedHeaderPopupText = "Nap Mode active"
+                                    headerPopupMessage = "Nap Mode active"
+                                    headerPopupEventId += 1
+                                }
+                                isStrictLockedOn -> {
+                                    displayedHeaderPopupText = "Strict Mode unavailable"
+                                    headerPopupMessage = "Strict Mode unavailable"
+                                    headerPopupEventId += 1
+                                }
                                 showStrictCurtain -> {
                                     showStrictCurtain = false
                                     strictDisableStopChecked = false
@@ -1073,13 +1108,7 @@ fun FocusScreen(
                 }
             }
 
-            if (isManualNapModeActive) {
-                Spacer(Modifier.height(6.dp))
-                FocusManualNapModeWarningStrip()
-                Spacer(Modifier.height(8.dp))
-            } else {
-                Spacer(Modifier.height(12.dp))
-            }
+            Spacer(Modifier.height(12.dp))
 
             // Top Card (50% height): To-Do list card preserving inline edit, backspace step-up delete & auto-save
             FocusYellowNotepadCard(
@@ -1102,6 +1131,10 @@ fun FocusScreen(
                         strictDisableStopChecked = false
                         showStrictCurtain = false
                     }
+                },
+                onStrictDismiss = {
+                    strictDisableStopChecked = false
+                    showStrictCurtain = false
                 },
                 onStartEditing = { startTodoEditing() },
                 onExitEditing = { exitTodoEditing(saveDraft = true) },
@@ -1474,8 +1507,7 @@ private fun FocusStrictHeaderToggle(
     onClick: () -> Unit
 ) {
     val toggleVisualOn = isStrictLockedOn || isArmed
-    val isClickable = !isManualNapModeActive && !isStrictLockedOn
-    val toggleAlpha = if (isManualNapModeActive) 0.30f else 1f
+    val toggleAlpha = if (isManualNapModeActive && !isStrictLockedOn) 0.30f else 1f
     val thumbOffset by animateDpAsState(
         targetValue = if (toggleVisualOn) 22.dp else 4.dp,
         animationSpec = tween(
@@ -1493,18 +1525,11 @@ private fun FocusStrictHeaderToggle(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .graphicsLayer { alpha = toggleAlpha }
-            .then(
-                if (isClickable) {
-                    Modifier
-                        .expressivePressScale(interaction, 0.94f)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            onClick = onClick
-                        )
-                } else {
-                    Modifier
-                }
+            .expressivePressScale(interaction, 0.94f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
             )
             .padding(vertical = 2.dp)
             .width(46.dp)
@@ -1524,34 +1549,45 @@ private fun FocusStrictHeaderToggle(
 }
 
 @Composable
-private fun FocusManualNapModeWarningStrip() {
-    val stripShape = remember { RoundedCornerShape(10.dp) }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(stripShape)
-            .background(NothingColors.Surface1)
-            .border(1.dp, NothingColors.Hairline, stripShape)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+private fun FocusHeaderPopupPill(
+    visible: Boolean,
+    text: String
+) {
+    val pillShape = remember { RoundedCornerShape(50) }
+    val borderColor = remember { Color.White.copy(alpha = 0.14f) }
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(
+            animationSpec = tween(
+                durationMillis = 220,
+                easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+            )
+        ) { -it } + fadeIn(animationSpec = tween(durationMillis = 180)),
+        exit = slideOutVertically(
+            animationSpec = tween(
+                durationMillis = 200,
+                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+            )
+        ) { -it } + fadeOut(animationSpec = tween(durationMillis = 160))
     ) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(NothingColors.Red)
-        )
-        Text(
-            text = "Nap Mode active — Strict Mode unavailable",
-            fontFamily = NothingFonts.Mono,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.35.sp,
-            color = NothingColors.TextDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+                .clip(pillShape)
+                .background(NothingColors.Surface2)
+                .border(1.dp, borderColor, pillShape)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = text,
+                fontFamily = NothingFonts.Sans,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = NothingColors.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1560,26 +1596,51 @@ private fun FocusStrictModeCurtain(
     disableStopChecked: Boolean,
     onDisableStopChange: (Boolean) -> Unit,
     onStart: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val closeThresholdPx = remember(density) { with(density) { 56.dp.toPx() } }
+    val minFlingDistancePx = remember(density) { with(density) { 12.dp.toPx() } }
+    val flingVelocityThresholdPxPerSec = remember(density) { with(density) { 420.dp.toPx() } }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val animatedDragOffsetPx by animateFloatAsState(
+        targetValue = dragOffsetPx,
+        animationSpec = if (isDragging) {
+            snap()
+        } else {
+            tween(
+                durationMillis = 200,
+                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+            )
+        },
+        label = "focusStrictCurtainDragOffset"
+    )
+    val currentAnimatedDragOffsetPx by rememberUpdatedState(animatedDragOffsetPx)
+
     val thumbOffset by animateDpAsState(
-        targetValue = if (disableStopChecked) 32.dp else 4.dp,
+        targetValue = if (disableStopChecked) 26.dp else 4.dp,
         animationSpec = tween(
             durationMillis = 220,
             easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
         ),
-        label = "focusStrictDisableStopThumb"
+        label = "focusStrictDisableEndThumb"
     )
     val toggleInteraction = remember { MutableInteractionSource() }
     val startInteraction = remember { MutableInteractionSource() }
+    val dividerColor = remember { Color.Black.copy(alpha = 0.16f) }
+    val activeThumbColor = remember { Color(0xFFFFF1A8) }
+    val inactiveThumbBorder = remember { Color(0xFFFFF1A8).copy(alpha = 0.55f) }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+    // Outer stationary Box owns both the PointerEventPass.Main barrier (so touches/drags never leak
+    // to the To-Do card underneath) and vertical drag tracking (keeping pointer coordinates stationary).
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(NothingColors.Yellow)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -1587,144 +1648,213 @@ private fun FocusStrictModeCurtain(
                     }
                 }
             }
-            .padding(horizontal = 20.dp, vertical = 18.dp)
+            .pointerInput(closeThresholdPx, flingVelocityThresholdPxPerSec) {
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        dragOffsetPx = currentAnimatedDragOffsetPx.coerceAtMost(0f)
+                        isDragging = true
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val nextOffset = (dragOffsetPx + dragAmount).coerceAtMost(0f)
+                        if (dragAmount < 0f || dragOffsetPx < 0f) {
+                            change.consume()
+                        }
+                        dragOffsetPx = nextOffset
+                    },
+                    onDragEnd = {
+                        val velocityY = velocityTracker.calculateVelocity().y
+                        val shouldClose = dragOffsetPx < -closeThresholdPx ||
+                            (dragOffsetPx < -minFlingDistancePx && velocityY < -flingVelocityThresholdPxPerSec)
+                        if (shouldClose) {
+                            performCrispHaptic(context, strong = false)
+                            currentOnDismiss()
+                        } else {
+                            isDragging = false
+                            dragOffsetPx = 0f
+                        }
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        dragOffsetPx = 0f
+                    }
+                )
+            }
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxWidth()
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = animatedDragOffsetPx }
+                .background(NothingColors.Yellow)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
-            FocusStrictWarningTriangleIcon(
-                color = NothingColors.Black,
-                modifier = Modifier.size(42.dp)
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "STRICT MODE",
-                fontFamily = NothingFonts.Mono,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.9.sp,
-                color = NothingColors.Black,
-                maxLines = 1
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Syncs Nap Mode to your focus timer.\nDisables Skip & Reset until the session ends.",
-                fontFamily = NothingFonts.Sans,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium,
-                color = NothingColors.Black.copy(alpha = 0.88f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
-        }
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier
-                    .width(76.dp)
-                    .height(36.dp)
-                    .expressivePressScale(toggleInteraction, 0.95f)
-                    .clip(CircleShape)
-                    .background(NothingColors.White)
-                    .border(1.5.dp, NothingColors.Black, CircleShape)
-                    .clickable(
-                        interactionSource = toggleInteraction,
-                        indication = null,
-                        onClick = {
-                            performCrispHaptic(context, strong = false)
-                            onDisableStopChange(!disableStopChecked)
-                        }
-                    )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = thumbOffset)
-                        .width(40.dp)
-                        .height(28.dp)
-                        .clip(CircleShape)
-                        .background(NothingColors.Black)
+                FocusStrictDotExclamationEmblem(
+                    yellowColor = NothingColors.Yellow,
+                    blackColor = NothingColors.Black,
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "STRICT MODE",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.0.sp,
+                    color = NothingColors.Black,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = "Syncs Nap Mode to your focus timer.\nDisables Skip & Reset until the session ends.",
+                    fontFamily = NothingFonts.Sans,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = NothingColors.Black,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
-            Text(
-                text = "Disable Stop",
-                fontFamily = NothingFonts.Sans,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = NothingColors.Black,
-                maxLines = 1
-            )
-        }
 
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .expressivePressScale(startInteraction, 0.97f)
-                .clip(CircleShape)
-                .background(NothingColors.Black)
-                .clickable(
-                    interactionSource = startInteraction,
-                    indication = null,
-                    onClick = onStart
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = dividerColor
                 )
-        ) {
-            Text(
-                text = "START",
-                fontFamily = NothingFonts.Mono,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.6.sp,
-                color = NothingColors.White,
-                maxLines = 1
-            )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = toggleInteraction,
+                            indication = null,
+                            onClick = {
+                                performCrispHaptic(context, strong = false)
+                                onDisableStopChange(!disableStopChecked)
+                            }
+                        )
+                        .padding(vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "DISABLE END",
+                        fontFamily = NothingFonts.Mono,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = NothingColors.Black,
+                        maxLines = 1
+                    )
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .width(50.dp)
+                            .height(28.dp)
+                            .expressivePressScale(toggleInteraction, 0.94f)
+                            .clip(CircleShape)
+                            .background(NothingColors.Black)
+                            .border(1.5.dp, NothingColors.Black, CircleShape)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = thumbOffset)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (disableStopChecked) {
+                                        Modifier.background(activeThumbColor)
+                                    } else {
+                                        Modifier
+                                            .background(Color.Transparent)
+                                            .border(1.6.dp, inactiveThumbBorder, CircleShape)
+                                    }
+                                )
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = dividerColor
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth(0.62f)
+                    .height(46.dp)
+                    .expressivePressScale(startInteraction, 0.97f)
+                    .clip(CircleShape)
+                    .background(NothingColors.Black)
+                    .clickable(
+                        interactionSource = startInteraction,
+                        indication = null,
+                        onClick = onStart
+                    )
+            ) {
+                Text(
+                    text = "START",
+                    fontFamily = NothingFonts.Mono,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.8.sp,
+                    color = NothingColors.White,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun FocusStrictWarningTriangleIcon(
-    color: Color,
+private fun FocusStrictDotExclamationEmblem(
+    yellowColor: Color,
+    blackColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokePx = 2.dp.toPx()
-        val inset = strokePx * 0.7f
-        val triangle = Path().apply {
-            moveTo(w * 0.5f, inset + h * 0.04f)
-            lineTo(w - inset, h - inset - h * 0.04f)
-            lineTo(inset, h - inset - h * 0.04f)
-            close()
-        }
-        drawPath(
-            path = triangle,
-            color = color,
-            style = Stroke(
-                width = strokePx,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.5f, h * 0.36f),
-            end = Offset(w * 0.5f, h * 0.62f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round
-        )
+        val minDim = size.minDimension
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        val outerStrokePx = 1.5.dp.toPx()
+        val outerRadius = minDim * 0.5f - outerStrokePx * 0.5f
+        val ringGapPx = 2.5.dp.toPx()
+        val innerRadius = (outerRadius - outerStrokePx * 0.5f - ringGapPx).coerceAtLeast(0f)
+
+        // Concentric outer black ring
         drawCircle(
-            color = color,
-            radius = strokePx * 0.62f,
-            center = Offset(w * 0.5f, h * 0.75f)
+            color = blackColor,
+            radius = outerRadius,
+            center = center,
+            style = Stroke(width = outerStrokePx)
         )
+
+        // Solid matte black inner circle separated by crisp yellow gap
+        drawCircle(
+            color = blackColor,
+            radius = innerRadius,
+            center = center
+        )
+
+        // Vertical dot-matrix exclamation mark: 5 uniform stem dots, 1 blank dot gap, 1 bottom dot
+        val dotRadius = innerRadius * 0.082f
+        val rowStep = innerRadius * 0.21f
+        val firstDotY = center.y - rowStep * 3f
+        val activeSlots = intArrayOf(0, 1, 2, 3, 4, 6)
+        for (slot in activeSlots) {
+            drawCircle(
+                color = yellowColor,
+                radius = dotRadius,
+                center = Offset(center.x, firstDotY + slot * rowStep)
+            )
+        }
     }
 }
 
@@ -2457,12 +2587,8 @@ private fun FocusBottomControlBar(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Spacer(Modifier.width(FOCUS_CENTER_GROUP_GAP_DP))
-                                    FocusDockCircleButton(
-                                        icon = Icons.Rounded.Stop,
+                                    FocusDockStopButton(
                                         contentDescription = "Stop session",
-                                        containerColor = NothingColors.Surface2,
-                                        borderColor = NothingColors.Red.copy(alpha = 0.65f),
-                                        iconTint = NothingColors.Red,
                                         enabled = interactive && showStop,
                                         onClick = onStop
                                     )
@@ -2541,6 +2667,43 @@ private fun FocusDockCircleButton(
             contentDescription = contentDescription,
             tint = iconTint,
             modifier = Modifier.size(FOCUS_CENTER_BUTTON_ICON_DP)
+        )
+    }
+}
+
+@Composable
+private fun FocusDockStopButton(
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val intSrc = remember { MutableInteractionSource() }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(FOCUS_CENTER_BUTTON_DP)
+            .then(
+                if (enabled) Modifier.expressivePressScale(intSrc, 0.92f)
+                else Modifier
+            )
+            .clip(CircleShape)
+            .background(NothingColors.White)
+            .semantics {
+                this.contentDescription = contentDescription
+                role = Role.Button
+            }
+            .clickable(
+                enabled = enabled,
+                interactionSource = intSrc,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(15.dp)
+                .clip(RoundedCornerShape(3.5.dp))
+                .background(NothingColors.Black)
         )
     }
 }
@@ -3592,6 +3755,7 @@ private fun FocusYellowNotepadCard(
     strictDisableStopChecked: Boolean,
     onStrictDisableStopChange: (Boolean) -> Unit,
     onStrictStart: () -> Unit,
+    onStrictDismiss: () -> Unit,
     onStartEditing: () -> Unit,
     onExitEditing: () -> Unit,
     onFocusKeyChange: (String?) -> Unit,
@@ -4016,6 +4180,7 @@ private fun FocusYellowNotepadCard(
                 disableStopChecked = strictDisableStopChecked,
                 onDisableStopChange = onStrictDisableStopChange,
                 onStart = onStrictStart,
+                onDismiss = onStrictDismiss,
                 modifier = Modifier.fillMaxSize()
             )
         }
