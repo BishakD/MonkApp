@@ -27,7 +27,7 @@ android {
         applicationId = "com.brainguard.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 83
+        versionCode = 84
         versionName = "6.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

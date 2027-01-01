@@ -1622,19 +1622,20 @@ private fun FocusStrictModeCurtain(
     )
     val currentAnimatedDragOffsetPx by rememberUpdatedState(animatedDragOffsetPx)
 
-    val thumbOffset by animateDpAsState(
-        targetValue = if (disableStopChecked) 26.dp else 4.dp,
-        animationSpec = tween(
-            durationMillis = 220,
-            easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-        ),
-        label = "focusStrictDisableEndThumb"
-    )
     val toggleInteraction = remember { MutableInteractionSource() }
     val startInteraction = remember { MutableInteractionSource() }
-    val dividerColor = remember { Color.Black.copy(alpha = 0.16f) }
-    val activeThumbColor = remember { Color(0xFFFFF1A8) }
-    val inactiveThumbBorder = remember { Color(0xFFFFF1A8).copy(alpha = 0.55f) }
+    val dividerColor = remember { Color.Black.copy(alpha = 0.14f) }
+    val activeThumbColor = remember { Color(0xFFFDE698) }
+    val inactiveThumbBorder = remember { Color(0xFFFDE698).copy(alpha = 0.55f) }
+    val tightTextStyle = remember {
+        TextStyle(
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.None
+            )
+        )
+    }
 
     // Outer stationary Box owns both the PointerEventPass.Main barrier (so touches/drags never leak
     // to the To-Do card underneath) and vertical drag tracking (keeping pointer coordinates stationary).
@@ -1683,132 +1684,170 @@ private fun FocusStrictModeCurtain(
                 )
             }
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { translationY = animatedDragOffsetPx }
                 .background(NothingColors.Yellow)
-                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
+            val scale = (maxHeight / 300.dp).coerceIn(0.82f, 1.25f)
+            val emblemSize = maxHeight * 0.179f
+            val dividerWidth = (maxWidth * 0.58f).coerceAtLeast(210.dp).coerceAtMost(maxWidth - 32.dp)
+            val dividerRowHeight = maxHeight * 0.127f
+            val startPillWidth = (maxWidth * 0.433f).coerceAtLeast(150.dp).coerceAtMost(maxWidth - 48.dp)
+            val startPillHeight = maxHeight * 0.126f
+
+            val switchWidth = 38.dp * scale
+            val switchHeight = 21.dp * scale
+            val thumbInset = 2.dp * scale
+            val thumbSize = switchHeight - thumbInset * 2f
+            val thumbOffset by animateDpAsState(
+                targetValue = if (disableStopChecked) (switchWidth - thumbSize - thumbInset) else thumbInset,
+                animationSpec = tween(
+                    durationMillis = 220,
+                    easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                ),
+                label = "focusStrictDisableEndThumb"
+            )
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxSize()
             ) {
+                Spacer(Modifier.weight(45f))
+
                 FocusStrictDotExclamationEmblem(
                     yellowColor = NothingColors.Yellow,
                     blackColor = NothingColors.Black,
-                    modifier = Modifier.size(52.dp)
+                    modifier = Modifier.size(emblemSize)
                 )
-                Spacer(Modifier.height(8.dp))
+
+                Spacer(Modifier.weight(41f))
+
                 Text(
                     text = "STRICT MODE",
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.0.sp,
-                    color = NothingColors.Black,
+                    style = tightTextStyle.copy(
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = (16.0f * scale).sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (1.6f * scale).sp,
+                        color = NothingColors.Black
+                    ),
                     maxLines = 1
                 )
-                Spacer(Modifier.height(7.dp))
-                Text(
-                    text = "Syncs Nap Mode to your focus timer.\nDisables Skip & Reset until the session ends.",
-                    fontFamily = NothingFonts.Sans,
-                    fontSize = 12.5.sp,
-                    lineHeight = 17.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = NothingColors.Black,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-            }
 
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = dividerColor
+                Spacer(Modifier.weight(60f))
+
+                Text(
+                    text = "Syncs Nap Mode to your\nfocus timer. Disables Skip\nuntil the session ends.",
+                    style = tightTextStyle.copy(
+                        fontFamily = NothingFonts.Sans,
+                        fontSize = (13.8f * scale).sp,
+                        lineHeight = (19.3f * scale).sp,
+                        fontWeight = FontWeight.Normal,
+                        color = NothingColors.Black,
+                        textAlign = TextAlign.Center
+                    ),
+                    maxLines = 3
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = toggleInteraction,
-                            indication = null,
-                            onClick = {
-                                performCrispHaptic(context, strong = false)
-                                onDisableStopChange(!disableStopChecked)
-                            }
+
+                Spacer(Modifier.weight(52f))
+
+                Column(modifier = Modifier.width(dividerWidth)) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = dividerColor
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(dividerRowHeight)
+                            .clickable(
+                                interactionSource = toggleInteraction,
+                                indication = null,
+                                onClick = {
+                                    performCrispHaptic(context, strong = false)
+                                    onDisableStopChange(!disableStopChecked)
+                                }
+                            )
+                    ) {
+                        Text(
+                            text = "DISABLE END",
+                            style = tightTextStyle.copy(
+                                fontFamily = NothingFonts.Sans,
+                                fontSize = (12.6f * scale).sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (0.45f * scale).sp,
+                                color = NothingColors.Black
+                            ),
+                            maxLines = 1
                         )
-                        .padding(vertical = 10.dp)
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .width(switchWidth)
+                                .height(switchHeight)
+                                .expressivePressScale(toggleInteraction, 0.94f)
+                                .clip(CircleShape)
+                                .background(NothingColors.Black)
+                                .border(1.dp, NothingColors.Black, CircleShape)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = thumbOffset)
+                                    .size(thumbSize)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (disableStopChecked) {
+                                            Modifier.background(activeThumbColor)
+                                        } else {
+                                            Modifier
+                                                .background(Color.Transparent)
+                                                .border(1.4.dp, inactiveThumbBorder, CircleShape)
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = dividerColor
+                    )
+                }
+
+                Spacer(Modifier.weight(46f))
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .width(startPillWidth)
+                        .height(startPillHeight)
+                        .expressivePressScale(startInteraction, 0.97f)
+                        .clip(CircleShape)
+                        .background(NothingColors.Black)
+                        .clickable(
+                            interactionSource = startInteraction,
+                            indication = null,
+                            onClick = onStart
+                        )
                 ) {
                     Text(
-                        text = "DISABLE END",
-                        fontFamily = NothingFonts.Mono,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.2.sp,
-                        color = NothingColors.Black,
+                        text = "START",
+                        style = tightTextStyle.copy(
+                            fontFamily = NothingFonts.Sans,
+                            fontSize = (15.5f * scale).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (1.1f * scale).sp,
+                            color = NothingColors.White,
+                            textAlign = TextAlign.Center
+                        ),
                         maxLines = 1
                     )
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier
-                            .width(50.dp)
-                            .height(28.dp)
-                            .expressivePressScale(toggleInteraction, 0.94f)
-                            .clip(CircleShape)
-                            .background(NothingColors.Black)
-                            .border(1.5.dp, NothingColors.Black, CircleShape)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .offset(x = thumbOffset)
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .then(
-                                    if (disableStopChecked) {
-                                        Modifier.background(activeThumbColor)
-                                    } else {
-                                        Modifier
-                                            .background(Color.Transparent)
-                                            .border(1.6.dp, inactiveThumbBorder, CircleShape)
-                                    }
-                                )
-                        )
-                    }
                 }
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = dividerColor
-                )
-            }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth(0.62f)
-                    .height(46.dp)
-                    .expressivePressScale(startInteraction, 0.97f)
-                    .clip(CircleShape)
-                    .background(NothingColors.Black)
-                    .clickable(
-                        interactionSource = startInteraction,
-                        indication = null,
-                        onClick = onStart
-                    )
-            ) {
-                Text(
-                    text = "START",
-                    fontFamily = NothingFonts.Mono,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.8.sp,
-                    color = NothingColors.White,
-                    maxLines = 1
-                )
+                Spacer(Modifier.weight(45f))
             }
         }
     }
@@ -1823,9 +1862,9 @@ private fun FocusStrictDotExclamationEmblem(
     Canvas(modifier = modifier) {
         val minDim = size.minDimension
         val center = Offset(size.width * 0.5f, size.height * 0.5f)
-        val outerStrokePx = 1.5.dp.toPx()
+        val outerStrokePx = (minDim * 0.025f).coerceAtLeast(1.dp.toPx())
         val outerRadius = minDim * 0.5f - outerStrokePx * 0.5f
-        val ringGapPx = 2.5.dp.toPx()
+        val ringGapPx = minDim * 0.056f
         val innerRadius = (outerRadius - outerStrokePx * 0.5f - ringGapPx).coerceAtLeast(0f)
 
         // Concentric outer black ring
@@ -1844,8 +1883,8 @@ private fun FocusStrictDotExclamationEmblem(
         )
 
         // Vertical dot-matrix exclamation mark: 5 uniform stem dots, 1 blank dot gap, 1 bottom dot
-        val dotRadius = innerRadius * 0.082f
-        val rowStep = innerRadius * 0.21f
+        val dotRadius = innerRadius * 0.060f
+        val rowStep = innerRadius * 0.180f
         val firstDotY = center.y - rowStep * 3f
         val activeSlots = intArrayOf(0, 1, 2, 3, 4, 6)
         for (slot in activeSlots) {
